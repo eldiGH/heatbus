@@ -3,13 +3,14 @@
 //!
 //! What a zone heats to, first match wins: a hold on the unit; else the
 //! base ([`schedule::base`]: in Manual the manual setpoint, in Auto the
-//! current cell's value, or the manual setpoint where the cell is empty or
-//! the time is not valid); clamped to the zone's limits; raised to the condensation
+//! temperature of the level its week names for the half hour, Normal being
+//! the manual setpoint, which also applies while the time is not valid);
+//! clamped to the zone's limits; raised to the condensation
 //! floor ([`crate::regulate`]).
 //!
 //! The base reaches the unit as its baseline (`setpoint_baseline`), sent as
 //! a command ([`crate::poll::commands`]) whenever the base changes: a new
-//! cell, a new mode or manual setpoint, a unit seen for the first time
+//! half hour of another temperature, a level's new temperature, a new mode or manual setpoint, a unit seen for the first time
 //! (after a boot the coordinator's value wins). With it goes the schedule
 //! ahead ([`ahead`], §8.6), so that the unit knows when the base changes
 //! next: there a change for good at the wall, and the parent's `set`, are
@@ -63,7 +64,7 @@ pub struct Base {
 impl Base {
     /// The base of `zone` at `now` (`None` while the time is not valid).
     pub fn of(zone: &Zone, now: Option<LocalTime>) -> Base {
-        let (raw, source) = schedule::base(zone.schedule_mode(), &zone.grid, zone.manual_setpoint, now);
+        let (raw, source) = schedule::base(zone.schedule_mode(), &zone.levels(), &zone.week, now);
         let (value, limit) = zone.policy.clamp(raw);
         Base { value, source, clamped: limit.is_some() }
     }
@@ -92,7 +93,7 @@ impl Base {
 /// without valid time.
 pub fn ahead(zone: &Zone, now: Option<LocalTime>) -> Ahead {
     match (zone.schedule_mode(), now) {
-        (ZoneMode::Auto, Some(now)) => Ahead::of(&zone.grid, zone.manual_setpoint, |v| zone.policy.clamp(v).0, now),
+        (ZoneMode::Auto, Some(now)) => Ahead::of(&zone.levels(), &zone.week, &zone.policy, now),
         _ => Ahead::NONE,
     }
 }
@@ -101,7 +102,7 @@ pub fn ahead(zone: &Zone, now: Option<LocalTime>) -> Ahead {
 /// Manual, and in Auto with nothing scheduled (§8.3), where the manual
 /// setpoint is the base all week.
 pub fn takes_manual(zone: &Zone) -> bool {
-    zone.schedule_mode() == ZoneMode::Manual || zone.grid.is_empty()
+    zone.schedule_mode() == ZoneMode::Manual || zone.flat()
 }
 
 /// A setpoint command from the parent for one zone (`setpoint_command`).

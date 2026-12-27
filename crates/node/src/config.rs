@@ -30,7 +30,9 @@
 
 use crate::network::Network;
 use heatbus_control::condensation::Guard;
-use heatbus_control::schedule::{self, Grid};
+use heatbus_control::grid::{self, Grid};
+use heatbus_control::levels::{self, LEVELS, Level, Levels, Others, WEEK_WORDS, Week};
+use heatbus_control::schedule;
 use heatbus_control::setpoint::Policy;
 use heatbus_control::time::{Dst, TimeZone, Transition};
 use heatbus_protocol::path::Path;
@@ -86,7 +88,7 @@ impl Config {
     /// Nothing set: every value at the firmware's default.
     #[expect(
         clippy::large_stack_arrays,
-        reason = "48 zones' grids, 16 KiB, which a coordinator holds in its static state; built once at boot"
+        reason = "48 zones' weeks, 8 KiB, which a coordinator holds in its static state; built once at boot"
     )]
     pub const DEFAULT: Config = Config {
         ports: Ports::DEFAULT,
@@ -483,11 +485,15 @@ pub struct Zone {
     pub condensation_max: DeciCelsius,
     /// Where its base comes from (§8.3).
     pub mode: ZoneMode,
-    /// Its base in Manual, and in Auto without a grid or valid time.
+    /// Its base in Manual, and in Auto without valid time: Normal, the
+    /// first of its levels (§8.7).
     pub manual_setpoint: DeciCelsius,
-    /// Its week (§8.2). Stored where it holds a value; not a setting with a
-    /// bit in `set`.
-    pub grid: Grid,
+    /// Its levels beside Normal (§8.7). Stored where one is in use; not a
+    /// setting with a bit in `set`.
+    pub others: Others,
+    /// Its week of levels (§8.7), followed in Auto. Stored where a half
+    /// hour is not Normal's; not a setting with a bit in `set`.
+    pub week: Week,
     /// Its name. Stored where it has one; not a setting with a bit in
     /// `set`.
     pub name: Name,
@@ -721,7 +727,8 @@ impl Zone {
         condensation_max: DeciCelsius(220),
         mode: ZoneMode::Auto,
         manual_setpoint: Persistent::DEFAULT.baseline,
-        grid: Grid::EMPTY,
+        others: [None; LEVELS - 1],
+        week: Week::NORMAL,
         name: Name::EMPTY,
         unit: Path::HERE,
         actuators: Actuators::NONE,
@@ -802,9 +809,15 @@ impl Zone {
         [min, max, duration, permanent, guard, margin, self.mode.raw(), manual, guard_max]
     }
 
-    /// The zone of its settings' words, `grid` and `name`, if its policy is
-    /// valid as a whole. Each word is one its register takes.
-    pub fn from_words(words: [u16; ZONE_SETTINGS], set: Set, grid: Grid, name: Name) -> Option<Zone> {
+    /// The zone of its settings' words, its levels beside Normal, its week
+    /// and `name`, if its policy is valid as a whole. Each word is one its
+    /// register takes.
+    pub fn from_words(
+        words: [u16; ZONE_SETTINGS],
+        set: Set,
+        (others, week): (Others, Week),
+        name: Name,
+    ) -> Option<Zone> {
         let [min, max, duration, permanent, guard, margin, mode, manual, guard_max] = words;
         let policy = policy_of([min, max, duration, permanent]);
         policy.validate().ok()?;
@@ -815,7 +828,8 @@ impl Zone {
             condensation_max: DeciCelsius(guard_max.cast_signed()),
             mode: ZoneMode::from_raw(mode)?,
             manual_setpoint: DeciCelsius(manual.cast_signed()),
-            grid,
+            others,
+            week,
             name,
             unit: Path::HERE,
             actuators: Actuators::NONE,
@@ -870,6 +884,31 @@ impl Zone {
         self.set.contains(MANUAL)
     }
 
+    /// The zone's levels: Normal, its manual setpoint, and the others.
+    pub fn levels(&self) -> Levels {
+        Levels::of(self.manual_setpoint, &self.others)
+    }
+
+    /// Whether the week changes nothing: no half hour of a level in use
+    /// beside Normal, so the manual setpoint is the base all week.
+    pub fn flat(&self) -> bool {
+        !Level::all().skip(1).any(|level| self.levels().get(level).is_some() && self.week.uses(level))
+    }
+
+    /// Set the levels beside Normal and the week, as the parent or the
+    /// admin page does: the half hours of a level taken out of use become
+    /// Normal's (§8.7). Whether anything changed.
+    pub fn set_week(&mut self, others: &Others, week: &Week) -> bool {
+        let mut week = *week;
+        let removed = self.others.iter().zip(others).map(|(was, is)| was.is_some() && is.is_none());
+        for (level, _) in Level::all().skip(1).zip(removed).filter(|&(_, removed)| removed) {
+            week.clear(level);
+        }
+        let changed = (self.others, self.week) != (*others, week);
+        (self.others, self.week) = (*others, week);
+        changed
+    }
+
     /// The zone's mode, as [`schedule::base`] takes it.
     pub const fn schedule_mode(&self) -> schedule::ZoneMode {
         match self.mode {
@@ -908,8 +947,11 @@ impl Settings for Zone {
                 w.put(tag, &word.to_be_bytes())?;
             }
         }
-        if !self.grid.is_empty() {
-            w.put(stored::GRID, &self.grid.0)?;
+        if self.others != Zone::DEFAULT.others {
+            put_words(w, stored::ZONE_LEVELS, &levels::others_words(&self.others))?;
+        }
+        if self.week != Week::NORMAL {
+            put_words(w, stored::ZONE_WEEK, self.week.words())?;
         }
         if self.unit_set() {
             w.put(stored::ZONE_UNIT, &self.unit.raw().to_be_bytes())?;
@@ -940,14 +982,25 @@ impl Settings for Zone {
                 (words[i], set) = (word, set.with(i));
             }
         }
-        let grid = entries.get(stored::GRID).and_then(grid).unwrap_or(Grid::EMPTY);
+        let others = entries.get(stored::ZONE_LEVELS).and_then(others);
+        let week = entries.get(stored::ZONE_WEEK).and_then(week);
+        // A zone as a release before levels stored it: its grid, read with
+        // its manual setpoint, which every empty cell was.
+        let old = match (others, week, entries.get(stored::GRID).and_then(grid)) {
+            (None, None, Some(grid)) => {
+                let (levels, week) = grid::from_grid(&grid, DeciCelsius(words[MANUAL].cast_signed()));
+                Some((*levels.others(), week))
+            }
+            _ => None,
+        };
+        let week = old.unwrap_or_else(|| (others.unwrap_or(Zone::DEFAULT.others), week.unwrap_or(Week::NORMAL)));
         let name = entries.get(stored::NAME).and_then(Name::from_bytes).unwrap_or(Name::EMPTY);
         let unit = entries.get(stored::ZONE_UNIT).and_then(unit);
-        let mut zone = Zone::from_words(words, set, grid, name).unwrap_or_else(|| {
+        let mut zone = Zone::from_words(words, set, week, name).unwrap_or_else(|| {
             // A policy not valid as a whole: the default's, unset.
             words[..POLICY.len()].copy_from_slice(&policy_words(&Zone::DEFAULT.policy));
             let set = set.without(Set::first(POLICY.len()));
-            Zone::from_words(words, set, grid, name).expect("the default policy is valid")
+            Zone::from_words(words, set, week, name).expect("the default policy is valid")
         });
         let (mut drive, mut drive_set) = (Zone::DEFAULT.drive_words(), Set::NONE);
         for (i, tag) in Zone::DRIVE_TAGS.into_iter().enumerate() {
@@ -975,7 +1028,10 @@ impl Settings for Zone {
         stored::takes(ROOM_UNIT, &POLICY, tag, value)
             || Zone::ITEMS.iter().any(|&(i, t)| t == tag && item(Zone::SETTINGS[i], value).is_some())
             || Zone::DRIVE.iter().zip(Zone::DRIVE_TAGS).any(|(reg, t)| t == tag && item(reg, value).is_some())
+            // Taken, so a save drops it: the levels and the week take its place.
             || (tag == stored::GRID && grid(value).is_some())
+            || (tag == stored::ZONE_LEVELS && others(value).is_some())
+            || (tag == stored::ZONE_WEEK && week(value).is_some())
             || (tag == stored::NAME && Name::from_bytes(value).is_some_and(|n| !n.is_empty()))
             || (tag == stored::ZONE_UNIT && unit(value).is_some())
             || (tag == stored::ZONE_ACTUATORS && Actuators::from_bytes(value).is_some())
@@ -992,10 +1048,44 @@ fn unit(value: &[u8]) -> Option<Path> {
     Path::from_raw(u32::from_be_bytes(value.try_into().ok()?)).ok()
 }
 
-/// A stored grid, if it is whole and every cell one the grid takes.
+/// A stored grid, if it is whole and every cell one the grid took.
 fn grid(value: &[u8]) -> Option<Grid> {
-    let cells: [u8; schedule::CELLS] = value.try_into().ok()?;
-    cells.iter().all(|&c| schedule::valid(c)).then_some(Grid(cells))
+    let cells: [u8; grid::CELLS] = value.try_into().ok()?;
+    cells.iter().all(|&c| grid::valid(c)).then_some(Grid(cells))
+}
+
+/// Stores `words` under `tag`, each high byte first.
+fn put_words<const N: usize>(w: &mut Writer<'_>, tag: u16, words: &[u16; N]) -> Result<(), EntryError> {
+    const { assert!(N <= WEEK_WORDS, "a week is the longest") };
+    let mut bytes = [0; 2 * WEEK_WORDS];
+    for (pair, word) in bytes.chunks_exact_mut(2).zip(words) {
+        pair.copy_from_slice(&word.to_be_bytes());
+    }
+    w.put(tag, &bytes[..2 * N])
+}
+
+/// The registers' words stored as `value`, if it is `N` of them.
+fn stored_words<const N: usize>(value: &[u8]) -> Option<[u16; N]> {
+    let mut words = [0; N];
+    if value.len() != 2 * N {
+        return None;
+    }
+    for (word, pair) in words.iter_mut().zip(value.chunks_exact(2)) {
+        *word = u16::from_be_bytes([pair[0], pair[1]]);
+    }
+    Some(words)
+}
+
+/// Stored levels beside Normal, if they are whole, each a temperature a
+/// level may have, and one is in use.
+fn others(value: &[u8]) -> Option<Others> {
+    levels::others_from_words(&stored_words(value)?).filter(|others| *others != Zone::DEFAULT.others)
+}
+
+/// A stored week, if it is whole, every half hour names a level, and one
+/// is not Normal's.
+fn week(value: &[u8]) -> Option<Week> {
+    Week::from_words(&stored_words::<WEEK_WORDS>(value)?).filter(|week| *week != Week::NORMAL)
 }
 
 /// `value` stored for the setting `reg` shows, if it is one word that the
@@ -1017,7 +1107,7 @@ mod tests {
     const MARGIN: usize = GUARD + 1;
 
     fn payload(encode: impl FnOnce(&mut Writer<'_>) -> Result<(), EntryError>) -> Vec<u8> {
-        let mut buf = [0; 256];
+        let mut buf = [0; 1024];
         let mut w = Writer::new(&mut buf).unwrap();
         encode(&mut w).unwrap();
         w.finish().to_vec()
@@ -1287,30 +1377,89 @@ mod tests {
         assert!(!Zone::takes(CONDENSATION_MARGIN, &na::I16.to_be_bytes()), "not available, a reset: never stored");
         assert!(!Zone::takes(CONDENSATION_GUARD, &2u16.to_be_bytes()), "neither on nor off");
         assert!(Zone::takes(stored::MANUAL_SETPOINT, &215i16.to_be_bytes()));
-        assert!(Zone::takes(stored::GRID, &[schedule::EMPTY; schedule::CELLS]));
+        assert!(Zone::takes(stored::GRID, &[grid::EMPTY; grid::CELLS]), "an older release's, to be read once");
+        let mut week = [0u8; 2 * WEEK_WORDS];
+        assert!(!Zone::takes(stored::ZONE_WEEK, &week), "Normal all week is never stored");
+        week[9] = 0x70;
+        assert!(Zone::takes(stored::ZONE_WEEK, &week) && !Zone::takes(stored::ZONE_WEEK, &week[2..]));
+        week[9] = 0x80;
+        assert!(!Zone::takes(stored::ZONE_WEEK, &week), "a half hour that names no level");
+        let levels = |first: i16| [first.to_be_bytes(), [0; 2], [0; 2], [0; 2], [0; 2], [0; 2], [0; 2]].concat();
+        assert!(Zone::takes(stored::ZONE_LEVELS, &levels(210)));
+        assert!(!Zone::takes(stored::ZONE_LEVELS, &levels(0)), "no level in use is never stored");
+        assert!(!Zone::takes(stored::ZONE_LEVELS, &levels(301)) && !Zone::takes(stored::ZONE_LEVELS, &[0, 210]));
         assert!(Zone::takes(stored::NAME, Name::of("Salon").unwrap().bytes()));
         assert!(!Zone::takes(stored::NAME, Name::EMPTY.bytes()), "no name is never stored");
-        let mut reserved = [schedule::EMPTY; schedule::CELLS];
+        let mut reserved = [grid::EMPTY; grid::CELLS];
         reserved[7] = 251;
         assert!(!Zone::takes(stored::GRID, &reserved), "a reserved cell");
         assert!(!Zone::takes(stored::GRID, &[0; 10]), "part of a grid");
     }
 
     #[test]
-    fn a_zone_stores_its_mode_manual_setpoint_and_grid_where_set() {
-        let mut grid = Grid::EMPTY;
-        grid.0[13] = schedule::encode(DeciCelsius(210)).unwrap();
-        let mut zone = Zone { mode: ZoneMode::Manual, grid, ..Zone::DEFAULT };
+    fn a_zone_stores_its_mode_manual_setpoint_levels_and_week_where_set() {
+        let mut week = Week::NORMAL;
+        week.set(13, Level::new(2).unwrap());
+        let others = [None, Some(DeciCelsius(210)), None, None, None, None, None];
+        let mut zone = Zone { mode: ZoneMode::Manual, others, week, ..Zone::DEFAULT };
         zone.set = zone.set.with(MANUAL - 1);
         zone.set_manual(DeciCelsius(195));
         let mut buf = [0; 1024];
         let mut w = Writer::new(&mut buf).unwrap();
         zone.encode(&mut w).unwrap();
         let stored = w.finish().to_vec();
-        assert_eq!(tags(&stored), [stored::ZONE_MODE, stored::MANUAL_SETPOINT, stored::GRID]);
+        assert_eq!(tags(&stored), [stored::ZONE_MODE, stored::MANUAL_SETPOINT, stored::ZONE_LEVELS, stored::ZONE_WEEK]);
         assert_eq!(Zone::from_payload(&stored), zone);
-        assert!(tags(&payload(|w| Zone::DEFAULT.encode(w))).is_empty(), "an empty grid is not stored");
+        assert!(tags(&payload(|w| Zone::DEFAULT.encode(w))).is_empty(), "a week of Normal alone is not stored");
         assert_eq!(Zone::DEFAULT.manual_setpoint, DeciCelsius(200), "the room unit's baseline default");
+    }
+
+    #[test]
+    fn a_grid_of_an_older_release_is_read_as_levels_and_a_week_and_not_stored_again() {
+        let mut cells = [grid::EMPTY; grid::CELLS];
+        cells[13..15].fill(grid::encode(DeciCelsius(210)).unwrap());
+        cells[40] = grid::encode(DeciCelsius(180)).unwrap();
+        let old = payload(|w| {
+            w.put(stored::MANUAL_SETPOINT, &195i16.to_be_bytes())?;
+            w.put(stored::GRID, &cells)
+        });
+        let zone = Zone::from_payload(&old);
+        let level = |n| Level::new(n).unwrap();
+        assert_eq!(zone.others[..3], [Some(DeciCelsius(210)), Some(DeciCelsius(180)), None]);
+        assert_eq!(
+            (zone.week.level(12), zone.week.level(13), zone.week.level(14)),
+            (Level::NORMAL, level(1), level(1))
+        );
+        assert_eq!((zone.week.level(40), zone.manual_setpoint), (level(2), DeciCelsius(195)));
+        let saved = payload(|w| zone.encode(w));
+        assert_eq!(tags(&saved), [stored::MANUAL_SETPOINT, stored::ZONE_LEVELS, stored::ZONE_WEEK]);
+        assert_eq!(Zone::from_payload(&saved), zone);
+
+        // Beside a week of the new kind, as a release gone back to and left again leaves it, the grid counts for nothing.
+        let both = payload(|w| {
+            zone.encode(w)?;
+            w.put(stored::GRID, &[grid::encode(DeciCelsius(250)).unwrap(); grid::CELLS])
+        });
+        assert_eq!(Zone::from_payload(&both), zone);
+    }
+
+    #[test]
+    fn a_level_taken_out_of_use_leaves_its_half_hours_normal() {
+        let level = |n| Level::new(n).unwrap();
+        let mut week = Week::NORMAL;
+        week.set(3, level(1));
+        week.set(4, level(2));
+        week.set(5, level(3));
+        let mut zone = Zone::DEFAULT;
+        let both = [Some(DeciCelsius(210)), Some(DeciCelsius(180)), None, None, None, None, None];
+        assert!(zone.set_week(&both, &week) && !zone.set_week(&both, &week), "the same again is no change");
+        assert_eq!(zone.week.level(5), level(3), "a level not yet in use keeps its half hours: it may come after");
+        assert!(!zone.flat());
+        let one = [Some(DeciCelsius(210)), None, None, None, None, None, None];
+        assert!(zone.set_week(&one, &week));
+        assert_eq!((zone.week.level(3), zone.week.level(4), zone.week.level(5)), (level(1), Level::NORMAL, level(3)));
+        assert!(zone.set_week(&Zone::DEFAULT.others, &zone.week.clone()));
+        assert!(zone.flat(), "level 3 is not in use, so nothing changes all week");
     }
 
     #[test]

@@ -9,7 +9,7 @@ import { encodeLayout, only } from './layout.ts';
 import type { Zone } from './messages.ts';
 import { type ZoneSettings, zoneSettings } from './settings.ts';
 import { type House, ordered, zonesInOrder } from './tree.ts';
-import { BLANK, encodeWeek } from './week.ts';
+import { BLANK, weekCommand } from './week.ts';
 
 /** How many zones a house can have (`heatbus_node::config::ZONES`). */
 export const ZONES = 48;
@@ -145,7 +145,7 @@ function outOfUse(zone: Zone): ZoneSettings {
  * one of the others fails the room is still there, without its week or its group, to be removed again.
  */
 export function removal(house: House, zone: Zone): Command[] {
-  const commands: Command[] = [{ type: 'week', zone: zone.zone, cells: encodeWeek(BLANK) }];
+  const commands: Command[] = [weekCommand(zone.zone, BLANK)];
   if (house.layout?.some((group) => group.zones.includes(zone.zone))) {
     const known = new Set([...house.zones.keys()].filter((number) => number !== zone.zone));
     commands.push({ type: 'layout', layout: encodeLayout(only(house.layout, known)) });

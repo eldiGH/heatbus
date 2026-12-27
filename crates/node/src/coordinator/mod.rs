@@ -57,7 +57,8 @@
 use crate::network::nearby::Nearby;
 use crate::network::trial::Trial;
 use crate::network::{self, Network, Wifi};
-use heatbus_control::schedule::{self, Ahead, Grid};
+use heatbus_control::levels::{self, LEVELS, Others, WEEK_WORDS, Week};
+use heatbus_control::schedule::Ahead;
 use heatbus_control::time::LocalTime;
 use heatbus_protocol::Exception;
 use heatbus_protocol::path::{MAX_PORT, Path};
@@ -687,14 +688,15 @@ impl Coordinator {
         self.change_zone(k, |zone| zone.set_manual(value))
     }
 
-    /// Set zone `k`'s week, as a parent's write of its grid would (the
-    /// admin page's editor, §4.9): stored, kept below, and its
-    /// `schedule_version` moved where it differs. Whether there is such a
-    /// zone.
-    pub fn set_week(&mut self, k: usize, grid: &Grid) -> bool {
-        let Some(zone) = self.config.zones.get(k) else { return false };
-        if zone.grid != *grid {
-            self.change_zone(k, |zone| zone.grid = *grid);
+    /// Set zone `k`'s levels beside Normal and its week, as a parent's
+    /// write of them would (the admin page's editor, §4.9): the half hours
+    /// of a level taken out of use become Normal's ([`Zone::set_week`]);
+    /// stored, kept below, and its `schedule_version` moved where they
+    /// differ. Whether there is such a zone.
+    pub fn set_week(&mut self, k: usize, others: &Others, week: &Week) -> bool {
+        let Some(mut zone) = self.config.zones.get(k).copied() else { return false };
+        if zone.set_week(others, week) {
+            self.change_zone(k, |held| (held.others, held.week) = (zone.others, zone.week));
             self.schedule_versions[k] = self.schedule_versions[k].wrapping_add(1);
         }
         true
@@ -1488,10 +1490,10 @@ impl Bank<'_> {
             let zone = self.coordinator.config.zones.get(self.coordinator.zone);
             return Ok(zone.ok_or(Exception::ServerDeviceFailure)?.name.word(n));
         }
-        if let Some(n) = grid_offset(addr) {
-            let grid =
-                &self.coordinator.config.zones.get(self.coordinator.zone).ok_or(Exception::ServerDeviceFailure)?.grid;
-            return Ok(u16::from_be_bytes([grid.0[2 * n], grid.0[2 * n + 1]]));
+        if let Some(n) = week_offset(addr) {
+            let zone =
+                self.coordinator.config.zones.get(self.coordinator.zone).ok_or(Exception::ServerDeviceFailure)?;
+            return Ok(week_words(zone)[n]);
         }
         if let Some(word) = self.board_name_word(addr).or_else(|| self.root_word(addr)) {
             return Ok(word);
@@ -1587,7 +1589,7 @@ impl RegisterBank for Bank<'_> {
     }
 
     fn write(&mut self, start: u16, values: &[u16]) -> Result<(), Exception> {
-        let whole = self.write_text_or_grid(start, values).or_else(|| self.write_above(start, values));
+        let whole = self.write_text_or_week(start, values).or_else(|| self.write_above(start, values));
         let whole = whole.or_else(|| self.write_board_name(start, values));
         if let Some(written) = whole.or_else(|| self.write_board(start, values)) {
             return written;
@@ -1772,17 +1774,38 @@ const _: () = assert!(
 /// 2.5 s.
 const HOLD_NEWS_S: u32 = 5;
 
-/// Where the grid's registers start: the selected zone's 336 cells, two a
-/// register, the earlier cell in the high byte (§8.2, §5.7).
-pub const GRID: u16 = co::RANGE_SCHEDULE.first + 0x100;
-/// The grid's registers.
-#[expect(clippy::cast_possible_truncation, reason = "168 registers")]
-pub const GRID_LEN: u16 = (schedule::CELLS / 2) as u16;
+/// Where the selected zone's levels beside Normal start (§8.7, §5.7):
+/// seven registers, level 1's first, each its temperature in 0.1 °C, or 0
+/// where it is not in use.
+pub const LEVEL_1: u16 = co::RANGE_SCHEDULE.first + 0x100;
+/// Where the selected zone's week starts, right after its levels: 84
+/// registers, four half hours each, the earliest in the most significant
+/// four bits, Monday 00:00 first.
+pub const WEEK: u16 = LEVEL_1 + OTHERS;
+/// The registers of the levels beside Normal.
+#[expect(clippy::cast_possible_truncation, reason = "7 registers")]
+const OTHERS: u16 = LEVELS as u16 - 1;
+/// The registers of the levels and the week together: one request reads
+/// or writes them all.
+#[expect(clippy::cast_possible_truncation, reason = "91 registers")]
+pub const WEEK_LEN: u16 = OTHERS + WEEK_WORDS as u16;
 
 const _: () = assert!(
-    schedule::CELLS.is_multiple_of(2) && GRID > co::ZONE_SET.addr + 1 && GRID + GRID_LEN - 1 <= co::RANGE_SCHEDULE.last,
-    "the grid lies past the zone page, inside the schedule's range"
+    LEVEL_1 > co::ZONE_SET.addr + 1
+        && LEVEL_1 + WEEK_LEN - 1 <= co::RANGE_SCHEDULE.last
+        && WEEK_LEN <= heatbus_protocol::pdu::MAX_WRITE,
+    "the levels and the week lie past the zone page, inside the schedule's range, and fit one request"
 );
+
+/// The registers of `zone`'s levels beside Normal and of its week, as they
+/// stand from [`LEVEL_1`].
+pub fn week_words(zone: &Zone) -> [u16; WEEK_LEN as usize] {
+    let mut words = [0; WEEK_LEN as usize];
+    let (others, week) = words.split_at_mut(usize::from(OTHERS));
+    others.copy_from_slice(&levels::others_words(&zone.others));
+    week.copy_from_slice(zone.week.words());
+    words
+}
 
 /// Where the selected zone's name starts (§5.7), at the zone page's end.
 pub const NAME: u16 = co::ZONE_SET.addr - NAME_REGISTERS_U16;
@@ -1814,10 +1837,11 @@ fn name_offset(addr: u16) -> Option<usize> {
     (n < NAME_REGISTERS_U16).then_some(usize::from(n))
 }
 
-/// The grid register `addr` is, counted from the grid's first.
-fn grid_offset(addr: u16) -> Option<usize> {
-    let n = addr.checked_sub(GRID)?;
-    (n < GRID_LEN).then_some(usize::from(n))
+/// The register of the levels and the week `addr` is, counted from
+/// [`LEVEL_1`].
+fn week_offset(addr: u16) -> Option<usize> {
+    let n = addr.checked_sub(LEVEL_1)?;
+    (n < WEEK_LEN).then_some(usize::from(n))
 }
 
 impl Bank<'_> {
@@ -1930,12 +1954,12 @@ impl Bank<'_> {
         Some(told.map(|told| self.coordinator.above.give(told, self.now_ms)))
     }
 
-    /// A write to the selected zone's name or grid, the rooms' layout or the
+    /// A write to the selected zone's name, levels or week, the rooms' layout or the
     /// network's texts, which take bytes rather than registers of the map;
     /// `None` for a write elsewhere.
-    fn write_text_or_grid(&mut self, start: u16, values: &[u16]) -> Option<Result<(), Exception>> {
-        if grid_offset(start).is_some() {
-            Some(self.write_grid(start, values))
+    fn write_text_or_week(&mut self, start: u16, values: &[u16]) -> Option<Result<(), Exception>> {
+        if week_offset(start).is_some() {
+            Some(self.write_week(start, values))
         } else if name_offset(start).is_some() {
             Some(self.write_name(start, values))
         } else if let Some(written) = self.coordinator.config.layout.written(start, values) {
@@ -1965,25 +1989,22 @@ impl Bank<'_> {
         Ok(())
     }
 
-    /// Write the selected zone's grid from `start`: wholly inside it (else
-    /// 02), every cell a value or empty (else 03), stored as written.
-    fn write_grid(&mut self, start: u16, values: &[u16]) -> Result<(), Exception> {
-        let n = grid_offset(start).ok_or(Exception::IllegalDataAddress)?;
-        let end = n + values.len();
-        if end > usize::from(GRID_LEN) {
-            return Err(Exception::IllegalDataAddress);
-        }
-        let cells = values.iter().flat_map(|w| w.to_be_bytes());
-        if !cells.clone().all(schedule::valid) {
-            return Err(Exception::IllegalDataValue);
-        }
+    /// Write the selected zone's levels beside Normal and its week from
+    /// `start`: wholly inside them (else 02), every level 0 or a
+    /// temperature in the absolute range and every half hour a level (else
+    /// 03), stored as written but for the half hours of a level taken out
+    /// of use ([`Coordinator::set_week`]).
+    fn write_week(&mut self, start: u16, values: &[u16]) -> Result<(), Exception> {
+        let n = week_offset(start).ok_or(Exception::IllegalDataAddress)?;
         let c = &mut *self.coordinator;
         let k = c.zone;
-        let mut grid = c.config.zones.get(k).ok_or(Exception::ServerDeviceFailure)?.grid;
-        for (cell, value) in grid.0[2 * n..2 * end].iter_mut().zip(cells) {
-            *cell = value;
-        }
-        if c.set_week(k, &grid) { Ok(()) } else { Err(Exception::ServerDeviceFailure) }
+        let mut words = week_words(c.config.zones.get(k).ok_or(Exception::ServerDeviceFailure)?);
+        words.get_mut(n..n + values.len()).ok_or(Exception::IllegalDataAddress)?.copy_from_slice(values);
+        let (others, week) = words.split_at(usize::from(OTHERS));
+        let others = others.try_into().ok().and_then(levels::others_from_words);
+        let week = week.try_into().ok().and_then(Week::from_words);
+        let (Some(others), Some(week)) = (others, week) else { return Err(Exception::IllegalDataValue) };
+        if c.set_week(k, &others, &week) { Ok(()) } else { Err(Exception::ServerDeviceFailure) }
     }
 }
 
@@ -1998,6 +2019,7 @@ pub(crate) mod tests {
     use crate::room_unit::RoomUnit;
     use crate::safe_mode::Guarded;
     use crate::stored::Set;
+    use heatbus_control::levels::Level;
     use heatbus_protocol::master;
     use heatbus_protocol::rtu::{Adu, Direction, MAX_ADU, Receiver};
     use heatbus_protocol::slave::serve;
@@ -3009,11 +3031,12 @@ pub(crate) mod tests {
         let mut config = Config::DEFAULT;
         let zone = &mut config.zones[7];
         zone.name = Name::of("Bath").unwrap();
-        zone.grid.0[5] = 100;
+        zone.others[0] = Some(DeciCelsius(150));
+        zone.week.set(5, Level::new(1).unwrap());
         let mut actuators = Actuators { board: Path::from_hops(&[1]).unwrap(), channels: 1, ..Actuators::NONE };
         actuators.lengths_dm[0] = 380;
         zone.set_actuators(actuators);
-        let grid = zone.grid;
+        let week = (zone.others, zone.week);
         let mut k1 = Coordinator::new(&BOARD, config);
         let mut ports = vec![Port::Coordinator(ChildPoller::new(1))];
         for second in 0..20 {
@@ -3022,7 +3045,7 @@ pub(crate) mod tests {
             run_stubborn(child, &mut k2, (second * 1_000, second * 1_000 + 900));
         }
         let held = &k2.k.get_mut().config().zones[7];
-        assert_eq!((held.actuators.channels, held.name.as_str(), held.grid), (1, "Bath", grid));
+        assert_eq!((held.actuators.channels, held.name.as_str(), (held.others, held.week)), (1, "Bath", week));
         assert_eq!(k2.writes, 1, "not asked again");
     }
 
@@ -3540,15 +3563,20 @@ pub(crate) mod tests {
         write(&mut bank, co::ZONE.addr, &[0, 170, 240]).unwrap();
         let salon = Name::of("Salon").unwrap();
         write(&mut bank, NAME, &core::array::from_fn::<u16, NAME_REGISTERS, _>(|n| salon.word(n))).unwrap();
-        let mut cells = [0xFFFF; GRID_LEN as usize];
-        cells[20] = 0xD2FF; // Monday 10:00–10:30, 21.0 °C
-        write(&mut bank, GRID, &cells[..84]).unwrap();
-        write(&mut bank, GRID + 84, &cells[84..]).unwrap();
+        // Level 1 at 21.0 °C, on Monday 10:00–10:30.
+        let mut week = [0; WEEK_LEN as usize];
+        (week[0], week[usize::from(OTHERS) + 5]) = (210, 0x1000);
+        write(&mut bank, LEVEL_1, &week).unwrap();
         let mut k1_ports = vec![Port::Coordinator(ChildPoller::new(1))];
         run_tree(&mut k1, &mut k1_ports, &mut k2, &mut k2_ports, (0, 8_000, 0));
 
         let (one, two) = (&k1.config().zones[0], &k2.config().zones[0]);
-        assert_eq!((two.policy, two.name, two.grid), (one.policy, one.name, one.grid), "K1's configuration on K2");
+        assert_eq!(
+            (two.policy, two.name, two.others, two.week),
+            (one.policy, one.name, one.others, one.week),
+            "K1's configuration on K2"
+        );
+        assert_eq!((two.others[0], two.week.level(20)), (Some(DeciCelsius(210)), Level::new(1).unwrap()));
         assert_eq!(two.set, one.set, "K2's own settings reset, as K1 has not set them");
         assert_eq!(one.manual_setpoint, DeciCelsius(205), "K2's manual setpoint came up");
         assert!(one.manual_set());
@@ -3583,8 +3611,8 @@ pub(crate) mod tests {
         run_tree(&mut k1, &mut k1_ports, &mut k2, &mut k2_ports, (50_000, 60_000, 50_000));
         let (one, two) = (&k1.config().zones[0], &k2.config().zones[0]);
         assert_eq!(
-            (two.policy, two.name, two.grid, two.manual_setpoint),
-            (one.policy, one.name, one.grid, DeciCelsius(190))
+            (two.policy, two.name, two.others, two.week, two.manual_setpoint),
+            (one.policy, one.name, one.others, one.week, DeciCelsius(190))
         );
     }
 
@@ -3674,7 +3702,7 @@ pub(crate) mod tests {
         assert_eq!(k1.config().zones[0].unit, Path::from_hops(&[1, 1]).unwrap(), "learnt from K2");
 
         // Zone 0's unit is below K2: K1 takes the command and passes it on.
-        // A set where the grid is empty is the manual setpoint, kept by K2,
+        // A set where the week is flat is the manual setpoint, kept by K2,
         // the coordinator with the unit, and come up to K1 from there.
         write(&mut k1.bank(&k1_ports, 10_000), co::COMMAND_ZONE.addr, &set(0, 190)).unwrap();
         run_tree(&mut k1, &mut k1_ports, &mut k2, &mut k2_ports, (10_000, 20_000, 0));
@@ -4204,25 +4232,45 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_grid_is_written_and_read_through_the_zone_page() {
+    fn the_levels_and_the_week_are_written_and_read_through_the_zone_page() {
         let mut c = Coordinator::new(&BOARD, mapped());
         let mut bank = c.bank(&[], 0);
         write(&mut bank, co::ZONE.addr, &[3]).unwrap();
-        assert_eq!(read(&mut bank, GRID, 2).unwrap(), [0xFFFF, 0xFFFF], "empty");
-        write(&mut bank, GRID + 36, &[0xA0FF, 0x82FF]).unwrap();
-        assert_eq!(read(&mut bank, GRID + 36, 2).unwrap(), [0xA0FF, 0x82FF]);
-        assert_eq!(read(&mut bank, co::SCHEDULE_VERSION.addr, 1).unwrap(), [1]);
-        write(&mut bank, GRID + 36, &[0xA0FF]).unwrap();
-        assert_eq!(read(&mut bank, co::SCHEDULE_VERSION.addr, 1).unwrap(), [1], "the same cells: no change");
-        assert_eq!(exception(write(&mut bank, GRID, &[0xFB00])), Exception::IllegalDataValue, "251 is reserved");
-        let past = write(&mut bank, GRID + GRID_LEN - 1, &[0xFFFF, 0xFFFF]);
-        assert_eq!(exception(past), Exception::IllegalDataAddress, "past the grid");
+        assert_eq!(read(&mut bank, LEVEL_1, WEEK_LEN).unwrap(), [0; WEEK_LEN as usize], "Normal alone, all week");
+        // Tuesday 12:00 level 1, 13:00 level 2.
+        write(&mut bank, LEVEL_1, &[210, 180]).unwrap();
+        write(&mut bank, WEEK + 18, &[0x1020]).unwrap();
+        assert_eq!(read(&mut bank, WEEK + 18, 1).unwrap(), [0x1020]);
+        assert_eq!(read(&mut bank, LEVEL_1, 3).unwrap(), [210, 180, 0]);
+        assert_eq!(read(&mut bank, co::SCHEDULE_VERSION.addr, 1).unwrap(), [2]);
+        write(&mut bank, WEEK + 18, &[0x1020]).unwrap();
+        assert_eq!(read(&mut bank, co::SCHEDULE_VERSION.addr, 1).unwrap(), [2], "the same week: no change");
+        for bad in [0x8000, 0x0900, 0x000F] {
+            assert_eq!(exception(write(&mut bank, WEEK, &[bad])), Exception::IllegalDataValue, "no level: {bad:#06x}");
+        }
+        for bad in [49, 301, 0x8000] {
+            assert_eq!(exception(write(&mut bank, LEVEL_1 + 6, &[bad])), Exception::IllegalDataValue, "{bad}");
+        }
+        let past = write(&mut bank, LEVEL_1 + WEEK_LEN - 1, &[0, 0]);
+        assert_eq!(exception(past), Exception::IllegalDataAddress, "past the week");
+        assert_eq!(read(&mut bank, LEVEL_1 + WEEK_LEN, 1).unwrap(), [0], "a gap, as everywhere in the block");
+        // The levels and the week in one request, as a parent writes them.
+        let mut whole = read(&mut bank, LEVEL_1, WEEK_LEN).unwrap();
+        whole[6] = 250;
+        whole[usize::from(OTHERS)] = 0x7000;
+        write(&mut bank, LEVEL_1, &whole).unwrap();
+        assert_eq!(read(&mut bank, LEVEL_1, WEEK_LEN).unwrap(), whole);
+        // A level taken out of use leaves its half hours Normal.
+        write(&mut bank, LEVEL_1 + 1, &[0]).unwrap();
+        assert_eq!(read(&mut bank, WEEK + 18, 1).unwrap(), [0x1000]);
+
         write(&mut bank, co::ZONE.addr, &[0]).unwrap();
-        assert_eq!(read(&mut bank, GRID + 36, 1).unwrap(), [0xFFFF], "zone 0's grid is its own");
+        assert_eq!(read(&mut bank, WEEK + 18, 1).unwrap(), [0], "zone 0's week is its own");
         assert_eq!(read(&mut bank, co::SCHEDULE_VERSION.addr, 1).unwrap(), [0]);
         let changes = c.take_changes();
         assert!(changes.zone(3) && !changes.zone(0));
-        assert_eq!(c.config().zones[3].grid.0[72], 0xA0, "Tuesday 12:00: 21.0 °C");
+        let zone = &c.config().zones[3];
+        assert_eq!((zone.week.level(72), zone.others[0]), (Level::new(1).unwrap(), Some(DeciCelsius(210))));
     }
 
     #[test]
@@ -4233,7 +4281,8 @@ pub(crate) mod tests {
         let mut bank = c.bank(&[], 1_500);
         // Tuesday 15.12.2026, 12:00 CET; from that cell on, 23.0 °C all week.
         write(&mut bank, co::UTC_TIME.addr, &[0x32B3, 0xDA30]).unwrap();
-        write(&mut bank, GRID + 36, &[0xB4FF]).unwrap();
+        write(&mut bank, LEVEL_1, &[230]).unwrap();
+        write(&mut bank, WEEK + 18, &[0x1000]).unwrap();
         with_port(&mut b, |ports| c.advance(1_500, ports));
         b.run_until(4_000);
         let baseline = |b: &Bench<RoomUnit>| b.poller.word(ru::SETPOINT_BASELINE.addr).unwrap();
@@ -4297,7 +4346,8 @@ pub(crate) mod tests {
         let mut c = Coordinator::new(&BOARD, mapped());
         let mut bank = c.bank(&[], 1_500);
         write(&mut bank, co::UTC_TIME.addr, &[0x32B3, 0xDA30]).unwrap();
-        write(&mut bank, GRID + 36, &[0xFFA0]).unwrap();
+        write(&mut bank, LEVEL_1, &[210]).unwrap();
+        write(&mut bank, WEEK + 18, &[0x0100]).unwrap();
         with_port(&mut b, |ports| c.advance(1_500, ports));
         b.run_until(4_000);
         (c, b)
@@ -4454,7 +4504,7 @@ pub(crate) mod tests {
     #[test]
     fn a_change_at_the_wall_is_the_manual_setpoint_where_nothing_is_scheduled() {
         let (mut c, mut b) = scheduled();
-        write(&mut c.bank(&[], 4_000), GRID + 36, &[0xFFFF]).unwrap();
+        write(&mut c.bank(&[], 4_000), WEEK + 18, &[0]).unwrap();
         with_port(&mut b, |ports| c.advance(4_000, ports));
         b.run_until(6_000);
         b.device.write(ru::SETPOINT_BASELINE.addr, &[225]).unwrap();

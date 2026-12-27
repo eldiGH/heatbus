@@ -37,16 +37,14 @@ test('a hold of days says the day it ends', () => {
 });
 
 test('in Auto the normal temperature is the week’s blank', () => {
-  assert.deepEqual(lines({ mode: 'auto', hold: null }, NOW).under, [
-    { kind: 'normal', label: 'Where its week is blank' },
-  ]);
+  assert.deepEqual(lines({ mode: 'auto', hold: null }, NOW).under, [{ kind: 'normal', label: 'Normal' }]);
   assert.equal(lines({ mode: 'auto', hold: null }, NOW).main, 'now');
 });
 
 test('a hold in Auto is followed by the week, said over its blank', () => {
   assert.deepEqual(lines({ mode: 'auto', hold: { until: UNTIL, then: 19.5 } }, NOW).under, [
     { kind: 'then', label: 'Then, by its week', value: 19.5 },
-    { kind: 'normal', label: 'Where its week is blank' },
+    { kind: 'normal', label: 'Normal' },
   ]);
 });
 

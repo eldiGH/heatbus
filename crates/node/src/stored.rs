@@ -37,9 +37,10 @@ pub const ZONE_MODE: u16 = ITEMS + 2;
 /// A zone's manual setpoint (§8.3), i16 in 0.1 °C as `manual_setpoint`. A
 /// coordinator's zone region.
 pub const MANUAL_SETPOINT: u16 = ITEMS + 3;
-/// A zone's weekly grid (§8.2): its 336 cells, as the grid's registers
-/// carry them; stored only where a cell holds a value. A coordinator's zone
-/// region.
+/// A zone's weekly grid (§8.2), as the releases before levels stored it:
+/// its 336 cells, a byte each. A coordinator's zone region reads it into
+/// the zone's levels and week where it has neither ([`ZONE_LEVELS`],
+/// [`ZONE_WEEK`]), and a save drops it.
 pub const GRID: u16 = ITEMS + 4;
 /// A zone's name ([`crate::name::Name`]), its bytes padding included;
 /// stored only where it has one. A coordinator's zone region.
@@ -136,6 +137,13 @@ pub const ZONE_DUTY: u16 = ITEMS + 29;
 /// u32 in seconds since 2000-01-01 00:00 UTC, high byte first; an entry
 /// only while one runs. A coordinator's zone region.
 pub const ZONE_HOLD: u16 = ITEMS + 30;
+/// A zone's levels beside Normal (§8.7): seven registers' words, level 1's
+/// first, as `heatbus_control::levels::others_words` gives them; stored
+/// only where one is in use. A coordinator's zone region.
+pub const ZONE_LEVELS: u16 = ITEMS + 31;
+/// A zone's week of levels (§8.7): its 84 registers' words; stored only
+/// where a half hour is not Normal's. A coordinator's zone region.
+pub const ZONE_WEEK: u16 = ITEMS + 32;
 /// Retired, never to be used again: each actuator channel's own settings,
 /// `0x2100 + 4·ch + i`, in the coordinator's own region, on the bench
 /// 15–16.12.2026 only, before what a channel drives became the zone's.

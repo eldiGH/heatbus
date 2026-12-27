@@ -1,7 +1,8 @@
-<!-- A room's week (`lib/week.ts`): each day a bar of its 24 hours, blank where the room keeps its normal temperature
-     and coloured where a period sets another. A day opens to its periods, each with its times and temperature, and
-     can be copied to other days; with a mouse, dragging across a day's bar adds a period. Changes are a draft
-     until saved, and the whole week is then sent at once. -->
+<!-- A room's week of levels (`lib/week.ts`): its levels in a row, each with its colour and its temperature, and each
+     day a bar of its 24 hours, blank where Normal applies and in a level's colour where that level does. A level is
+     chosen to paint with; with a mouse, dragging across a day's bar paints it. A day opens to its periods, each with
+     its times and its level, and can be copied to other days. Changes are a draft until saved, and the whole week
+     is then sent at once, its levels with it. -->
 <script lang="ts">
   import type { Drafts } from '../lib/drafts.ts';
   import { degrees } from '../lib/format.ts';
@@ -11,15 +12,22 @@
     DAY_CELLS,
     DAY_NAMES,
     type KeyedPeriod,
+    NORMAL,
     type Period,
+    type Week,
     clockOf,
     copied,
+    freeLevel,
     keyed,
+    levelValue,
+    levelsInUse,
     moved,
     newValue,
     painted,
     periods,
     roomFor,
+    withLevel,
+    withoutLevel,
   } from '../lib/week.ts';
   import DraftBar from './DraftBar.svelte';
   import Said from './Said.svelte';
@@ -43,6 +51,8 @@
 
   /** The week shown: as edited, else as the root holds it. */
   let week = $derived($editor.draft ?? $editor.saved);
+  /** The levels in use beside Normal, each with its temperature. */
+  let levels = $derived(week ? levelsInUse(week).map((level) => ({ level, value: levelValue(week, level) ?? 0 })) : []);
   /** The periods last shown, by day, for each to keep its key (`keyed`). */
   let last: KeyedPeriod[][] = [];
   let days = $derived.by(() => {
@@ -52,6 +62,14 @@
   });
   let locked = $derived(!live || $editor.busy === 'saving');
 
+  /** The level chosen to paint with; `null` until one is chosen: then the first in use. */
+  let chosen = $state<number | null>(null);
+  /** The level a drag paints, and a new period is on: the chosen one while it is in use, else the first there is. */
+  let brush = $derived(
+    chosen !== null && (chosen === NORMAL || levels.some(({ level }) => level === chosen))
+      ? chosen
+      : (levels[0]?.level ?? null),
+  );
   /** The day whose periods are open. */
   let open = $state<number | null>(null);
   /** A stretch being dragged over a day's bar with the mouse, its two ends as cells. */
@@ -62,6 +80,18 @@
   const HOURS = [0, 6, 12, 18, 24];
   /** The cells a period may start at, and end at. */
   const STARTS = Array.from({ length: DAY_CELLS }, (_, cell) => cell);
+
+  /** `from` with a level added, at a setback no level has yet, and its number; `null` where every level is in use. */
+  function added(from: Week): { week: Week; level: number } | null {
+    const level = freeLevel(from);
+    if (level === null) return null;
+    return { week: withLevel(from, level, newValue(from, zone.normal, zone.min, zone.max)), level };
+  }
+
+  /** `from` and the level to paint it with: the brush, or, with no level but Normal yet, a first one, added. */
+  function toPaint(from: Week): { week: Week; level: number } | null {
+    return brush === null ? added(from) : { week: from, level: brush };
+  }
 
   /** The cell of a day's bar under the pointer. */
   function cellAt(event: PointerEvent): number {
@@ -93,7 +123,10 @@
     });
     const from = Math.min(ended.a, ended.b);
     const to = Math.max(ended.a, ended.b) + 1;
-    editor.edit(painted(week, ended.day, from, to, newValue(week, zone.normal, zone.min, zone.max)));
+    const paint = toPaint(week);
+    if (!paint) return;
+    chosen = paint.level;
+    editor.edit(painted(paint.week, ended.day, from, to, paint.level));
     open = ended.day;
   }
 
@@ -110,18 +143,35 @@
   }
 
   function remove(day: number, period: Period) {
-    if (week) editor.edit(painted(week, day, period.from, period.to, null));
+    if (week) editor.edit(painted(week, day, period.from, period.to, NORMAL));
   }
 
   function add(day: number) {
     const room = week && roomFor(week, day);
-    if (week && room) {
-      editor.edit(painted(week, day, room.from, room.to, newValue(week, zone.normal, zone.min, zone.max)));
-    }
+    // Normal, chosen to erase with, makes no period: the first level does.
+    const paint = week && (brush === NORMAL ? { week, level: levels[0]?.level ?? NORMAL } : toPaint(week));
+    if (!room || !paint || paint.level === NORMAL) return;
+    chosen = paint.level;
+    editor.edit(painted(paint.week, day, room.from, room.to, paint.level));
   }
 
   function copy(day: number, to: readonly number[]) {
     if (week) editor.edit(copied(week, day, to));
+  }
+
+  function addLevel() {
+    const more = week && added(week);
+    if (!more) return;
+    chosen = more.level;
+    editor.edit(more.week);
+  }
+
+  function setLevel(level: number, value: number) {
+    if (week) editor.edit(withLevel(week, level, value));
+  }
+
+  function removeLevel(level: number) {
+    if (week) editor.edit(withoutLevel(week, level));
   }
 
   /** Whether `other` holds what `day` does. */
@@ -134,17 +184,20 @@
     return `${(cell / DAY_CELLS) * 100}%`;
   }
 
-  /** How a period is coloured: cooler or warmer than the room's normal temperature, the stronger the further. */
-  function tone(value: number): { kind: 'cool' | 'warm' | 'same'; strength: string } {
-    const away = value - zone.normal;
-    const kind = away < 0 ? 'cool' : away > 0 ? 'warm' : 'same';
-    return { kind, strength: `${Math.min(70, 28 + Math.abs(away) * 9)}%` };
+  /** The colour of `level`, fixed for its number (`app.css`). */
+  function colour(level: number): string {
+    return `var(--level-${level})`;
+  }
+
+  /** The temperature of `level` in the week shown. */
+  function valueOf(level: number): number {
+    return (week && levelValue(week, level)) ?? zone.normal;
   }
 
   /** A day in words, for a screen reader. */
   function words(day: (typeof days)[number]): string {
     if (day.periods.length === 0) return `${day.name}: the normal temperature all day`;
-    const said = day.periods.map((p) => `${degrees(p.value)} from ${clockOf(p.from)} to ${clockOf(p.to)}`);
+    const said = day.periods.map((p) => `${degrees(valueOf(p.level))} from ${clockOf(p.from)} to ${clockOf(p.to)}`);
     return `${day.name}: ${said.join(', ')}`;
   }
 
@@ -158,7 +211,8 @@
     <div>
       <div class="label">Week</div>
       <p class="hint">
-        Blank is the normal temperature, {degrees(zone.normal)}.
+        Blank is Normal, {degrees(zone.normal)}. Every other level has its colour and its temperature, which applies in
+        each of its half hours.
         {#if zone.mode === 'manual'}
           In Manual the week waits: the room keeps its normal temperature.
         {/if}
@@ -169,6 +223,65 @@
 
   {#if week}
     <div class="part" transition:fold>
+      <ul class="levels" aria-label="Levels">
+        <li class="level">
+          <button
+            type="button"
+            class="swatch normal"
+            aria-label="Normal: erase with it"
+            aria-pressed={brush === NORMAL}
+            disabled={locked}
+            onclick={() => {
+              chosen = NORMAL;
+            }}
+          ></button>
+          <span class="about">Normal <span class="figures">{degrees(zone.normal)}</span></span>
+        </li>
+        {#each levels as { level, value: degreesNow } (level)}
+          <li class="level" transition:appear>
+            <button
+              type="button"
+              class="swatch"
+              style:--level={colour(level)}
+              aria-label="Level {level}: paint with it"
+              aria-pressed={brush === level}
+              disabled={locked}
+              onclick={() => {
+                chosen = level;
+              }}
+            ></button>
+            <Stepper
+              small
+              typing
+              label="Level {level}’s temperature"
+              value={degreesNow}
+              min={zone.min}
+              max={zone.max}
+              disabled={locked}
+              onchange={(to: number) => {
+                setLevel(level, to);
+              }}
+            />
+            <button
+              type="button"
+              class="remove"
+              aria-label="Remove level {level}: its half hours become Normal"
+              disabled={locked}
+              onclick={() => {
+                removeLevel(level);
+              }}
+            >
+              ×
+            </button>
+          </li>
+        {/each}
+        <li>
+          <button type="button" class="button" disabled={locked || freeLevel(week) === null} onclick={addLevel}>
+            Add a level
+          </button>
+        </li>
+      </ul>
+
       <ul class="days">
         {#each days as day (day.day)}
           <li>
@@ -203,13 +316,13 @@
               >
                 {#each day.periods as period (period.key)}
                   <span
-                    class="period {tone(period.value).kind}"
+                    class="period"
                     style:left={left(period.from)}
                     style:width={left(period.to - period.from)}
-                    style:--strength={tone(period.value).strength}
+                    style:--level={colour(period.level)}
                     transition:appear
                   >
-                    <span class="figures">{degrees(period.value)}</span>
+                    <span class="figures">{degrees(valueOf(period.level))}</span>
                   </span>
                 {/each}
                 {#if drag?.day === day.day}
@@ -256,18 +369,21 @@
                         {/each}
                       </select>
                     </span>
-                    <Stepper
-                      small
-                      typing
-                      label="Temperature"
-                      value={period.value}
-                      min={zone.min}
-                      max={zone.max}
-                      disabled={locked}
-                      onchange={(to: number) => {
-                        change(day.day, period, { ...period, value: to });
-                      }}
-                    />
+                    <span class="on">
+                      <span class="swatch still" style:--level={colour(period.level)} aria-hidden="true"></span>
+                      <select
+                        aria-label="Level"
+                        disabled={locked}
+                        value={period.level}
+                        onchange={(event) => {
+                          change(day.day, period, { ...period, level: value(event) });
+                        }}
+                      >
+                        {#each levels as { level, value: degreesNow } (level)}
+                          <option value={level}>{level} · {degrees(degreesNow)}</option>
+                        {/each}
+                      </select>
+                    </span>
                     <button
                       type="button"
                       class="remove"
@@ -281,7 +397,7 @@
                     </button>
                   </div>
                 {:else}
-                  <p class="hint" transition:fold>The normal temperature all day.</p>
+                  <p class="hint" transition:fold>Normal all day.</p>
                 {/each}
                 <div class="tools">
                   <button
@@ -340,7 +456,7 @@
           {/each}
         </span>
       </div>
-      <p class="hint mouse">Drag across a day to add a period; press a day to change it.</p>
+      <p class="hint mouse">Choose a level and drag across a day to paint it; press a day to change it.</p>
     </div>
   {:else if $editor.error}
     <div class="part" transition:fold>
@@ -387,6 +503,53 @@
     align-items: flex-start;
     justify-content: space-between;
     gap: 12px;
+  }
+  .levels {
+    margin: 14px 0 0;
+    padding: 0;
+    list-style: none;
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px 18px;
+  }
+  .level {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .about {
+    font-size: 13.5px;
+    color: var(--muted);
+  }
+  .swatch {
+    width: 22px;
+    height: 22px;
+    padding: 0;
+    flex: none;
+    background: color-mix(in srgb, var(--level) 60%, var(--surface));
+    border: 1px solid color-mix(in srgb, var(--level) 70%, var(--text));
+    border-radius: 6px;
+    cursor: pointer;
+  }
+  .swatch.normal {
+    background: var(--surface-2);
+    border-color: var(--faint);
+  }
+  .swatch[aria-pressed='true'] {
+    outline: 2px solid var(--text);
+    outline-offset: 2px;
+  }
+  .swatch.still {
+    width: 14px;
+    height: 14px;
+    border-radius: 4px;
+    cursor: default;
+  }
+  .on {
+    display: flex;
+    align-items: center;
+    gap: 6px;
   }
   .days {
     margin: 16px 0 0;
@@ -440,7 +603,7 @@
     font-size: 12px;
     font-weight: 600;
     white-space: nowrap;
-    background: color-mix(in srgb, var(--faint) var(--strength, 30%), var(--surface));
+    background: color-mix(in srgb, var(--level, var(--faint)) 42%, var(--surface));
     box-shadow: inset 0 0 0 1px var(--surface);
     border-radius: 6px;
     pointer-events: none;
@@ -455,12 +618,6 @@
     .period .figures {
       display: none;
     }
-  }
-  .period.cool {
-    background: color-mix(in srgb, var(--cool) var(--strength), var(--surface));
-  }
-  .period.warm {
-    background: color-mix(in srgb, var(--warm) var(--strength), var(--surface));
   }
   .period.dragging {
     background: color-mix(in srgb, var(--text) 16%, transparent);

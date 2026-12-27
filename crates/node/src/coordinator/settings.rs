@@ -227,7 +227,7 @@ impl Staged {
                     control: held.control,
                     duty_pct: held.duty_pct,
                     hold: held.hold,
-                    ..Zone::from_words(words, set, held.grid, held.name).ok_or(invalid)?
+                    ..Zone::from_words(words, set, (held.others, held.week), held.name).ok_or(invalid)?
                 }
             }
             None => *held,

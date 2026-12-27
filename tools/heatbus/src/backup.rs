@@ -32,7 +32,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Context, Result};
-use heatbus_control::schedule::Grid;
+use heatbus_control::levels::{LEVELS, Others, Week};
 use heatbus_modbus_cli::week;
 use heatbus_node::config::{Actuators, ZONES};
 use heatbus_node::layout::{GROUPS, Layout};
@@ -247,7 +247,8 @@ pub struct ZoneBackup {
     /// Where its actuators are, where that was set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub actuators: Option<ActuatorsBackup>,
-    /// Its week, as `heatbus schedule` writes it; empty for an empty grid.
+    /// Its levels beside Normal and its week, as `heatbus schedule` writes
+    /// them; empty for Normal alone, all week.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub week: String,
     /// Its settings that were set, by friendly name.
@@ -395,8 +396,9 @@ pub fn take(net: &mut Network, progress: impl FnMut(usize)) -> Result<Taken> {
     }
     backup.groups = net.layout()?.as_ref().map(groups_of).unwrap_or_default();
     for page in net.all_zones(progress)? {
-        let grid = net.grid(page.number)?;
-        if !page.is_used() && grid == Grid::EMPTY {
+        let (others, week) = net.week(page.number)?;
+        let week = week::format(&others, &week);
+        if !page.is_used() && week.is_empty() {
             continue;
         }
         backup.zones.push(ZoneBackup {
@@ -404,7 +406,7 @@ pub fn take(net: &mut Network, progress: impl FnMut(usize)) -> Result<Taken> {
             unit: page.unit_set.then(|| unit_text(page.unit)),
             actuators: page.actuators_given().then(|| ActuatorsBackup::of(&page.actuators)),
             name: page.name,
-            week: if grid == Grid::EMPTY { String::new() } else { week::format(&grid) },
+            week,
             settings: set_settings(&setting::ZONE, &page.words, page.set),
         });
     }
@@ -444,7 +446,7 @@ impl Backup {
 /// A zone of a backup, its values checked.
 struct Checked<'a> {
     zone: &'a ZoneBackup,
-    grid: Grid,
+    week: (Others, Week),
     unit: Option<Path>,
     actuators: Option<Actuators>,
 }
@@ -456,7 +458,7 @@ impl Checked<'_> {
             .with_context(|| format!("its name: up to {NAME_BYTES} bytes, without control characters"))?;
         Ok(Checked {
             zone,
-            grid: week::parse(&zone.week).context("its week")?,
+            week: week::parse(&zone.week).context("its week")?,
             unit: zone.unit.as_deref().map(parse_unit).transpose().context("its unit")?,
             actuators: zone.actuators.as_ref().map(ActuatorsBackup::actuators).transpose().context("its actuators")?,
         })
@@ -620,9 +622,9 @@ fn restore_zone(net: &mut Network, page: &ZonePage, from_file: Option<&Checked<'
         None if page.actuators_given() => net.reset_actuators(k)?,
         _ => {}
     }
-    let grid = from_file.map_or(Grid::EMPTY, |z| z.grid);
-    if net.grid(k)? != grid {
-        net.set_grid(k, &grid)?;
+    let week = from_file.map_or(([None; LEVELS - 1], Week::NORMAL), |z| z.week);
+    if net.week(k)? != week {
+        net.set_week(k, &week)?;
     }
     Ok(())
 }

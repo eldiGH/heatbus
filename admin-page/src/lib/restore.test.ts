@@ -11,7 +11,7 @@ import { Backups, stepsTo } from './restore.ts';
 import { device } from './testing.ts';
 import { EMPTY, type House } from './tree.ts';
 import { HOUSE, type Value, ZONE } from './values.ts';
-import { decodeWeek, encodeWeek } from './week.ts';
+import { BLANK, decodeWeek, sameWeek } from './week.ts';
 
 const SHARED = readFileSync(new URL('../../../tools/heatbus/tests/data/house.toml', import.meta.url), 'utf8');
 
@@ -113,7 +113,8 @@ class Root {
         return { kind: 'done', told: { ca: base64(network.ca.slice(command.place, command.place + CA_PAGE)) } };
       case 'read_week': {
         const zone = zones.find(({ number }) => number === command.zone);
-        return { kind: 'done', cells: encodeWeek(zone?.week ?? []) };
+        const week = zone?.week ?? BLANK;
+        return { kind: 'done', cells: week.cells.join(''), levels: week.levels };
       }
       case 'read_zone': {
         const zone = zones.find(({ number }) => number >= command.zone);
@@ -132,7 +133,7 @@ class Root {
               }
             : {}),
         };
-        const week = zone.week.some((cell) => cell !== null);
+        const week = !sameWeek(zone.week, BLANK);
         return { kind: 'done', told: { zone: number, name, week, set } };
       }
       default:
@@ -201,7 +202,17 @@ class Root {
         break;
       }
       case 'week':
-        put(command.zone, { week: decodeWeek(command.cells) });
+        put(command.zone, {
+          week: decodeWeek(command.cells, [
+            command.level_1 ?? null,
+            command.level_2 ?? null,
+            command.level_3 ?? null,
+            command.level_4 ?? null,
+            command.level_5 ?? null,
+            command.level_6 ?? null,
+            command.level_7 ?? null,
+          ]),
+        });
         break;
       case 'layout':
         this.held = { ...this.held, groups: decodeLayout(command.layout) ?? [] };

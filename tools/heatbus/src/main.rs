@@ -79,9 +79,10 @@ enum Command {
     Hold { zone: String, temperature: String, length: String },
     /// End a zone's hold.
     Resume { zone: String },
-    /// Show a zone's week, or write it from FILE: a line per group of days,
-    /// "mon-fri 06:30-08:00 21.0  22:00-06:30 18.0"; the rest of the week
-    /// is the manual setpoint.
+    /// Show a zone's levels and its week, or write them from FILE: a line a
+    /// level, "level 1 21.0", then a line per group of days, each a range
+    /// and its level, "mon-fri 06:30-08:00 1  22:00-06:30 2"; the rest of
+    /// the week is Normal's, the manual setpoint.
     Schedule { zone: String, file: Option<PathBuf> },
     /// Show the house's settings, or change them as KEY=VALUE
     /// (`heatbus house --help` lists them).
@@ -263,11 +264,12 @@ fn main() -> Result<()> {
             let page = net.find_zone(&zone)?;
             if let Some(file) = file {
                 let text = std::fs::read_to_string(&file).with_context(|| format!("reading {}", file.display()))?;
-                net.set_grid(page.number, &week::parse(&text)?)?;
+                net.set_week(page.number, &week::parse(&text)?)?;
                 wait_down(&mut net)?;
             }
-            let text = week::format(&net.grid(page.number)?);
-            print!("{}", if text.is_empty() { "(empty: the manual setpoint all week)\n" } else { &text });
+            let (others, week) = net.week(page.number)?;
+            let text = week::format(&others, &week);
+            print!("{}", if text.is_empty() { "(Normal alone: the manual setpoint all week)\n" } else { &text });
             Ok(())
         }
         Command::House { changes } => {
@@ -575,7 +577,8 @@ fn show_zone(net: &mut Network, k: u16) -> Result<()> {
     let page = net.zone(k)?;
     let state = net.zone_state()?;
     let entry = state.iter().find(|(z, _)| *z == usize::from(k)).map(|(_, e)| e);
-    let week = week::format(&net.grid(k)?);
+    let (others, week) = net.week(k)?;
+    let week = week::format(&others, &week);
     print!("{}", show::zone(&page, entry, &week));
     Ok(())
 }

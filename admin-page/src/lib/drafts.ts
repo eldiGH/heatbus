@@ -18,7 +18,7 @@ import type { Arrival, SignEffects } from './said.ts';
 import { type RoomForm, roomForm, roomTaken, zoneSettings } from './settings.ts';
 import { type House, hops, zoneOf } from './tree.ts';
 import { unitSettings } from './unit.ts';
-import { WeekEditor } from './week.ts';
+import { WeekEditor, weekCommand } from './week.ts';
 
 /** What the drafts do in the world. */
 export interface DraftsEffects {
@@ -157,7 +157,7 @@ export class Drafts {
       const editor = new WeekEditor({
         after: this.#effects.after,
         read: () => this.#effects.ask({ type: 'read_week', zone }),
-        write: (cells) => this.#effects.ask({ type: 'week', zone, cells }),
+        write: (week) => this.#effects.ask(weekCommand(zone, week)),
         ...this.#arrive(zone),
       });
       return {

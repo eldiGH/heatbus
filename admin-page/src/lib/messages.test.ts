@@ -337,6 +337,7 @@ test('a result names its ask and why it was refused, if it was', () => {
     id: 7,
     error: null,
     cells: null,
+    levels: null,
     networks: null,
     told: {},
   });
@@ -345,19 +346,22 @@ test('a result names its ask and why it was refused, if it was', () => {
     id: 8,
     error: 'no_unit',
     cells: null,
+    levels: null,
     networks: null,
     told: {},
   });
-  // A week read: its cells with the result.
-  assert.deepEqual(parse('{"type":"result","id":9,"error":null,"cells":"vr6+"}'), {
+  // A week read: its cells and its levels with the result.
+  assert.deepEqual(parse('{"type":"result","id":9,"error":null,"cells":"0110","levels":[21,null]}'), {
     type: 'result',
     id: 9,
     error: null,
-    cells: 'vr6+',
+    cells: '0110',
+    levels: [21, null],
     networks: null,
     told: {},
   });
   assert.equal(parse('{"type":"result","id":9,"error":null,"cells":7}'), null);
+  assert.equal(parse('{"type":"result","id":9,"error":null,"cells":"0","levels":"21"}'), null);
   // The networks around the root.
   const around = parse('{"type":"result","id":9,"error":null,"networks":[["Home",-61,false]]}');
   assert.deepEqual(around?.type === 'result' && around.networks, [{ ssid: 'Home', rssi: -61, open: false }]);

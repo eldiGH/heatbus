@@ -225,11 +225,11 @@ pub const PAGE_FIRST: u16 = co::ZONE.addr + 1;
 pub const PAGE_LEN: usize = (co::ZONE_CHANNELS_NO.addr + 1 - co::ZONE.addr) as usize;
 const _: () = assert!(PAGE_LEN <= 125, "the zone page is one read");
 /// The most a [`Job`] writes: the settings, the guard's limit, the manual
-/// setpoint, the unit, the name, the grid, the actuators and their lengths,
-/// what opens and closes the loops.
-pub const JOB_WORDS: usize = 243;
-/// The most runs a [`Job`] writes: one each, the grid in two.
-const JOB_RUNS: usize = 10;
+/// setpoint, the unit, the name, the levels and the week, the actuators and
+/// their lengths, what opens and closes the loops.
+pub const JOB_WORDS: usize = 166;
+/// The most runs a [`Job`] writes: one each.
+const JOB_RUNS: usize = 9;
 
 /// Writes to one zone's page on a child, each run in one request, the
 /// zone selected first.
@@ -289,11 +289,12 @@ pub struct ZoneSync {
     /// The zone was kept on the child before, and may still be held there
     /// once nothing leads through the child ([`ChildPoller::kept_zones`]).
     pub kept: bool,
-    /// The child's `schedule_version` when it took the grid with this
-    /// checksum.
-    pub grid: Option<(u16, u32)>,
-    /// The checksum of a grid written, until the page read after it.
-    pub grid_sent: Option<u32>,
+    /// The child's `schedule_version` when it took the levels and the week
+    /// with this checksum.
+    pub week: Option<(u16, u32)>,
+    /// The checksum of the levels and the week written, until the page
+    /// read after it.
+    pub week_sent: Option<u32>,
     /// The checksum of what is wanted, as last compared.
     pub digest: Option<u32>,
     /// What the child refused, until what is wanted changes.
@@ -314,8 +315,8 @@ impl ZoneSync {
         seen: None,
         was_safe: false,
         kept: false,
-        grid: None,
-        grid_sent: None,
+        week: None,
+        week_sent: None,
         digest: None,
         refused: None,
         retry_ms: None,
@@ -1230,7 +1231,7 @@ impl ChildPoller {
         if let Request::ZoneWrite(k, _) = request {
             self.job = None;
             let sync = &mut self.sync[usize::from(k)];
-            (sync.refused, sync.verify, sync.grid_sent) = (sync.written, false, None);
+            (sync.refused, sync.verify, sync.week_sent) = (sync.written, false, None);
             self.step = self.sweep_or_wait(now_ms);
             return Event::ChildRefused { kept: Kept::Zone(k), code };
         }

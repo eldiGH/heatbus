@@ -27,7 +27,7 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use heatbus_control::condensation::Guard;
-use heatbus_control::schedule::{self, CELLS_PER_DAY, Grid};
+use heatbus_control::levels::{self, HALF_HOURS, HALF_HOURS_PER_DAY, Level, Others};
 use heatbus_node::clock::UNIX_2000_S;
 use heatbus_node::config::{Actuators, Config, DRIVE};
 use heatbus_node::coordinator::{Board, Coordinator};
@@ -132,8 +132,10 @@ const OTHER_TYPE: &str = "Guest room";
 const MIN_OPEN_DM: u16 = 300;
 const CHILD_MIN_OPEN_DM: u16 = 200;
 
-/// How far below a zone's manual setpoint its week's setback is, 0.1 °C.
+/// How far below a zone's manual setpoint its night's level is, 0.1 °C.
 const SETBACK: i16 = 20;
+/// And its working day's level.
+const DAY_SETBACK: i16 = 10;
 
 /// The zones: the ground floor's on the root's ports, the upper floor's
 /// on the child's, one with no unit yet, and one meant to have none,
@@ -352,19 +354,24 @@ fn with_ports(mut config: Config, modes: &[PortMode]) -> Config {
     config
 }
 
-/// A week holding `setback` from 22:00 to 06:00, and through the day too
-/// where `day` says, but for 06:00 to 08:00 and 17:00 to 22:00.
-fn week(setback: DeciCelsius, day: bool) -> Grid {
-    let mut grid = Grid::EMPTY;
-    let Some(cell) = schedule::encode(setback) else { return grid };
-    for (i, slot) in grid.0.iter_mut().enumerate() {
-        let half_hour = i % CELLS_PER_DAY;
-        let night = !(12..44).contains(&half_hour);
-        if night || (day && (16..34).contains(&half_hour)) {
-            *slot = cell;
+/// The levels and the week of a zone whose normal temperature is
+/// `normal`: level 1, [`SETBACK`] under it, from 22:00 to 06:00, and where
+/// `day` says, level 2, [`DAY_SETBACK`] under it, from 08:00 to 17:00.
+fn week(normal: DeciCelsius, day: bool) -> (Others, levels::Week) {
+    let (night_level, day_level) = (Level::new(1).expect("a level"), Level::new(2).expect("a level"));
+    let mut others = [None; levels::LEVELS - 1];
+    others[0] = Some(DeciCelsius(normal.0 - SETBACK));
+    others[1] = day.then_some(DeciCelsius(normal.0 - DAY_SETBACK));
+    let mut week = levels::Week::NORMAL;
+    for half_hour in 0..HALF_HOURS {
+        let of_day = half_hour % HALF_HOURS_PER_DAY;
+        if !(12..44).contains(&of_day) {
+            week.set(half_hour, night_level);
+        } else if day && (16..34).contains(&of_day) {
+            week.set(half_hour, day_level);
         }
     }
-    grid
+    (others, week)
 }
 
 /// The modes of the ports of a coordinator on `board`: `units` room units,
@@ -442,7 +449,7 @@ impl House {
             }
             zone.set_mode(if room.week == Week::Manual { ZoneMode::Manual } else { ZoneMode::Auto });
             if matches!(room.week, Week::Night | Week::Day) {
-                zone.grid = week(DeciCelsius(room.setpoint - SETBACK), room.week == Week::Day);
+                (zone.others, zone.week) = week(DeciCelsius(room.setpoint), room.week == Week::Day);
             }
         }
         let below = ROOMS.iter().filter(|room| room.unit.len() == 2).count();
@@ -724,12 +731,12 @@ mod tests {
     /// What `room` heats to, 0.1 °C: its setpoint, or its week's setback.
     fn target(room: &Room, night: bool) -> i16 {
         let set_back = match room.week {
-            Week::Manual | Week::Empty => false,
-            Week::Night => night,
-            // By day at noon, inside its working day's setback.
-            Week::Day => true,
+            Week::Night | Week::Day if night => SETBACK,
+            // By day at noon, inside its working day's level.
+            Week::Day => DAY_SETBACK,
+            Week::Manual | Week::Empty | Week::Night => 0,
         };
-        if set_back { room.setpoint - SETBACK } else { room.setpoint }
+        room.setpoint - set_back
     }
 
     /// What the admin page asks on its feed reaches a room unit on the
@@ -937,17 +944,19 @@ mod tests {
             }
             String::from_utf8(result.to_vec()).unwrap()
         };
-        // Every cell 24.0 °C: three bytes of 190 are "vr6+" in base64.
-        let cells = "vr6+".repeat(112);
+        // Every half hour on level 3, at 24.0 °C.
+        let cells = "3".repeat(HALF_HOURS);
         for k in [1, 7] {
             ask(&mut house, format!(r#"{{"type":"mode","id":1,"zone":{k},"mode":"auto"}}"#));
-            let set = ask(&mut house, format!(r#"{{"type":"week","id":2,"zone":{k},"cells":"{cells}"}}"#));
-            assert_eq!(set, r#"{"type":"result","id":2,"error":null}"#, "zone {k}");
+            let week = format!(r#"{{"type":"week","id":2,"zone":{k},"cells":"{cells}","level_3":24}}"#);
+            assert_eq!(ask(&mut house, week), r#"{"type":"result","id":2,"error":null}"#, "zone {k}");
             let entry = house.root.zone_entry(&house.root_ports, k).unwrap();
             let (heats_to, source) = (entry[1], regulate::source(&entry));
             assert_eq!((heats_to, source), (240, Some(SetpointSource::Schedule)), "zone {k}");
             let read = ask(&mut house, format!(r#"{{"type":"read_week","id":3,"zone":{k}}}"#));
-            assert_eq!(read, format!(r#"{{"type":"result","id":3,"error":null,"cells":"{cells}"}}"#), "zone {k}");
+            let levels = "[null,null,24,null,null,null,null]";
+            let whole = format!(r#"{{"type":"result","id":3,"error":null,"cells":"{cells}","levels":{levels}}}"#);
+            assert_eq!(read, whole, "zone {k}");
         }
     }
 
@@ -1168,13 +1177,14 @@ mod tests {
 
     #[test]
     fn a_week_sets_back_the_night_and_the_working_day() {
-        let cell = schedule::encode(DeciCelsius(190));
-        let night = week(DeciCelsius(190), false);
-        let day = week(DeciCelsius(190), true);
+        let (night_levels, night) = week(DeciCelsius(210), false);
+        let (day_levels, day) = week(DeciCelsius(210), true);
+        assert_eq!(night_levels[..2], [Some(DeciCelsius(190)), None]);
+        assert_eq!(day_levels[..2], [Some(DeciCelsius(190)), Some(DeciCelsius(200))]);
         // Monday 05:30, 06:00, 12:00, 21:30, 22:00.
-        let at = |grid: &Grid, half_hour: usize| (grid.0[half_hour] != schedule::EMPTY).then_some(grid.0[half_hour]);
-        assert_eq!([11, 12, 24, 43, 44].map(|h| at(&night, h)), [cell, None, None, None, cell]);
-        assert_eq!([11, 12, 15, 16, 33, 34, 44].map(|h| at(&day, h)), [cell, None, None, cell, cell, None, cell]);
-        assert_eq!(at(&day, 6 * CELLS_PER_DAY + 24), cell, "on Sunday too");
+        let at = |week: &levels::Week, half_hour: usize| week.level(half_hour).number();
+        assert_eq!([11, 12, 24, 43, 44].map(|h| at(&night, h)), [1, 0, 0, 0, 1]);
+        assert_eq!([11, 12, 15, 16, 33, 34, 44].map(|h| at(&day, h)), [1, 0, 0, 2, 2, 0, 1]);
+        assert_eq!(at(&day, 6 * HALF_HOURS_PER_DAY + 24), 2, "on Sunday too");
     }
 }

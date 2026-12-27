@@ -17,15 +17,16 @@
 //! - [`Image`] and [`update`]: a firmware image sent to the device at the
 //!   port, as a parent does (§12.7, `heatbus_node::update::sender`), with
 //!   its release's signature where `<image>.sig` holds one ([`release`]).
-//! - [`read_grid`], [`write_grid`] and [`week`]: a coordinator's zone's
-//!   weekly grid (§8.2), and the text it is read and written as.
+//! - [`read_week`], [`write_week`] and [`week`]: a coordinator's zone's
+//!   levels and its week of them (§8.7), and the text they are read and
+//!   written as.
 
 pub mod week;
 
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
-use heatbus_control::schedule::Grid;
+use heatbus_control::levels::{self, LEVELS, Others, Week};
 use heatbus_node::baud;
 use heatbus_node::config::ZONES;
 use heatbus_node::coordinator;
@@ -646,27 +647,24 @@ pub fn write(master: &mut Master, device: &Device, assignments: &[String]) -> Re
     write_words(master, start, &words)
 }
 
-/// Zone `zone`'s weekly grid on the coordinator at the port (§8.2).
-pub fn read_grid(master: &mut Master, zone: u16) -> Result<Grid> {
+/// Zone `zone`'s levels beside Normal and its week on the coordinator at
+/// the port (§8.7), read in one request.
+pub fn read_week(master: &mut Master, zone: u16) -> Result<(Others, Week)> {
     write_words(master, co::ZONE.addr, &[zone]).with_context(|| format!("selecting zone {zone}"))?;
-    let half = coordinator::GRID_LEN / 2;
-    let mut words = read(master, coordinator::GRID, half)?;
-    words.extend(read(master, coordinator::GRID + half, coordinator::GRID_LEN - half)?);
-    let mut grid = Grid::EMPTY;
-    for (cells, word) in grid.0.chunks_exact_mut(2).zip(words) {
-        cells.copy_from_slice(&word.to_be_bytes());
-    }
-    Ok(grid)
+    let words = read(master, coordinator::LEVEL_1, coordinator::WEEK_LEN)?;
+    let (others, week) = words.split_at_checked(LEVELS - 1).context("a short read")?;
+    let others = others.try_into().ok().and_then(levels::others_from_words);
+    let week = week.try_into().ok().and_then(Week::from_words);
+    others.zip(week).context("the coordinator's levels or week are not ones")
 }
 
-/// Write zone `zone`'s weekly grid on the coordinator at the port, in two
-/// requests.
-pub fn write_grid(master: &mut Master, zone: u16, grid: &Grid) -> Result<()> {
+/// Write zone `zone`'s levels beside Normal and its week on the
+/// coordinator at the port, in one request, so that neither is ever of
+/// another week.
+pub fn write_week(master: &mut Master, zone: u16, others: &Others, week: &Week) -> Result<()> {
     write_words(master, co::ZONE.addr, &[zone]).with_context(|| format!("selecting zone {zone}"))?;
-    let words: Vec<u16> = grid.0.chunks_exact(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
-    let half = usize::from(coordinator::GRID_LEN / 2);
-    write_words(master, coordinator::GRID, &words[..half]).context("writing the grid's first half")?;
-    write_words(master, coordinator::GRID + u16::try_from(half)?, &words[half..]).context("writing its second half")
+    let words = [&levels::others_words(others)[..], week.words()].concat();
+    write_words(master, coordinator::LEVEL_1, &words).context("writing the levels and the week")
 }
 
 /// Zone `zone`'s name on the coordinator at the port (§5.7), empty for

@@ -19,7 +19,7 @@ import {
 import { encodeLayout } from './layout.ts';
 import { device, zone } from './testing.ts';
 import { EMPTY, type House } from './tree.ts';
-import { BLANK, encodeWeek } from './week.ts';
+import { BLANK, weekCommand } from './week.ts';
 
 /** Channels, each in the zone given. */
 function channels(...zones: (number | null)[]): Channel[] {
@@ -145,7 +145,7 @@ test('a room removed leaves nothing for the next room of its number', () => {
   const grouped: House = { ...HOUSE, layout: [{ name: 'Upstairs', zones: [STUDY.zone, ATTIC.zone] }] };
   const [week, layout, gone, ...rest] = removal(grouped, STUDY);
   assert.deepEqual(rest, []);
-  assert.deepEqual(week, { type: 'week', zone: STUDY.zone, cells: encodeWeek(BLANK) });
+  assert.deepEqual(week, weekCommand(STUDY.zone, BLANK));
   assert.deepEqual(layout, {
     type: 'layout',
     layout: encodeLayout([{ name: 'Upstairs', zones: [ATTIC.zone] }]),

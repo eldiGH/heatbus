@@ -1,89 +1,20 @@
-//! The weekly grid (§8.2) and a zone's base (§8.3).
+//! A zone's base (§8.3) and the schedule ahead (§8.6).
 //!
-//! A zone's week is 336 half-hour cells, Monday 00:00–00:30 first, one byte
-//! each: 0–250 is 5.0–30.0 °C in 0.1 °C steps, and [`EMPTY`] is the zone's
-//! manual setpoint, its normal temperature (owner, 15.12.2026: what a grid
-//! shows is what applies, and a schedule is "normal, except…"). A full grid
-//! is the classic schedule; an empty one is the manual setpoint all week.
+//! The base is what a zone heats to when nothing is held: in Manual its
+//! manual setpoint; in Auto what its week of levels gives
+//! ([`crate::levels`]), Normal being the manual setpoint, which also
+//! applies while the time is not valid (§10.4 level 4).
 //!
-//! Evaluation is stateless: the cell of the local weekday and time. Safe
-//! every tick and after a reset, and summer time needs nothing special
-//! (§8.1): on the spring day the 02:00–03:00 cells never apply, in autumn
-//! they apply twice.
-//!
-//! The base (§8.3) is what a zone heats to when nothing is held: in Manual
-//! its manual setpoint; in Auto the current cell's value, or the manual
-//! setpoint where the cell is empty or the time is not valid (§10.4 level
-//! 4).
-//!
-//! The schedule ahead (§8.6) is the next changes of an Auto zone's base,
-//! which the coordinator writes to the zone's room unit
+//! The schedule ahead is the next changes of an Auto zone's base, which
+//! the coordinator writes to the zone's room unit
 //! (`ahead_1_time`…`ahead_7_value`), so that the glass can say what
 //! follows a hold and when the next change comes, and a change for good at
 //! the wall can last until it ([`Ahead`]).
 
 use crate::DeciCelsius;
+use crate::levels::{self, Level, Levels, Week};
+use crate::setpoint::{ABS_MAX, ABS_MIN, Policy};
 use crate::time::{LocalTime, MINUTES_PER_WEEK};
-
-/// Cells a day: half hours (§8.2; owner, 15.12.2026).
-pub const CELLS_PER_DAY: usize = 48;
-/// Cells a week.
-pub const CELLS: usize = 7 * CELLS_PER_DAY;
-/// Minutes a cell lasts.
-pub const CELL_MIN: u16 = 30;
-/// A cell of no value: the zone's manual setpoint.
-pub const EMPTY: u8 = 0xFF;
-/// The highest cell that holds a value: 30.0 °C.
-pub const MAX_CELL: u8 = 250;
-/// The value of cell 0: 5.0 °C, the bottom of the absolute range (§12.3).
-const ZERO: i16 = 50;
-
-/// One cell's value, if it holds one: `None` for [`EMPTY`], and for the
-/// reserved 251–254, which evaluation skips as empty.
-pub const fn decode(cell: u8) -> Option<DeciCelsius> {
-    // u8 → i16 widens; `From` is not const.
-    if cell <= MAX_CELL { Some(DeciCelsius(ZERO + cell as i16)) } else { None }
-}
-
-/// The cell holding `value`, if it lies in the absolute range.
-pub const fn encode(value: DeciCelsius) -> Option<u8> {
-    let cell = value.0.saturating_sub(ZERO);
-    if cell < 0 || cell > MAX_CELL as i16 {
-        return None;
-    }
-    #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "0 to 250")]
-    Some(cell as u8)
-}
-
-/// Whether a written cell is one the grid takes: a value or [`EMPTY`].
-pub const fn valid(cell: u8) -> bool {
-    cell <= MAX_CELL || cell == EMPTY
-}
-
-/// A zone's week.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(feature = "defmt", derive(defmt::Format))]
-pub struct Grid(pub [u8; CELLS]);
-
-impl Grid {
-    /// Nothing scheduled.
-    pub const EMPTY: Grid = Grid([EMPTY; CELLS]);
-
-    /// Whether no cell holds a value.
-    pub fn is_empty(&self) -> bool {
-        self.0.iter().all(|&c| decode(c).is_none())
-    }
-
-    /// The value at `now`: the cell's, or `None` where it is empty.
-    pub fn value(&self, now: LocalTime) -> Option<DeciCelsius> {
-        decode(self.0[cell_of(now)])
-    }
-}
-
-/// The cell of a local time.
-pub(crate) fn cell_of(now: LocalTime) -> usize {
-    usize::try_from(now.week_minute() / u32::from(CELL_MIN)).map_or(0, |c| c % CELLS)
-}
 
 /// Changes the schedule ahead holds.
 pub const AHEAD: usize = 7;
@@ -114,25 +45,16 @@ impl Ahead {
     /// 24 h, no valid time, or a unit that has not been told.
     pub const NONE: Ahead = Ahead([None; AHEAD]);
 
-    /// The next changes after `now` of the base of an Auto zone with `grid`
-    /// and `manual`, each value as `clamp` makes it (the zone's limits): a
-    /// cell that leaves the clamped value as it is is no change.
-    pub fn of(grid: &Grid, manual: DeciCelsius, clamp: impl Fn(DeciCelsius) -> DeciCelsius, now: LocalTime) -> Ahead {
-        let at = cell_of(now);
-        let value = |cell: usize| clamp(decode(grid.0[cell % CELLS]).unwrap_or(manual));
-        let mut current = value(at);
+    /// The next changes after `now` of the base of an Auto zone with
+    /// `levels` and `week`, each value within the limits of `policy`: a
+    /// half hour that leaves the value as it is is no change.
+    pub fn of(levels: &Levels, week: &Week, policy: &Policy, now: LocalTime) -> Ahead {
         let mut list = Ahead::NONE;
-        let mut slots = list.0.iter_mut();
-        // Cells 1 to 48 ahead start within 24 h of any moment in this one.
-        for cell in at + 1..=at + CELLS_PER_DAY {
-            let v = value(cell);
-            if v == current {
-                continue;
-            }
-            current = v;
-            let Some(slot) = slots.next() else { break };
-            let minute = u16::try_from(cell % CELLS).map_or(0, |c| c * CELL_MIN);
-            *slot = Some(Change { minute, value: v });
+        // A change within 24 h begins one of the next 48 half hours.
+        let day = levels::changes(levels, week, policy, now).take_while(|change| change.in_s <= HORIZON_S);
+        for (slot, change) in list.0.iter_mut().zip(day) {
+            let minute = (now.week_second() + change.in_s) / 60 % MINUTES_PER_WEEK;
+            *slot = Some(Change { minute: u16::try_from(minute).unwrap_or(0), value: change.value });
         }
         list
     }
@@ -153,8 +75,8 @@ impl Ahead {
         let mut list = Ahead::NONE;
         for (slot, pair) in list.0.iter_mut().zip(words.chunks_exact(2)) {
             let (minute, value) = (pair[0], DeciCelsius(pair[1].cast_signed()));
-            *slot =
-                (u32::from(minute) < MINUTES_PER_WEEK && encode(value).is_some()).then_some(Change { minute, value });
+            *slot = (u32::from(minute) < MINUTES_PER_WEEK && value >= ABS_MIN && value <= ABS_MAX)
+                .then_some(Change { minute, value });
         }
         list
     }
@@ -201,9 +123,9 @@ const NO_VALUE: u16 = 0x8000;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum ZoneMode {
-    /// The grid sets the base.
+    /// The week of levels sets the base.
     Auto,
-    /// The manual setpoint is the base; the grid is kept, not followed.
+    /// The manual setpoint is the base; the week is kept, not followed.
     Manual,
 }
 
@@ -211,21 +133,24 @@ pub enum ZoneMode {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum Source {
-    /// The manual setpoint: Manual, or Auto in an empty cell.
+    /// The manual setpoint: Manual, or Auto in a half hour of Normal.
     Manual,
-    /// The grid.
+    /// The week, in a half hour of another level than Normal.
     Schedule,
     /// Auto without valid time: the manual setpoint.
     NoClock,
 }
 
 /// The base of a zone in `mode` at `now` (`None` while the time is not
-/// valid), and where it comes from.
-pub fn base(mode: ZoneMode, grid: &Grid, manual: DeciCelsius, now: Option<LocalTime>) -> (DeciCelsius, Source) {
+/// valid), before the zone's limits, and where it comes from.
+pub fn base(mode: ZoneMode, levels: &Levels, week: &Week, now: Option<LocalTime>) -> (DeciCelsius, Source) {
     match (mode, now) {
-        (ZoneMode::Manual, _) => (manual, Source::Manual),
-        (ZoneMode::Auto, None) => (manual, Source::NoClock),
-        (ZoneMode::Auto, Some(now)) => grid.value(now).map_or((manual, Source::Manual), |v| (v, Source::Schedule)),
+        (ZoneMode::Manual, _) => (levels.normal(), Source::Manual),
+        (ZoneMode::Auto, None) => (levels.normal(), Source::NoClock),
+        (ZoneMode::Auto, Some(now)) => match levels.applying(week.at(now)) {
+            Level::NORMAL => (levels.normal(), Source::Manual),
+            level => (levels.value(level), Source::Schedule),
+        },
     }
 }
 
@@ -237,48 +162,38 @@ mod tests {
         DeciCelsius(v)
     }
 
-    /// The cell of `hour:minute` on `day` (0 = Monday).
+    const fn l(n: u8) -> Level {
+        Level::new(n).unwrap()
+    }
+
+    /// The half hour of `hour:minute` on `day` (0 = Monday).
     const fn at(day: usize, hour: usize, minute: usize) -> usize {
-        day * CELLS_PER_DAY + hour * 2 + minute / 30
+        day * levels::HALF_HOURS_PER_DAY + hour * 2 + minute / 30
     }
 
-    /// Weekdays 06:30–08:00 21.0 °C and 22:00–24:00 18.0 °C; the rest
-    /// empty.
-    fn workdays() -> Grid {
-        let mut g = Grid::EMPTY;
+    /// Level 1 at 21.0 °C, level 2 at 18.0 °C, Normal at `normal`.
+    fn levels(normal: DeciCelsius) -> Levels {
+        Levels::of(normal, &[Some(d(210)), Some(d(180)), None, None, None, None, None])
+    }
+
+    /// Weekdays 06:30–08:00 level 1 and 22:00–24:00 level 2; the rest
+    /// Normal.
+    fn workdays() -> Week {
+        let mut week = Week::NORMAL;
         for day in 0..5 {
-            g.0[at(day, 6, 30)..at(day, 8, 0)].fill(encode(d(210)).unwrap());
-            g.0[at(day, 22, 0)..at(day + 1, 0, 0)].fill(encode(d(180)).unwrap());
+            (at(day, 6, 30)..at(day, 8, 0)).for_each(|h| week.set(h, l(1)));
+            (at(day, 22, 0)..at(day + 1, 0, 0)).for_each(|h| week.set(h, l(2)));
         }
-        g
-    }
-
-    #[test]
-    fn cells_cover_the_absolute_range() {
-        assert_eq!((decode(0), decode(MAX_CELL), decode(251), decode(EMPTY)), (Some(d(50)), Some(d(300)), None, None));
-        assert_eq!((encode(d(49)), encode(d(50)), encode(d(215)), encode(d(301))), (None, Some(0), Some(165), None));
-        assert_eq!((encode(d(i16::MIN)), encode(d(i16::MAX))), (None, None), "no value, as it comes over the bus");
-        assert!(valid(0) && valid(MAX_CELL) && valid(EMPTY) && !valid(251) && !valid(254));
-    }
-
-    #[test]
-    fn a_cell_applies_for_its_half_hour_and_an_empty_one_is_none() {
-        let g = workdays();
-        assert_eq!(g.value(LocalTime::new(1, 6, 29)), None, "Tuesday before 06:30: the manual setpoint");
-        assert_eq!(g.value(LocalTime::new(1, 6, 30)), Some(d(210)));
-        assert_eq!(g.value(LocalTime::new(1, 7, 59)), Some(d(210)));
-        assert_eq!(g.value(LocalTime::new(1, 8, 0)), None);
-        assert_eq!(g.value(LocalTime::new(4, 23, 59)), Some(d(180)));
-        assert!(Grid::EMPTY.is_empty() && !g.is_empty());
+        week
     }
 
     /// The workdays' list at `now`, unclamped, with a normal of `manual`.
     fn ahead(now: LocalTime, manual: DeciCelsius) -> Ahead {
-        Ahead::of(&workdays(), manual, |v| v, now)
+        Ahead::of(&levels(manual), &workdays(), &Policy::DEFAULT, now)
     }
 
     #[test]
-    fn the_list_ahead_holds_a_days_changes_counting_empty_cells_as_the_manual_setpoint() {
+    fn the_list_ahead_holds_a_days_changes_normal_being_the_manual_setpoint() {
         let now = LocalTime::new(1, 5, 10);
         let list = ahead(now, d(200));
         assert_eq!(
@@ -290,13 +205,14 @@ mod tests {
         let normal_18 = ahead(LocalTime::new(1, 12, 0), d(180));
         assert_eq!(normal_18.next(LocalTime::new(1, 12, 0)), Some((18 * 3600 + 1800, d(210))), "22:00 repeats 18.0");
         assert_eq!(ahead(LocalTime::new(5, 12, 0), d(200)), Ahead::NONE, "Saturday noon: nothing within a day");
-        assert_eq!(Ahead::of(&Grid::EMPTY, d(200), |v| v, now), Ahead::NONE);
+        assert_eq!(Ahead::of(&levels(d(200)), &Week::NORMAL, &Policy::DEFAULT, now), Ahead::NONE);
     }
 
     #[test]
     fn a_change_that_leaves_the_clamped_value_as_it_is_is_none() {
         let now = LocalTime::new(1, 5, 10);
-        let list = Ahead::of(&workdays(), d(200), |v| v.min(d(200)), now);
+        let capped = Policy::new(d(50), d(200), 0).unwrap();
+        let list = Ahead::of(&levels(d(200)), &workdays(), &capped, now);
         assert_eq!(list.upcoming(now).collect::<Vec<_>>(), [(60_600, d(180)), (67_800, d(200))]);
     }
 
@@ -322,29 +238,33 @@ mod tests {
         assert_eq!(after(HORIZON_S + 1), None, "past the day the list covers");
 
         // Every half hour alternating: seven changes fill the list in 3.5 h.
-        let mut busy = Grid::EMPTY;
-        for (i, cell) in busy.0.iter_mut().enumerate() {
-            *cell = encode(if i % 2 == 0 { d(190) } else { d(210) }).unwrap();
-        }
+        let mut busy = Week::NORMAL;
+        (0..levels::HALF_HOURS).step_by(2).for_each(|h| busy.set(h, l(1)));
         let now = LocalTime::new(0, 0, 0);
-        let full = Ahead::of(&busy, d(200), |v| v, now);
+        let full = Ahead::of(&levels(d(190)), &busy, &Policy::DEFAULT, now);
         assert_eq!(full.upcoming(now).count(), AHEAD);
-        assert_eq!(full.value_after(now, 3 * 3600 + 1800, d(190)), Some(d(210)), "the seventh change, 03:30");
-        assert_eq!(full.value_after(now, 3 * 3600 + 1801, d(190)), None, "after it, the list cannot say");
+        assert_eq!(full.value_after(now, 3 * 3600 + 1800, d(210)), Some(d(190)), "the seventh change, 03:30");
+        assert_eq!(full.value_after(now, 3 * 3600 + 1801, d(210)), None, "after it, the list cannot say");
     }
 
     #[test]
-    fn the_base_follows_the_mode_the_grid_and_the_time() {
-        let (g, manual, now) = (workdays(), d(200), Some(LocalTime::new(1, 7, 0)));
-        assert_eq!(base(ZoneMode::Auto, &g, manual, now), (d(210), Source::Schedule));
+    fn the_base_follows_the_mode_the_week_and_the_time() {
+        let (levels, week, now) = (levels(d(200)), workdays(), Some(LocalTime::new(1, 7, 0)));
+        assert_eq!(base(ZoneMode::Auto, &levels, &week, now), (d(210), Source::Schedule));
         let noon = Some(LocalTime::new(1, 12, 0));
-        assert_eq!(base(ZoneMode::Auto, &g, manual, noon), (d(200), Source::Manual), "an empty cell");
-        assert_eq!(base(ZoneMode::Auto, &g, manual, None), (d(200), Source::NoClock));
-        assert_eq!(base(ZoneMode::Manual, &g, manual, now), (d(200), Source::Manual));
+        assert_eq!(base(ZoneMode::Auto, &levels, &week, noon), (d(200), Source::Manual), "a half hour of Normal");
+        assert_eq!(base(ZoneMode::Auto, &levels, &week, None), (d(200), Source::NoClock));
+        assert_eq!(base(ZoneMode::Manual, &levels, &week, now), (d(200), Source::Manual));
         assert_eq!(
-            base(ZoneMode::Auto, &Grid::EMPTY, manual, now),
+            base(ZoneMode::Auto, &levels, &Week::NORMAL, now),
             (d(200), Source::Manual),
-            "an empty grid: the manual setpoint all week"
+            "a week of Normal: the manual setpoint all week"
+        );
+        let normal_alone = Levels::of(d(200), &[None; 7]);
+        assert_eq!(
+            base(ZoneMode::Auto, &normal_alone, &week, now),
+            (d(200), Source::Manual),
+            "a half hour of a level not in use"
         );
     }
 }

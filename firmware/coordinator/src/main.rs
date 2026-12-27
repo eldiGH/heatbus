@@ -293,7 +293,8 @@ const LAYOUT: Region<1024> = Region::new(3);
 /// Zone k's configuration is region `FIRST_ZONE + k`, k being its number
 /// in the house, in [`ZONE_SLOT`]-byte slots.
 const FIRST_ZONE: usize = 16;
-/// A zone's slot: room for its weekly grid (§8.2) beside its settings.
+/// A zone's slot: room for its levels and its week (§8.7) beside its settings,
+/// and for the weekly grid an older release stored (§8.2).
 const ZONE_SLOT: usize = 2048;
 const _: () = assert!(FIRST_ZONE + ZONES <= REGIONS, "every zone has a region");
 /// The configuration is saved this long after the parent last changed it,

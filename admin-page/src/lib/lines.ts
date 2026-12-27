@@ -28,7 +28,7 @@ export interface Lines {
 }
 
 /** The normal temperature's line in Auto, where the week's blank half hours are it (`lib/week.ts`). */
-const BLANK: Under = { kind: 'normal', label: 'Where its week is blank' };
+const BLANK: Under = { kind: 'normal', label: 'Normal' };
 
 /**
  * A room's control in words, at `now`. By the hold and the mode alone, not by where the setpoint comes from

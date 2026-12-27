@@ -375,6 +375,8 @@ export interface Result {
   error: string | null;
   /** The zone's week, where one was asked for (`lib/week.ts`); else `null`. */
   cells: string | null;
+  /** Its levels' temperatures, with the week; else `null`. */
+  levels: readonly unknown[] | null;
   /** Networks around the root, where those were asked for; else `null`. */
   networks: Nearby[] | null;
   /** Whatever else it carries: what a backup reads, checked there (`lib/restore.ts`). */
@@ -922,15 +924,24 @@ export function parse(text: string): Message | null {
     case 'certificate':
       return certificate(m);
     case 'result': {
-      const { id, error, cells, networks: found } = m;
-      const known = ['type', 'id', 'error', 'cells', 'networks'];
+      const { id, error, cells, levels, networks: found } = m;
+      const known = ['type', 'id', 'error', 'cells', 'levels', 'networks'];
       const told = Object.fromEntries(Object.entries(m).filter(([key]) => !known.includes(key)));
       if (typeof id !== 'number' || !Number.isInteger(id)) return null;
       if (cells !== undefined && typeof cells !== 'string') return null;
+      if (levels !== undefined && !Array.isArray(levels)) return null;
       const networks = found === undefined ? null : nearby(found);
       if (found !== undefined && networks === null) return null;
       if (error !== null && typeof error !== 'string') return null;
-      return { type: 'result', id, error, cells: cells ?? null, networks, told };
+      return {
+        type: 'result',
+        id,
+        error,
+        cells: cells ?? null,
+        levels: (levels as unknown[] | undefined) ?? null,
+        networks,
+        told,
+      };
     }
     default:
       return typeof m.type === 'string' ? { type: 'unknown', name: m.type } : null;

@@ -31,7 +31,7 @@ import type { MqttSettings } from './mqtt.ts';
 import { nameBytes } from './name.ts';
 import type { House } from './tree.ts';
 import { HOUSE, type Setting, type Value, type Values, ZONE } from './values.ts';
-import { BLANK, decodeWeek, encodeWeek } from './week.ts';
+import { BLANK, sameWeek, weekCommand, weekOf } from './week.ts';
 
 /** What a backup asks: reads of what was set, and what the settings' own forms never send. */
 export type BackupCommand =
@@ -229,9 +229,8 @@ export function stepsTo(held: Config, wanted: Config): Step[] {
     if (sameZone(had, has)) continue;
     const what = called(has.name === '' ? had : has);
     if (!sameZone({ ...had, week: BLANK }, { ...has, week: BLANK })) steps.push({ what, command: zoneCommand(has) });
-    const cells = encodeWeek(has.week);
-    if (encodeWeek(had.week) !== cells) {
-      steps.push({ what: `${what}’s week`, command: { type: 'week', zone: number, cells } });
+    if (!sameWeek(had.week, has.week)) {
+      steps.push({ what: `${what}’s week`, command: weekCommand(number, has.week) });
     }
   }
   const layout = encodeLayout(wanted.groups);
@@ -490,7 +489,7 @@ export class Backups {
 
   async #week(zone: number): Promise<ZoneConfig['week']> {
     const outcome = await this.#asked({ type: 'read_week', zone });
-    const week = outcome.kind === 'done' && outcome.cells !== undefined ? decodeWeek(outcome.cells) : null;
+    const week = outcome.kind === 'done' ? weekOf(outcome) : null;
     if (week === null) throw new Failed('The root did not tell a room’s week. Try again.');
     return week;
   }

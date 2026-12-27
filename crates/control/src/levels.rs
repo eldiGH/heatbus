@@ -11,8 +11,10 @@
 //! week and 12 a day. Of the sixteen numbers 4 bits hold, 0–7 are levels and
 //! the rest are refused ([`Week::from_words`]).
 //!
-//! Evaluation is stateless, as the grid's is ([`crate::schedule`]): the
-//! half hour of the local weekday and time. A half hour of a level that is
+//! Evaluation is stateless: the half hour of the local weekday and time.
+//! Safe every tick and after a reset, and summer time needs nothing special
+//! (§8.1): on the spring day the half hours of 02:00–03:00 never apply, in
+//! autumn they apply twice. A half hour of a level that is
 //! not in use applies Normal, and is named as Normal, so a week and levels that disagree still heat
 //! the room; whoever removes a level also clears it from the week
 //! ([`Week::clear`]). Without valid time the week cannot run and the room is
@@ -22,27 +24,32 @@
 //! nights a year the clocks change they are an hour off until the change
 //! has passed; the caller evaluates again as time goes on.
 //!
-//! Nothing uses this module yet: it stands beside [`crate::schedule`],
-//! which it replaces once the coordinator keeps levels ([`from_grid`] turns
-//! what a zone has into them).
+//! The coordinator keeps them for each zone and evaluates them
+//! ([`crate::schedule`]); Normal is the zone's manual setpoint until the
+//! modes go, so a zone stores the others alone ([`Others`]). On the wire a
+//! level is one register: its temperature in 0.1 °C, or 0 where it is not
+//! in use ([`others_words`]).
 
 use crate::DeciCelsius;
-use crate::schedule::{self, CELL_MIN, CELLS, Grid};
 use crate::setpoint::{ABS_MAX, ABS_MIN, Limit, Policy};
 use crate::time::LocalTime;
 
 /// The most levels a room has (owner, 26.12.2026: six or eight).
 pub const LEVELS: usize = 8;
+/// Half hours a day (§8.2; owner, 15.12.2026).
+pub const HALF_HOURS_PER_DAY: usize = 48;
 /// Half hours a week.
-pub const HALF_HOURS: usize = CELLS;
+pub const HALF_HOURS: usize = 7 * HALF_HOURS_PER_DAY;
+/// Minutes a half hour lasts.
+pub const HALF_HOUR_MIN: u16 = 30;
 /// Half hours a register holds.
 const PER_WORD: usize = 4;
 /// Registers a week takes: 84.
 pub const WEEK_WORDS: usize = HALF_HOURS / PER_WORD;
 /// Registers a day takes: 12.
-pub const DAY_WORDS: usize = schedule::CELLS_PER_DAY / PER_WORD;
+pub const DAY_WORDS: usize = HALF_HOURS_PER_DAY / PER_WORD;
 /// Seconds a half hour lasts.
-const HALF_HOUR_S: u32 = CELL_MIN as u32 * 60;
+const HALF_HOUR_S: u32 = HALF_HOUR_MIN as u32 * 60;
 /// The bit of each half hour that no level sets.
 const NO_LEVEL_BITS: u16 = 0x8888;
 
@@ -95,6 +102,31 @@ impl core::fmt::Display for LevelError {
 
 impl core::error::Error for LevelError {}
 
+/// The levels beside Normal: that of number n at n − 1, `None` where it is
+/// not in use.
+pub type Others = [Option<DeciCelsius>; LEVELS - 1];
+
+/// The registers of `others`, level 1's first: a temperature in 0.1 °C,
+/// or 0 for a level not in use, which is also what an older device's gap
+/// reads.
+pub fn others_words(others: &Others) -> [u16; LEVELS - 1] {
+    others.map(|level| level.map_or(0, |value| value.0.cast_unsigned()))
+}
+
+/// The levels of their registers, if each is 0 or a temperature in the
+/// absolute range.
+pub fn others_from_words(words: &[u16; LEVELS - 1]) -> Option<Others> {
+    let mut others = [None; LEVELS - 1];
+    for (slot, &word) in others.iter_mut().zip(words) {
+        if word != 0 {
+            let value = DeciCelsius(word.cast_signed());
+            in_range(value).ok()?;
+            *slot = Some(value);
+        }
+    }
+    Some(others)
+}
+
 /// A room's levels: Normal's temperature, and that of each other level in
 /// use. A level keeps its number, and so its colour, when another is
 /// removed, so those in use need not be in a row.
@@ -110,6 +142,18 @@ impl Levels {
     pub fn new(normal: DeciCelsius) -> Result<Levels, LevelError> {
         in_range(normal)?;
         Ok(Levels { normal, others: [None; LEVELS - 1] })
+    }
+
+    /// Normal at `normal`, brought into the absolute range, with `others`,
+    /// less any outside it: what a zone holds, each checked when written.
+    pub fn of(normal: DeciCelsius, others: &Others) -> Levels {
+        let normal = DeciCelsius(normal.0.clamp(ABS_MIN.0, ABS_MAX.0));
+        Levels { normal, others: others.map(|level| level.filter(|&value| in_range(value).is_ok())) }
+    }
+
+    /// The levels beside Normal.
+    pub const fn others(&self) -> &Others {
+        &self.others
     }
 
     /// Normal's temperature.
@@ -203,7 +247,7 @@ impl Week {
 
     /// The level at `now`.
     pub fn at(&self, now: LocalTime) -> Level {
-        self.level(schedule::cell_of(now))
+        self.level(half_hour_of(now))
     }
 
     /// Whether any half hour is of `level`.
@@ -220,6 +264,11 @@ impl Week {
             }
         }
     }
+}
+
+/// The half hour of a local time, counted from Monday 00:00.
+pub fn half_hour_of(now: LocalTime) -> usize {
+    usize::try_from(now.week_minute() / u32::from(HALF_HOUR_MIN)).map_or(0, |h| h % HALF_HOURS)
 }
 
 /// The register of `half_hour` and how far left its four bits stand in it.
@@ -303,7 +352,7 @@ pub fn changes<'a>(
     policy: &'a Policy,
     now: LocalTime,
 ) -> impl Iterator<Item = Change> + 'a {
-    let at = schedule::cell_of(now);
+    let at = half_hour_of(now);
     let into_s = now.week_second() % HALF_HOUR_S;
     let value = move |half_hour: usize| policy.clamp(levels.value(week.level(half_hour))).0;
     let mut current = value(at);
@@ -317,62 +366,9 @@ pub fn changes<'a>(
     })
 }
 
-/// The levels and the week of a zone whose grid is `grid` and whose manual
-/// setpoint is `normal` (§8.2, §8.3): Normal is the manual setpoint, which
-/// an empty cell was, and each other temperature in the grid becomes a
-/// level, numbered as they first come in the week.
-///
-/// A grid of more temperatures than there are levels (a proposal,
-/// 27.12.2026) keeps the seven that have the most half hours, the earlier
-/// in the week of two that have as many, and each other half hour takes the
-/// level nearest to its temperature, the lower-numbered of two as near.
-///
-/// A `normal` outside the absolute range is brought into it.
-pub fn from_grid(grid: &Grid, normal: DeciCelsius) -> (Levels, Week) {
-    let normal = DeciCelsius(normal.0.clamp(ABS_MIN.0, ABS_MAX.0));
-    let mut levels = Levels { normal, others: [None; LEVELS - 1] };
-    let temperature = |cell: u8| schedule::decode(cell).filter(|&v| v != normal);
-
-    // How many half hours each temperature has, by its cell's byte.
-    let mut counts = [0u16; 1 + schedule::MAX_CELL as usize];
-    for &cell in &grid.0 {
-        if temperature(cell).is_some() {
-            counts[usize::from(cell)] += 1;
-        }
-    }
-    // The temperatures in the order they first come, so that the first of
-    // two with as many half hours is kept first. One is kept while fewer
-    // than seven stand before it: those with more half hours, and those
-    // kept already with as many.
-    for &cell in &grid.0 {
-        let Some(value) = temperature(cell).filter(|v| !levels.others.contains(&Some(*v))) else { continue };
-        let count = kept_count(&counts, value);
-        let Some(free) = levels.others.iter().position(Option::is_none) else { break };
-        let more = counts.iter().filter(|&&c| c > count).count();
-        let earlier = levels.others.iter().flatten().filter(|v| kept_count(&counts, **v) == count).count();
-        if more + earlier < levels.others.len() {
-            levels.others[free] = Some(value);
-        }
-    }
-
-    let mut week = Week::NORMAL;
-    for (half_hour, &cell) in grid.0.iter().enumerate() {
-        let Some(value) = temperature(cell) else { continue };
-        let nearest = levels.in_use().min_by_key(|&(_, v)| (v.0 - value.0).abs());
-        week.set(half_hour, nearest.map_or(Level::NORMAL, |(level, _)| level));
-    }
-    (levels, week)
-}
-
-/// The half hours of the temperature `value` in `counts`.
-fn kept_count(counts: &[u16], value: DeciCelsius) -> u16 {
-    schedule::encode(value).and_then(|cell| counts.get(usize::from(cell)).copied()).unwrap_or(0)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::schedule::{CELLS_PER_DAY, encode};
 
     const fn d(v: i16) -> DeciCelsius {
         DeciCelsius(v)
@@ -384,7 +380,7 @@ mod tests {
 
     /// The half hour of `hour:minute` on `day` (0 = Monday).
     const fn at(day: usize, hour: usize, minute: usize) -> usize {
-        day * CELLS_PER_DAY + hour * 2 + minute / 30
+        day * HALF_HOURS_PER_DAY + hour * 2 + minute / 30
     }
 
     /// Normal 20.0 °C, level 1 21.0 °C, level 2 18.0 °C.
@@ -627,81 +623,17 @@ mod tests {
         );
     }
 
-    /// The old workdays grid: 21.0 °C in the morning, 18.0 °C at night.
-    fn grid() -> Grid {
-        let mut g = Grid::EMPTY;
-        for day in 0..5 {
-            g.0[at(day, 6, 30)..at(day, 8, 0)].fill(encode(d(210)).unwrap());
-            g.0[at(day, 22, 0)..at(day + 1, 0, 0)].fill(encode(d(180)).unwrap());
-        }
-        g
-    }
-
     #[test]
-    fn a_grid_becomes_levels_in_the_order_its_temperatures_first_come() {
-        let (made, week) = from_grid(&grid(), d(200));
-        assert_eq!((made, week), (levels(), workdays()));
-        assert_eq!(from_grid(&Grid::EMPTY, d(215)), (Levels::new(d(215)).unwrap(), Week::NORMAL));
-    }
-
-    #[test]
-    fn a_cell_at_the_manual_setpoint_or_reserved_is_normal() {
-        let mut g = grid();
-        g.0[at(5, 9, 0)] = encode(d(200)).unwrap();
-        g.0[at(5, 10, 0)] = 252;
-        assert_eq!(from_grid(&g, d(200)), (levels(), workdays()));
-        let (made, week) = from_grid(&g, d(400));
-        assert_eq!(made.normal(), d(300), "a manual setpoint out of range is brought in");
-        assert_eq!((made.get(l(1)), made.get(l(3)), week.level(at(5, 9, 0))), (Some(d(210)), Some(d(200)), l(3)));
-    }
-
-    #[test]
-    fn every_half_hour_heats_to_what_its_cell_did_while_the_levels_suffice() {
-        let mut g = Grid::EMPTY;
-        // Seven temperatures beside the manual setpoint, scattered.
-        for (i, cell) in g.0.iter_mut().enumerate() {
-            let value = [d(150), d(160), d(170), d(180), d(190), d(200), d(210), d(220)][i * 5 % 8];
-            *cell = if i % 3 == 0 { schedule::EMPTY } else { encode(value).unwrap() };
+    fn a_level_is_a_register_and_0_is_one_not_in_use() {
+        let levels = levels();
+        let words = others_words(levels.others());
+        assert_eq!(words, [210, 180, 0, 0, 0, 0, 0]);
+        assert_eq!(others_from_words(&words), Some(*levels.others()));
+        assert_eq!(Levels::of(d(200), levels.others()), levels);
+        for bad in [49, 301, 0x8000, 0xFFFF] {
+            assert_eq!(others_from_words(&[210, bad, 0, 0, 0, 0, 0]), None, "{bad}");
         }
-        let (made, week) = from_grid(&g, d(200));
-        assert_eq!(made.in_use().count(), LEVELS);
-        for (half_hour, &cell) in g.0.iter().enumerate() {
-            assert_eq!(made.value(week.level(half_hour)), schedule::decode(cell).unwrap_or(d(200)), "{half_hour}");
-        }
-    }
-
-    #[test]
-    fn a_grid_of_too_many_temperatures_keeps_the_most_used_and_the_rest_go_to_the_nearest() {
-        let mut g = Grid::EMPTY;
-        // Nine temperatures, 15.0 to 23.0 °C: the n-th has n + 2 half hours, but 19.0 and 23.0 one each.
-        let mut next = 0;
-        for (n, value) in (150..=230).step_by(10).enumerate() {
-            let many = if value == 190 || value == 230 { 1 } else { n + 2 };
-            g.0[next..next + many].fill(encode(d(value)).unwrap());
-            next += many + 1;
-        }
-        let (made, week) = from_grid(&g, d(100));
-        assert_eq!(
-            made.in_use().map(|(_, v)| v.0).collect::<Vec<_>>(),
-            [100, 150, 160, 170, 180, 200, 210, 220],
-            "19.0 and 23.0 have the fewest half hours"
-        );
-        let level_of = |value: i16| week.level(g.0.iter().position(|&c| c == encode(d(value)).unwrap()).unwrap());
-        assert_eq!(made.value(level_of(230)), d(220), "the nearest kept");
-        assert_eq!(made.value(level_of(190)), d(180), "as near to 18.0 as to 20.0: the lower-numbered level");
-        assert_eq!(made.value(level_of(170)), d(170));
-        assert_eq!(week.level(2), Level::NORMAL, "an empty cell between them");
-    }
-
-    #[test]
-    fn of_two_temperatures_with_as_many_half_hours_the_earlier_is_kept() {
-        let mut g = Grid::EMPTY;
-        // Eight temperatures of one half hour each.
-        for (i, value) in (150..=220).step_by(10).enumerate() {
-            g.0[i * 7] = encode(d(value)).unwrap();
-        }
-        let (made, week) = from_grid(&g, d(100));
-        assert_eq!(made.in_use().map(|(_, v)| v.0).collect::<Vec<_>>(), [100, 150, 160, 170, 180, 190, 200, 210]);
-        assert_eq!(made.value(week.level(7 * 7)), d(210), "22.0, the last to come, goes to 21.0");
+        let lenient = Levels::of(d(400), &[Some(d(10)), Some(d(180)), None, None, None, None, None]);
+        assert_eq!(lenient.in_use().collect::<Vec<_>>(), [(Level::NORMAL, d(300)), (l(2), d(180))]);
     }
 }

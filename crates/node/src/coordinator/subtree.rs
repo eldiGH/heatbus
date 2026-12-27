@@ -38,9 +38,10 @@
 //! checking every zone it has kept on it ([`ChildPoller::kept_zones`]):
 //! actuators moved to another board are cleared on the first.
 //!
-//! The grid is compared by the child's `schedule_version` and the
-//! checksum of the grid last written, rather than read back, which would
-//! cost two long reads a zone; a parent that restarts writes each grid once.
+//! The levels beside Normal and the week are compared by the child's
+//! `schedule_version` and the checksum of those last written, rather than
+//! read back, which would cost a long read a zone; a parent that restarts
+//! writes each zone's once. They go in one request.
 //!
 //! The contract: [`keep`] once a second for each port holding a child, and
 //! at once when something came for it ([`super::Coordinator::advance`]). A
@@ -59,15 +60,12 @@ use heatbus_registers::bits::zone_actuators_set;
 use heatbus_registers::{Reg, coordinator as co};
 use heatbus_store::crc32::checksum;
 
-use super::{GRID, GRID_LEN, NAME};
+use super::{LEVEL_1, NAME, WEEK_LEN, week_words};
 use crate::config::{Actuators, CHANNELS, DRIVE, GUARD_MAX, MANUAL, UNIT, ZONES, Zone};
 use crate::name::NAME_REGISTERS;
 use crate::poll::Event;
 use crate::poll::child::{self, ChildPoller, Job, Kept, PAGE_FIRST, PAGE_LEN, ZoneSync};
 use crate::stored::Set;
-
-/// The grid in two runs, each one request.
-const GRID_HALF: u16 = GRID_LEN / 2;
 
 /// A step for `child`, on port `port`, at `now_ms`, `zones` being
 /// the parent's: the zones whose manual setpoint or unit the parent took
@@ -201,18 +199,15 @@ fn compare(
         job.push(NAME, &name);
     }
 
-    let crc = checksum(&zone.grid.0);
+    let week = week_words(zone);
+    let crc = checksum(&week_bytes(&week));
     let version = word(&co::SCHEDULE_VERSION);
-    if let Some(sent) = sync.grid_sent.take() {
-        sync.grid = Some((version, sent));
+    if let Some(sent) = sync.week_sent.take() {
+        sync.week = Some((version, sent));
     }
-    if sync.grid != Some((version, crc)) {
-        let grid: [u16; GRID_LEN as usize] =
-            core::array::from_fn(|n| u16::from_be_bytes([zone.grid.0[2 * n], zone.grid.0[2 * n + 1]]));
-        let half = usize::from(GRID_HALF);
-        job.push(GRID, &grid[..half]);
-        job.push(GRID + GRID_HALF, &grid[half..]);
-        sync.grid_sent = Some(crc);
+    if sync.week != Some((version, crc)) {
+        job.push(LEVEL_1, &week);
+        sync.week_sent = Some(crc);
     }
 
     // Last, the newest at the end: a child of a build before them refuses
@@ -240,11 +235,11 @@ fn compare(
         // The child holds it all.
     } else if verify {
         // Written, accepted, and still not held: again in a while.
-        (sync.retry_ms, sync.grid_sent) = (Some(now_ms + child::KEEP_RETRY_MS), None);
+        (sync.retry_ms, sync.week_sent) = (Some(now_ms + child::KEEP_RETRY_MS), None);
         child.note(Event::ChildNotHeld(Kept::Zone(k)));
     } else if sync.refused == sync.digest || sync.retry_ms.is_some() {
         // Refused: not again until what is wanted changes.
-        sync.grid_sent = None;
+        sync.week_sent = None;
     } else {
         (sync.verify, sync.written) = (true, Some(digest(zone)));
         if send_manual {
@@ -348,10 +343,10 @@ fn reset(reg: &Reg) -> Option<u16> {
 
 /// A checksum of what the parent wants of a zone: settings, what is set,
 /// what opens and closes its loops, its unit, actuators with their types and
-/// lengths, name and grid.
+/// lengths, name, levels and week.
 fn digest(zone: &Zone) -> u32 {
     const HEAD: usize = Zone::SETTINGS.len() + 2 + Zone::DRIVE.len() + 2 + 6 + CHANNELS + 2;
-    let mut bytes = [0u8; 2 * (HEAD + NAME_REGISTERS) + GRID_LEN as usize * 2];
+    let mut bytes = [0u8; 2 * (HEAD + NAME_REGISTERS + WEEK_LEN as usize)];
     let words = zone.words();
     let [b0, b1, b2, b3] = zone.set.bits().to_be_bytes();
     let (set_hi, set_lo) = (u16::from_be_bytes([b0, b1]), u16::from_be_bytes([b2, b3]));
@@ -368,6 +363,15 @@ fn digest(zone: &Zone) -> u32 {
         chunk.copy_from_slice(&word.to_be_bytes());
     }
     let at = 2 * (HEAD + NAME_REGISTERS);
-    bytes[at..].copy_from_slice(&zone.grid.0);
+    bytes[at..].copy_from_slice(&week_bytes(&week_words(zone)));
     checksum(&bytes)
+}
+
+/// The levels' and the week's registers as bytes, each high byte first.
+fn week_bytes(words: &[u16; WEEK_LEN as usize]) -> [u8; 2 * WEEK_LEN as usize] {
+    let mut bytes = [0; 2 * WEEK_LEN as usize];
+    for (pair, word) in bytes.chunks_exact_mut(2).zip(words) {
+        pair.copy_from_slice(&word.to_be_bytes());
+    }
+    bytes
 }

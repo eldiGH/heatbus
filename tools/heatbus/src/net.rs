@@ -10,8 +10,8 @@
 //! below has the unit's port.
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
-use heatbus_control::schedule::Grid;
-use heatbus_modbus_cli::{Entry, Master, ZoneEntry, inventory, read, read_grid, write_grid, write_words, zones};
+use heatbus_control::levels::{Others, Week};
+use heatbus_modbus_cli::{Entry, Master, ZoneEntry, inventory, read, read_week, write_week, write_words, zones};
 use heatbus_node::board::BoardSetting;
 use heatbus_node::config::{Actuators, ZONES};
 use heatbus_node::coordinator;
@@ -286,14 +286,14 @@ impl Network {
         heatbus_modbus_cli::write_name(&mut self.master, k, name)
     }
 
-    /// Zone `k`'s week.
-    pub fn grid(&mut self, k: u16) -> Result<Grid> {
-        read_grid(&mut self.master, k)
+    /// Zone `k`'s levels beside Normal and its week.
+    pub fn week(&mut self, k: u16) -> Result<(Others, Week)> {
+        read_week(&mut self.master, k)
     }
 
-    /// Write zone `k`'s week.
-    pub fn set_grid(&mut self, k: u16, grid: &Grid) -> Result<()> {
-        write_grid(&mut self.master, k, grid)
+    /// Write zone `k`'s levels beside Normal and its week.
+    pub fn set_week(&mut self, k: u16, (others, week): &(Others, Week)) -> Result<()> {
+        write_week(&mut self.master, k, others, week)
     }
 
     /// What each of this board's actuator channels drives, as it shows.

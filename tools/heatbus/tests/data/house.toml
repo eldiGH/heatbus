@@ -63,8 +63,11 @@ number = 0
 name = "Living room"
 unit = "1"
 week = """
-mon 06:30-08:00 21.0  22:00-24:00 18.5
-sat 00:00-24:00 21.5
+level 1 21.0
+level 2 18.5
+level 4 21.5
+mon 06:30-08:00 1  22:00-24:00 2
+sat 00:00-24:00 4
 """
 guard = "off"
 hold = "1h30m"

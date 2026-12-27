@@ -1092,7 +1092,7 @@ mod tests {
     use crate::coordinator::Board;
     use crate::poll::tests::{Line as Wire, bench};
     use crate::text::Text;
-    use heatbus_control::schedule;
+    use heatbus_control::levels;
     use heatbus_control::time::{DAYS_1970_TO_2000, days_from_civil};
     use heatbus_protocol::units::DeciCelsius;
     use heatbus_registers::bits::down_pending;
@@ -1150,7 +1150,8 @@ mod tests {
         let mut b = bench();
         let mut config = *root().config();
         // Wednesday 16:00 to 16:30, local: 15:00 UTC in the default zone.
-        config.zones[0].grid.0[2 * schedule::CELLS_PER_DAY + 32] = schedule::encode(DeciCelsius(210)).unwrap();
+        config.zones[0].others[0] = Some(DeciCelsius(210));
+        config.zones[0].week.set(2 * levels::HALF_HOURS_PER_DAY + 32, levels::Level::new(1).unwrap());
         let mut c = Coordinator::new(&BOARD, config);
         b.run_until(1_500);
         let mut ports = vec![Port::RoomUnit(b.poller)];

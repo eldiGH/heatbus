@@ -365,7 +365,7 @@ bits = [
   { name = "lost", bit = 3, doc = "Failsafe level 2 (§10.4): no valid reading for 30 min, or none since boot; a fixed safe duty." },
   { name = "condensation", bit = 4, doc = "The condensation guard's floor is above the setpoint, and the zone regulates to the floor (§10.5)." },
   { name = "boot", bit = 5, doc = "Failsafe level 5 (§10.4): open until the first poll cycle completes." },
-  { name = "clamped", bit = 6, doc = "The base (the schedule's cell or the manual setpoint) lies outside the zone's limits, and applies clamped to them (§8.3)." },
+  { name = "clamped", bit = 6, doc = "The base (the week's level or the manual setpoint) lies outside the zone's limits, and applies clamped to them (§8.3)." },
   { name = "no_clock", bit = 7, doc = "An Auto zone without valid time: its base is the manual setpoint (§10.4 level 4)." },
   { name = "condensation_capped", bit = 8, doc = "The condensation guard asks for a floor above its limit, `condensation_max` or the zone's `setpoint_max`, whichever is lower, and gets that (§10.5; owner, 17.12.2026): the room is very humid, or its humidity reading is wrong." },
 ]
@@ -428,8 +428,8 @@ name = "ZoneMode"
 doc = "Where a zone's base comes from when nothing is held (§8.3; owner, 15.12.2026)."
 provisional = true
 values = [
-  { name = "auto", value = 0, doc = "The weekly grid's current cell (§8.2); the manual setpoint where the cell is empty or the time is not valid. A new zone's mode." },
-  { name = "manual", value = 1, doc = "The manual setpoint; the grid is kept, but not followed." },
+  { name = "auto", value = 0, doc = "The level its week names for the half hour (§8.7), Normal being the manual setpoint, which also applies while the time is not valid. A new zone's mode." },
+  { name = "manual", value = 1, doc = "The manual setpoint; the week is kept, but not followed." },
 ]
 
 [[enum]]
@@ -437,8 +437,8 @@ name = "SetpointSource"
 doc = "What sets a zone's setpoint now (§8.3, §13.6 `source`): the zone state's fifth register."
 provisional = true
 values = [
-  { name = "manual", value = 0, doc = "The zone's manual setpoint: in Manual, or in Auto in an empty cell." },
-  { name = "schedule", value = 1, doc = "The grid's current cell." },
+  { name = "manual", value = 0, doc = "The zone's manual setpoint: in Manual, or in Auto in a half hour of Normal." },
+  { name = "schedule", value = 1, doc = "The week, in a half hour of another level than Normal." },
   { name = "hold", value = 2, doc = "A hold on the room unit, of a length or ∞." },
   { name = "no_clock", value = 3, doc = "Auto without valid time (§8.1, §10.4 level 4): the manual setpoint." },
   { name = "duty_cycle", value = 4, doc = "None: the zone has no room unit and runs a duty cycle (`zone_control`), with no temperature and, in the target's place, when its loop switches next." },
@@ -1234,7 +1234,7 @@ doc = "Short block for 1 Hz polling (§5.4): read these 8 registers every second
 [[block]]
 name = "coordinator"
 title = "Coordinator"
-doc = "The coordinator's register space (§4.4, §5.7): fixed-size blocks at fixed base addresses. Itemised so far: identity, ports, clock, the house's settings, errors, `cmd`, one zone's settings and grid, one actuator channel's, the zone state, selection, window, inventory, the rollout, the network and the rooms' layout."
+doc = "The coordinator's register space (§4.4, §5.7): fixed-size blocks at fixed base addresses. Itemised so far: identity, ports, clock, the house's settings, errors, `cmd`, one zone's settings, levels and week, one actuator channel's, the zone state, selection, window, inventory, the rollout, the network and the rooms' layout."
 base = 0x0000
 len = 0x0E00
 
@@ -2317,7 +2317,7 @@ access = "rw"
 range = [0, 47]
 since_minor = 1
 provisional = true
-doc = "Which zone, by its number in the house (§12.8: 48 zones a house), the zone registers 0x0101–0x0147, its name and its weekly grid show. A parent selects a zone and sets it in one request from here. One master per coordinator (§4.2), so the choice is its own."
+doc = "Which zone, by its number in the house (§12.8: 48 zones a house), the zone registers 0x0101–0x0147, its name, its levels and its week show. A parent selects a zone and sets it in one request from here. One master per coordinator (§4.2), so the choice is its own."
 
 [[block.register]]
 addr = 0x011E
@@ -2412,7 +2412,7 @@ default = 0
 na = 0xFFFF
 since_minor = 1
 provisional = true
-doc = "The selected zone's mode (§8.3): auto, the default, follows the grid; manual, the manual setpoint. Reads the value in effect; writing the \"not available\" value resets it (§12.8)."
+doc = "The selected zone's mode (§8.3): auto, the default, follows the week of levels; manual, the manual setpoint. Reads the value in effect; writing the \"not available\" value resets it (§12.8)."
 
 [[block.register]]
 addr = 0x0108
@@ -2425,7 +2425,7 @@ range = [50, 300]
 na = 0x8000
 since_minor = 1
 provisional = true
-doc = "The selected zone's manual setpoint (§8.3), by default the room unit's `setpoint_baseline` default, 20.0 °C: its base in Manual, and in Auto in an empty cell of the grid or without valid time: the zone's normal temperature. A change for good at the wall in a Manual zone sets it too. Clamped to the zone's limits when it applies, not when written. Writing the \"not available\" value resets it (§12.8)."
+doc = "The selected zone's manual setpoint (§8.3), by default the room unit's `setpoint_baseline` default, 20.0 °C: its base in Manual, and in Auto in a half hour of Normal or without valid time: the zone's normal temperature, the first of its levels (§8.7). A change for good at the wall in a Manual zone sets it too. Clamped to the zone's limits when it applies, not when written. Writing the \"not available\" value resets it (§12.8)."
 
 [[block.register]]
 addr = 0x0109
@@ -2434,7 +2434,7 @@ type = "u16"
 access = "r"
 since_minor = 1
 provisional = true
-doc = "Moves when the selected zone's grid is written (§8.4): a parent that copies grids down reads it to copy only those that changed. Not stored: 0 after a boot."
+doc = "Moves when the selected zone's levels or week are written (§8.4): a parent that copies them down reads it to copy only those that changed. Not stored: 0 after a boot."
 
 [[block.register]]
 addr = 0x010A
@@ -3407,7 +3407,7 @@ doc = "Identity and state 0x0000–0x0007, the board's own settings as a parent 
 first = 0x0100
 last = 0x03FF
 name = "schedule"
-doc = "Schedule and policy (a proposal: one page, selected by `zone`, rather than a block per zone). The selected zone's settings at 0x0101–0x0111, with `zone_set` at 0x011E; its actuators at 0x0120–0x0125, with `zone_actuators_set` at 0x0127, and the length of the loop on each of their channels at 0x0128–0x0147 (0x0126 retired: the length of a zone's loops together, before 22.12.2026). Its name at 0x0112–0x011D (a proposal, 15.12.2026): up to 24 bytes of UTF-8, two a register, the earlier in the high byte, padded with 0 bytes; all 0 for none, which shows as its number. A write must lie within the name; the name it leaves must be valid UTF-8 without control characters or a 0 byte before its end (else 03). Stored as written. Its weekly grid (§8.2) at 0x0200–0x02A7: 336 half-hour cells, Monday 00:00–00:30 first, two a register, the earlier in the high byte; a cell 0–250 is 5.0–30.0 °C in 0.1 °C steps, 255 is empty, the zone's manual setpoint (its normal temperature), and 251–254 get exception 03. A write must lie within the grid; it is stored as written, values outside the zone's limits included (§8.3), and moves `schedule_version`. TODO: `away_setpoint` and `preheat_lead` (§8.5)."
+doc = "Schedule and policy (a proposal: one page, selected by `zone`, rather than a block per zone). The selected zone's settings at 0x0101–0x0111, with `zone_set` at 0x011E; its actuators at 0x0120–0x0125, with `zone_actuators_set` at 0x0127, and the length of the loop on each of their channels at 0x0128–0x0147 (0x0126 retired: the length of a zone's loops together, before 22.12.2026). Its name at 0x0112–0x011D (a proposal, 15.12.2026): up to 24 bytes of UTF-8, two a register, the earlier in the high byte, padded with 0 bytes; all 0 for none, which shows as its number. A write must lie within the name; the name it leaves must be valid UTF-8 without control characters or a 0 byte before its end (else 03). Stored as written. Its levels beside Normal (§8.7) at 0x0200–0x0206, level 1's first: each its temperature, 5.0–30.0 °C in 0.1 °C, or 0 where the level is not in use (else exception 03); Normal, the first level, is `manual_setpoint`. A level taken out of use leaves its half hours Normal's. Its week at 0x0207–0x025A: 336 half hours, Monday 00:00–00:30 first, four a register, the earliest in the most significant four bits, each the number of the level that applies in it, 0 for Normal to 7; 8–15 get exception 03, and a half hour of a level not in use applies Normal. A write must lie within the levels and the week, which one request reads or writes together, 91 registers; it is stored as written, temperatures outside the zone's limits included (§8.3), and moves `schedule_version`. Until 27.12.2026 the weekly grid of §8.2 stood here, at 0x0200–0x02A7. TODO: `away_setpoint` and `preheat_lead` (§8.5)."
 
 [[block.range]]
 first = 0x0400

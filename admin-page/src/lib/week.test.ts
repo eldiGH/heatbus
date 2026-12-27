@@ -6,78 +6,111 @@ import {
   BLANK,
   CELLS,
   DAY_CELLS,
+  NORMAL,
   type Week,
   WeekEditor,
   type WeekState,
   clockOf,
   copied,
   decodeWeek,
-  encodeWeek,
+  freeLevel,
+  keyed,
+  levelValue,
+  levelsInUse,
   moved,
   newValue,
   painted,
-  keyed,
   periods,
   roomFor,
   sameWeek,
+  weekCommand,
+  withLevel,
+  withoutLevel,
 } from './week.ts';
 import { SAID_MS } from './said.ts';
 
 // As `heatbus_node::admin::feed`'s tests and the simulated house's send them.
-const EMPTY_CELLS = '/'.repeat(448);
-const ALL_24_CELLS = 'vr6+'.repeat(112);
+const EMPTY_CELLS = '0'.repeat(CELLS);
+const NO_LEVELS = [null, null, null, null, null, null, null];
 
-test('a week is read from the root’s cells and written back the same', () => {
-  assert.deepEqual(decodeWeek(EMPTY_CELLS), BLANK);
-  const warm = decodeWeek(ALL_24_CELLS);
-  assert.equal(warm?.length, CELLS);
-  assert.ok(warm.every((cell) => cell === 24));
-  assert.equal(encodeWeek(warm), ALL_24_CELLS);
-  assert.equal(encodeWeek(BLANK), EMPTY_CELLS);
-  // Tuesday 06:00 to 07:00 at 21.0 °C, as the root's test sets it; and the range's ends.
-  const week = painted(painted(painted(BLANK, 1, 12, 14, 21), 0, 0, 1, 5), 6, 47, 48, 30);
-  assert.deepEqual(decodeWeek(encodeWeek(week)), week);
-  const bytes = atob(encodeWeek(week));
+/** A week of levels 1 at 18.0 °C, 2 at 21.5 °C and 3 at 23.0 °C, with nothing painted. */
+const LEVELLED: Week = withLevel(withLevel(withLevel(BLANK, 1, 18), 2, 21.5), 3, 23);
+
+/** What a `read_week` answers with for `week`. */
+function answer(week: Week): Outcome {
+  return { kind: 'done', cells: week.cells.join(''), levels: week.levels };
+}
+
+test('a week is read from the root’s cells and levels, and written back the same', () => {
+  assert.deepEqual(decodeWeek(EMPTY_CELLS, NO_LEVELS), BLANK);
+  // Tuesday 06:00 to 07:00 on level 1, as the root's test sets it; and the week's ends on level 7.
+  const levels = [21, null, null, null, null, null, 16.5];
+  const week = painted(painted(painted({ ...BLANK, levels }, 1, 12, 14, 1), 0, 0, 1, 7), 6, 47, 48, 7);
+  const command = weekCommand(2, week);
+  assert.deepEqual(command, { type: 'week', zone: 2, cells: week.cells.join(''), level_1: 21, level_7: 16.5 });
+  const { cells } = command as { cells: string };
+  assert.deepEqual([cells.length, cells[0], cells[60], cells[62], cells[335]], [CELLS, '7', '1', '0', '7']);
+  assert.deepEqual(decodeWeek(cells, levels), week);
+  assert.deepEqual(weekCommand(0, BLANK), { type: 'week', zone: 0, cells: EMPTY_CELLS });
+});
+
+test('cells or levels that are no week are refused', () => {
+  assert.equal(decodeWeek('', NO_LEVELS), null);
+  assert.equal(decodeWeek(EMPTY_CELLS.slice(4), NO_LEVELS), null);
+  assert.equal(decodeWeek(`${EMPTY_CELLS}0000`, NO_LEVELS), null);
+  assert.equal(decodeWeek(EMPTY_CELLS.replace('0', '8'), NO_LEVELS), null);
+  assert.equal(decodeWeek(EMPTY_CELLS.replace('0', '/'), NO_LEVELS), null);
+  assert.equal(decodeWeek(EMPTY_CELLS, undefined), null, 'a root before levels');
+  assert.equal(decodeWeek(EMPTY_CELLS, NO_LEVELS.slice(1)), null);
+  assert.equal(decodeWeek(EMPTY_CELLS, [4.9, ...NO_LEVELS.slice(1)]), null);
+  assert.equal(decodeWeek(EMPTY_CELLS, ['21', ...NO_LEVELS.slice(1)]), null);
+});
+
+test('a half hour of a level not in use is Normal’s, as on the root', () => {
+  const week = decodeWeek(EMPTY_CELLS.replace('0', '3').replace('0', '1'), [18, ...NO_LEVELS.slice(1)]);
+  assert.deepEqual(week?.cells.slice(0, 3), [NORMAL, 1, NORMAL]);
+});
+
+test('a level comes into use with its temperature, and one removed leaves its half hours Normal', () => {
+  assert.deepEqual(levelsInUse(BLANK), []);
+  assert.equal(freeLevel(BLANK), 1);
+  assert.deepEqual(levelsInUse(LEVELLED), [1, 2, 3]);
   assert.deepEqual(
-    [bytes.charCodeAt(0), bytes.charCodeAt(60), bytes.charCodeAt(62), bytes.charCodeAt(335)],
-    [0, 160, 255, 250],
+    [1, 2, 3, 4, NORMAL].map((level) => levelValue(LEVELLED, level)),
+    [18, 21.5, 23, null, null],
   );
+  assert.equal(freeLevel(LEVELLED), 4);
+  const week = painted(painted(LEVELLED, 0, 0, 12, 1), 0, 12, 16, 2);
+  const without = withoutLevel(week, 1);
+  assert.deepEqual(periods(without, 0), [{ from: 12, to: 16, level: 2 }]);
+  assert.deepEqual(levelsInUse(without), [2, 3], 'the others keep their numbers, and so their colours');
+  assert.equal(freeLevel(without), 1);
+  assert.equal(levelValue(withLevel(week, 2, 22), 2), 22);
+  assert.deepEqual(withLevel(week, 2, 22).cells, week.cells, 'a new temperature moves no half hour');
+  const full = [1, 2, 3, 4, 5, 6, 7].reduce((all, level) => withLevel(all, level, 15 + level), BLANK);
+  assert.equal(freeLevel(full), null);
 });
 
-test('cells that are no week are refused, and a reserved byte is empty', () => {
-  assert.equal(decodeWeek(''), null);
-  assert.equal(decodeWeek(EMPTY_CELLS.slice(4)), null);
-  assert.equal(decodeWeek(`${EMPTY_CELLS}////`), null);
-  assert.equal(decodeWeek(EMPTY_CELLS.replace('/', '!')), null);
-  const reserved = btoa(String.fromCharCode(251, ...Array.from({ length: CELLS - 1 }, () => 255)));
-  assert.deepEqual(decodeWeek(reserved), BLANK);
-});
-
-test('a value outside what a cell holds is kept within it', () => {
-  const bytes = atob(encodeWeek(painted(painted(BLANK, 0, 0, 1, 2), 0, 1, 2, 31.04)));
-  assert.deepEqual([bytes.charCodeAt(0), bytes.charCodeAt(1)], [0, 250]);
-});
-
-test('a day’s periods are its stretches at one temperature', () => {
-  let week = painted(BLANK, 2, 0, 12, 18);
-  week = painted(week, 2, 12, 16, 21.5);
-  week = painted(week, 2, 44, 48, 18);
+test('a day’s periods are its stretches on one level', () => {
+  let week = painted(LEVELLED, 2, 0, 12, 1);
+  week = painted(week, 2, 12, 16, 2);
+  week = painted(week, 2, 44, 48, 1);
   assert.deepEqual(periods(week, 2), [
-    { from: 0, to: 12, value: 18 },
-    { from: 12, to: 16, value: 21.5 },
-    { from: 44, to: 48, value: 18 },
+    { from: 0, to: 12, level: 1 },
+    { from: 12, to: 16, level: 2 },
+    { from: 44, to: 48, level: 1 },
   ]);
   assert.deepEqual(periods(week, 1), [], 'the day before is its own');
   assert.deepEqual(periods(week, 3), []);
-  // A day full of one value, and one that ends where the next begins at the same value.
-  assert.deepEqual(periods(painted(BLANK, 6, 0, 48, 20), 6), [{ from: 0, to: 48, value: 20 }]);
-  const across = painted(painted(BLANK, 0, 40, 48, 18), 1, 0, 12, 18);
-  assert.deepEqual(periods(across, 0), [{ from: 40, to: 48, value: 18 }]);
-  assert.deepEqual(periods(across, 1), [{ from: 0, to: 12, value: 18 }]);
+  // A day full of one level, and one that ends where the next begins on the same level.
+  assert.deepEqual(periods(painted(LEVELLED, 6, 0, 48, 3), 6), [{ from: 0, to: 48, level: 3 }]);
+  const across = painted(painted(LEVELLED, 0, 40, 48, 1), 1, 0, 12, 1);
+  assert.deepEqual(periods(across, 0), [{ from: 40, to: 48, level: 1 }]);
+  assert.deepEqual(periods(across, 1), [{ from: 0, to: 12, level: 1 }]);
 });
 
 test('a period keeps its key while it is edited', () => {
-  const day = (...all: [from: number, to: number][]) => all.map(([from, to]) => ({ from, to, value: 18 }));
+  const day = (...all: [from: number, to: number][]) => all.map(([from, to]) => ({ from, to, level: 1 }));
   const keys = (list: readonly { key: number }[]) => list.map(({ key }) => key);
   const first = keyed([], day([0, 12], [20, 24]));
   assert.deepEqual(keys(first), [0, 1]);
@@ -87,37 +120,39 @@ test('a period keeps its key while it is edited', () => {
   assert.deepEqual(keys(keyed(first, day([0, 5], [6, 12], [20, 24]))), [0, 2, 1], 'one cut in two');
 });
 
-test('painting stays within its day', () => {
-  const week = painted(BLANK, 3, -5, 99, 19);
-  assert.deepEqual(periods(week, 3), [{ from: 0, to: 48, value: 19 }]);
-  assert.equal(week.filter((cell) => cell !== null).length, DAY_CELLS);
-  assert.ok(sameWeek(painted(week, 3, 0, 48, null), BLANK));
+test('painting stays within its day, and Normal erases', () => {
+  const week = painted(LEVELLED, 3, -5, 99, 2);
+  assert.deepEqual(periods(week, 3), [{ from: 0, to: 48, level: 2 }]);
+  assert.equal(week.cells.filter((cell) => cell !== NORMAL).length, DAY_CELLS);
+  assert.ok(sameWeek(painted(week, 3, 0, 48, NORMAL), LEVELLED));
+  assert.ok(!sameWeek(LEVELLED, BLANK), 'the levels are part of a week');
 });
 
-test('a period moved leaves its old cells empty and takes its new ones', () => {
-  const week = painted(painted(BLANK, 0, 12, 16, 21), 0, 20, 24, 19);
+test('a period moved leaves its old cells Normal and takes its new ones', () => {
+  const week = painted(painted(LEVELLED, 0, 12, 16, 2), 0, 20, 24, 1);
   const [first] = periods(week, 0);
   assert.ok(first);
-  // Its end pulled later, over the next period's start; then its temperature alone.
+  // Its end pulled later, over the next period's start; then its level alone.
   const longer = moved(week, 0, first, { ...first, to: 22 });
   assert.deepEqual(periods(longer, 0), [
-    { from: 12, to: 22, value: 21 },
-    { from: 22, to: 24, value: 19 },
+    { from: 12, to: 22, level: 2 },
+    { from: 22, to: 24, level: 1 },
   ]);
-  const warmer = moved(week, 0, first, { ...first, value: 22.5 });
-  assert.deepEqual(periods(warmer, 0)[0], { from: 12, to: 16, value: 22.5 });
-  const later = moved(week, 0, first, { from: 14, to: 18, value: 21 });
-  assert.deepEqual(periods(later, 0)[0], { from: 14, to: 18, value: 21 });
+  const other = moved(week, 0, first, { ...first, level: 3 });
+  assert.deepEqual(periods(other, 0)[0], { from: 12, to: 16, level: 3 });
+  const later = moved(week, 0, first, { from: 14, to: 18, level: 2 });
+  assert.deepEqual(periods(later, 0)[0], { from: 14, to: 18, level: 2 });
 });
 
 test('a day is copied to others, whole', () => {
-  let week = painted(BLANK, 0, 0, 12, 18);
-  week = painted(week, 4, 20, 30, 23);
+  let week = painted(LEVELLED, 0, 0, 12, 1);
+  week = painted(week, 4, 20, 30, 3);
   const copy = copied(week, 0, [1, 4]);
   assert.deepEqual(periods(copy, 1), periods(week, 0));
   assert.deepEqual(periods(copy, 4), periods(week, 0), 'what the day held is gone');
   assert.deepEqual(periods(copy, 2), []);
   assert.deepEqual(periods(copy, 0), periods(week, 0));
+  assert.deepEqual(copy.levels, week.levels);
 });
 
 test('a cell’s time', () => {
@@ -126,30 +161,32 @@ test('a cell’s time', () => {
 
 test('a new period goes where the day has room', () => {
   assert.deepEqual(roomFor(BLANK, 0), { from: 0, to: 12 });
-  const night = painted(BLANK, 0, 0, 12, 18);
+  const night = painted(LEVELLED, 0, 0, 12, 1);
   assert.deepEqual(roomFor(night, 0), { from: 12, to: 16 });
-  assert.deepEqual(roomFor(painted(BLANK, 0, 40, 46, 18), 0), { from: 46, to: 48 });
+  assert.deepEqual(roomFor(painted(LEVELLED, 0, 40, 46, 1), 0), { from: 46, to: 48 });
   // Its last period ends the day: the longest empty stretch.
-  const evening = painted(painted(BLANK, 0, 2, 4, 18), 0, 44, 48, 18);
+  const evening = painted(painted(LEVELLED, 0, 2, 4, 1), 0, 44, 48, 1);
   assert.deepEqual(roomFor(evening, 0), { from: 4, to: 8 });
-  assert.deepEqual(roomFor(painted(painted(BLANK, 0, 0, 20, 18), 0, 22, 48, 19), 0), { from: 20, to: 22 });
-  assert.equal(roomFor(painted(BLANK, 0, 0, 48, 18), 0), null);
+  assert.deepEqual(roomFor(painted(painted(LEVELLED, 0, 0, 20, 1), 0, 22, 48, 2), 0), { from: 20, to: 22 });
+  assert.equal(roomFor(painted(LEVELLED, 0, 0, 48, 1), 0), null);
 });
 
-test('a new period starts at the week’s last temperature, or as a setback', () => {
+test('a new level starts as a setback that no level has yet', () => {
   assert.equal(newValue(BLANK, 21.5, 5, 30), 19.5);
   assert.equal(newValue(BLANK, 21.3, 5, 30), 19.5);
   assert.equal(newValue(BLANK, 19, 18, 30), 18);
-  assert.equal(newValue(painted(BLANK, 2, 0, 4, 17), 21.5, 5, 30), 17);
+  assert.equal(newValue(withLevel(BLANK, 1, 19.5), 21.5, 5, 30), 19, 'a half degree further');
+  assert.equal(newValue(withLevel(BLANK, 1, 18), 19, 18, 30), 18, 'nothing lower in the room’s limits');
+  assert.equal(newValue(BLANK, 20, 20, 30), 20);
 });
 
 /** An editor with fake time and a root the test answers for. */
 class World {
   now = 0;
-  /** The root's week, and its number. */
-  cells = EMPTY_CELLS;
+  /** The root's week. */
+  week: Week = BLANK;
   reads = 0;
-  written: string[] = [];
+  written: Week[] = [];
   /** What the root answers a write with; a test sets `hold` to answer by hand. */
   outcome: Outcome = { kind: 'done' };
   hold: ((outcome: Outcome) => void)[] | null = null;
@@ -160,11 +197,11 @@ class World {
   editor = new WeekEditor({
     read: () => {
       this.reads += 1;
-      return this.#answer(this.readOutcome ?? { kind: 'done', cells: this.cells });
+      return this.#answer(this.readOutcome ?? answer(this.week));
     },
-    write: (cells) => {
-      this.written.push(cells);
-      if (this.outcome.kind === 'done') this.cells = cells;
+    write: (week) => {
+      this.written.push(week);
+      if (this.outcome.kind === 'done') this.week = week;
       return this.#answer(this.outcome);
     },
     after: (ms, f) => {
@@ -209,7 +246,7 @@ class World {
   }
 }
 
-const NIGHT: Week = painted(BLANK, 0, 0, 12, 18);
+const NIGHT: Week = painted(LEVELLED, 0, 0, 12, 1);
 
 test('the week is read when the feed first tells of the zone, and again when its number moves', async () => {
   const w = new World();
@@ -221,7 +258,7 @@ test('the week is read when the feed first tells of the zone, and again when its
   w.editor.feed(0, true);
   await w.settle();
   assert.equal(w.reads, 1, 'the same number: nothing new');
-  w.cells = encodeWeek(NIGHT);
+  w.week = NIGHT;
   w.editor.feed(1, true);
   assert.equal(w.state.busy, null, 'the week shown stays while it is read again');
   await w.settle();
@@ -233,7 +270,7 @@ test('a feed lost and back reads the week again, whatever its number', async () 
   w.editor.feed(0, true);
   await w.settle();
   w.editor.feed(0, false);
-  w.cells = encodeWeek(NIGHT);
+  w.week = NIGHT;
   w.editor.feed(0, true);
   await w.settle();
   assert.deepEqual([w.state.saved, w.reads], [NIGHT, 2]);
@@ -272,7 +309,7 @@ test('an edit is a draft until saved, and back at the root’s week it is none',
   await w.settle();
   w.editor.edit(NIGHT);
   assert.deepEqual([w.state.draft, w.state.saved], [NIGHT, BLANK]);
-  w.editor.edit(painted(NIGHT, 0, 0, 12, null));
+  w.editor.edit(BLANK);
   assert.equal(w.state.draft, null);
   w.editor.edit(NIGHT);
   w.editor.discard();
@@ -288,7 +325,7 @@ test('a save sends the whole week, and is said for a while', async () => {
   const saving = w.editor.save();
   assert.equal(w.state.busy, 'saving');
   await saving;
-  assert.deepEqual(w.written, [encodeWeek(NIGHT)]);
+  assert.deepEqual(w.written, [NIGHT]);
   assert.deepEqual([w.state.saved, w.state.draft, w.state.busy, w.state.said], [NIGHT, null, null, { kind: 'there' }]);
   // The zone's number moves with it: read again, the same.
   w.editor.feed(1, true);
@@ -324,7 +361,7 @@ test('what is edited while a save is on its way stays a draft', async () => {
   w.editor.edit(NIGHT);
   w.hold = [];
   const saving = w.editor.save();
-  const more = painted(NIGHT, 1, 0, 12, 18);
+  const more = painted(NIGHT, 1, 0, 12, 1);
   w.editor.edit(more);
   void w.editor.save();
   assert.equal(w.written.length, 1, 'one save at a time');
@@ -338,8 +375,8 @@ test('a week changed elsewhere under a draft is said, and the draft kept', async
   w.editor.feed(0, true);
   await w.settle();
   w.editor.edit(NIGHT);
-  const other = painted(BLANK, 5, 10, 20, 23);
-  w.cells = encodeWeek(other);
+  const other = painted(LEVELLED, 5, 10, 20, 3);
+  w.week = other;
   w.editor.feed(1, true);
   await w.settle();
   assert.deepEqual([w.state.saved, w.state.draft, w.state.overtaken], [other, NIGHT, true]);
@@ -347,7 +384,7 @@ test('a week changed elsewhere under a draft is said, and the draft kept', async
   assert.deepEqual([w.state.saved, w.state.draft, w.state.overtaken], [NIGHT, null, false]);
   // Changed elsewhere to what the draft is: no draft is left.
   w.editor.edit(other);
-  w.cells = encodeWeek(other);
+  w.week = other;
   w.editor.feed(3, true);
   await w.settle();
   assert.deepEqual([w.state.saved, w.state.draft, w.state.overtaken], [other, null, false]);
@@ -359,7 +396,7 @@ test('a number that moves during a read is read again', async () => {
   w.editor.feed(0, true);
   w.editor.feed(0, true);
   assert.equal(w.reads, 1, 'one read for one number');
-  w.cells = encodeWeek(NIGHT);
+  w.week = NIGHT;
   w.editor.feed(1, true);
   assert.equal(w.reads, 2);
   w.hold.shift()?.({ kind: 'done' });

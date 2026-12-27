@@ -206,7 +206,7 @@ fn configure(net: &mut Network) {
     let lengths_dm = core::array::from_fn(|ch| if ch == 0 { 425 } else { 0 });
     net.set_actuators(0, Actuators { channels: 0b101, nc: 0b100, lengths_dm, ..Actuators::NONE }).unwrap();
     net.set_min_open_length(300).unwrap();
-    net.set_grid(0, &week::parse("mon-fri 06:30-08:00 21.0").unwrap()).unwrap();
+    net.set_week(0, &week::parse("level 3 21.0\nmon-fri 06:30-08:00 3").unwrap()).unwrap();
     net.set_zone(47, changes(&setting::ZONE, &[("guard", "off")])).unwrap();
     net.set_network_text(network::SSID, network::SSID_BYTES, "home", "the Wi-Fi's name").unwrap();
     net.set_network_text(network::ADMIN_FRAME, network::FRAME_BYTES, "https://ha.example", "the frame").unwrap();

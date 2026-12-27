@@ -26,6 +26,15 @@
   --warm: #e5562b;
   --warm-2: #ff9156;
   --cool: #3a83c4;
+  /* A week's levels, 1 to 7 (`views/Week.svelte`): a colour a level, fixed for its number and told apart beside one
+     another; Normal has none. Each block carries its temperature too. */
+  --level-1: #3a83c4;
+  --level-2: #e08a1e;
+  --level-3: #3f9d5a;
+  --level-4: #8a63d2;
+  --level-5: #1f9aa5;
+  --level-6: #d6537a;
+  --level-7: #a8951f;
   --ok: #2b9a68;
   --wait: #d18a1b;
   --bad: #cf3b3b;
@@ -61,6 +70,13 @@
     --shadow: 0 1px 2px rgb(0 0 0 / 30%), 0 10px 30px -10px rgb(0 0 0 / 60%);
     --warm: #ff6a3d;
     --cool: #5ba3e6;
+    --level-1: #5ba3e6;
+    --level-2: #f0a444;
+    --level-3: #5cc07a;
+    --level-4: #a98bea;
+    --level-5: #45bcc6;
+    --level-6: #ee7a9c;
+    --level-7: #cdb945;
     --ok: #3cc38a;
   }
 }

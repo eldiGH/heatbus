@@ -1,29 +1,39 @@
-//! A zone's week as text (§8.2), for `modbus-cli schedule`: one line per
-//! group of days, each a range of half hours and a temperature.
+//! A zone's levels and its week as text (§8.7), for `modbus-cli schedule`:
+//! a line for each level beside Normal, then one per group of days, each a
+//! range of half hours and the level that applies in it.
 //!
 //! ```text
 //! # comments and blank lines are skipped
-//! mon-fri 06:30-08:00 21.0  22:00-06:30 18.0
-//! sat,sun 08:00-23:00 21.5
+//! level 1 21.0
+//! level 2 18.0
+//! mon-fri 06:30-08:00 1  22:00-06:30 2
+//! sat,sun 08:00-23:00 1
 //! ```
 //!
-//! A range starts on its day and ends before its end, on the next day where
-//! the end is not later (22:00-06:30), and 24:00 is midnight. Every cell no
-//! range covers stays empty: the zone's manual setpoint, its normal
-//! temperature. A later range wins where two cover the same cell.
+//! A level is a number, 1 to 7, with its temperature; Normal, 0, is the
+//! zone's normal temperature, its manual setpoint, and has no line. A range
+//! starts on its day and ends before its end, on the next day where the end
+//! is not later (22:00-06:30), and 24:00 is midnight. Every half hour no
+//! range covers is Normal's. A later range wins where two cover the same
+//! half hour, and a range of level 0 erases.
+//!
+//! A range may name a temperature in place of a level, written with its
+//! decimal ("21.0"), as a week was written before levels: it takes the
+//! level of that temperature, or the first not in use, which then has it.
 
 use core::fmt::Write as _;
 
 use anyhow::{Context, Result, bail, ensure};
 use heatbus_control::DeciCelsius;
-use heatbus_control::schedule::{self, CELLS_PER_DAY, Grid};
+use heatbus_control::levels::{HALF_HOURS_PER_DAY, LEVELS, Level, Others, Week};
 
 /// The days' names, Monday first.
 const DAYS: [&str; 7] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
 
-/// The grid that `text` describes.
-pub fn parse(text: &str) -> Result<Grid> {
-    let mut grid = Grid::EMPTY;
+/// The levels beside Normal and the week that `text` describes.
+pub fn parse(text: &str) -> Result<(Others, Week)> {
+    let mut others: Others = [None; LEVELS - 1];
+    let mut week = Week::NORMAL;
     for (n, line) in text.lines().enumerate() {
         let line = line.split('#').next().unwrap_or_default().trim();
         if line.is_empty() {
@@ -31,18 +41,26 @@ pub fn parse(text: &str) -> Result<Grid> {
         }
         let mut parse_line = || -> Result<()> {
             let mut words = line.split_whitespace();
-            let days = days(words.next().unwrap_or_default())?;
+            let first = words.next().unwrap_or_default();
             let rest: Vec<&str> = words.collect();
-            ensure!(!rest.is_empty() && rest.len().is_multiple_of(2), "expected pairs of a range and a temperature");
+            if first == "level" {
+                let [number, value] = rest[..] else { bail!("a level is: level N TEMPERATURE") };
+                let slot = number.parse::<usize>().ok().and_then(|n| others.get_mut(n.checked_sub(1)?));
+                *slot.with_context(|| format!("{number}: a level with a line is 1 to {}", LEVELS - 1))? =
+                    Some(temperature(value)?);
+                return Ok(());
+            }
+            let days = days(first)?;
+            ensure!(!rest.is_empty() && rest.len().is_multiple_of(2), "expected pairs of a range and a level");
             for pair in rest.chunks_exact(2) {
                 let (from, to) =
                     pair[0].split_once('-').with_context(|| format!("{}: a range is HH:MM-HH:MM", pair[0]))?;
                 let (from, to) = (half_hour(from)?, half_hour(to)?);
-                let len = if to > from { to - from } else { to + CELLS_PER_DAY - from };
-                let value = temperature(pair[1])?;
+                let len = if to > from { to - from } else { to + HALF_HOURS_PER_DAY - from };
+                let level = level(pair[1], &mut others)?;
                 for &day in &days {
-                    for cell in (day * CELLS_PER_DAY + from..).take(len) {
-                        grid.0[cell % schedule::CELLS] = value;
+                    for half_hour in (day * HALF_HOURS_PER_DAY + from..).take(len) {
+                        week.set(half_hour, level);
                     }
                 }
             }
@@ -50,34 +68,59 @@ pub fn parse(text: &str) -> Result<Grid> {
         };
         parse_line().with_context(|| format!("line {}: {line}", n + 1))?;
     }
-    Ok(grid)
+    for level in Level::all().skip(1) {
+        let unused = others[usize::from(level.number()) - 1].is_some() || !week.uses(level);
+        ensure!(unused, "level {} has no temperature: add a line \"level {0} TEMPERATURE\"", level.number());
+    }
+    Ok((others, week))
 }
 
-/// `grid` as [`parse`] reads it: a line per day with ranges, each run of
-/// equal cells within the day one range.
-pub fn format(grid: &Grid) -> String {
+/// The level a range names: its number, or a temperature, which is the
+/// level in `others` that has it, or the first not in use, given it.
+fn level(text: &str, others: &mut Others) -> Result<Level> {
+    let number = if text.contains('.') {
+        let value = Some(temperature(text)?);
+        let slot = others.iter().position(|&other| other == value).or_else(|| others.iter().position(Option::is_none));
+        let slot = slot.with_context(|| format!("{text}: more temperatures than the {} levels", LEVELS - 1))?;
+        others[slot] = value;
+        slot + 1
+    } else {
+        text.parse().with_context(|| format!("{text:?}: a level is 0 to {}, or a temperature as 21.0", LEVELS - 1))?
+    };
+    u8::try_from(number).ok().and_then(Level::new).with_context(|| format!("{text}: a level is 0 to {}", LEVELS - 1))
+}
+
+/// `others` and `week` as [`parse`] reads them: a line per level in use,
+/// then a line per day with ranges, each run of one level within the day
+/// one range.
+pub fn format(others: &Others, week: &Week) -> String {
     let mut out = String::new();
+    for (number, value) in (1..).zip(others) {
+        if let Some(value) = value {
+            writeln!(out, "level {number} {}", celsius(*value)).expect("writing to a String does not fail");
+        }
+    }
     for (day, name) in DAYS.iter().enumerate() {
-        let cells = &grid.0[day * CELLS_PER_DAY..][..CELLS_PER_DAY];
-        let mut changes = Vec::new();
+        let level = |half_hour: usize| week.level(day * HALF_HOURS_PER_DAY + half_hour);
+        let mut ranges = Vec::new();
         let mut start = 0;
-        while start < CELLS_PER_DAY {
-            let end = (start..CELLS_PER_DAY).find(|&c| cells[c] != cells[start]).unwrap_or(CELLS_PER_DAY);
-            if let Some(v) = schedule::decode(cells[start]) {
-                changes.push(format!("{}-{} {}", clock(start), clock(end), celsius(v)));
+        while start < HALF_HOURS_PER_DAY {
+            let end = (start..HALF_HOURS_PER_DAY).find(|&h| level(h) != level(start)).unwrap_or(HALF_HOURS_PER_DAY);
+            if level(start) != Level::NORMAL {
+                ranges.push(format!("{}-{} {}", clock(start), clock(end), level(start).number()));
             }
             start = end;
         }
-        if !changes.is_empty() {
-            writeln!(out, "{name} {}", changes.join("  ")).expect("writing to a String does not fail");
+        if !ranges.is_empty() {
+            writeln!(out, "{name} {}", ranges.join("  ")).expect("writing to a String does not fail");
         }
     }
     out
 }
 
-/// "06:30" for a day's cell 13, "24:00" for its end.
-fn clock(cell: usize) -> String {
-    format!("{:02}:{:02}", cell / 2, cell % 2 * 30)
+/// "06:30" for a day's half hour 13, "24:00" for its end.
+fn clock(half_hour: usize) -> String {
+    format!("{:02}:{:02}", half_hour / 2, half_hour % 2 * 30)
 }
 
 /// "21.5" for 21.5 °C.
@@ -105,7 +148,7 @@ fn days(spec: &str) -> Result<Vec<usize>> {
     Ok(out)
 }
 
-/// The cell of "06:30" within its day; "24:00" is the day's end.
+/// The half hour of "06:30" within its day; "24:00" is the day's end.
 fn half_hour(time: &str) -> Result<usize> {
     let (h, m) = time.split_once(':').with_context(|| format!("{time:?}: a time is HH:MM"))?;
     let (h, m): (usize, usize) = (h.parse()?, m.parse()?);
@@ -113,15 +156,16 @@ fn half_hour(time: &str) -> Result<usize> {
     Ok(h * 2 + m / 30)
 }
 
-/// The cell of "21.5".
-fn temperature(text: &str) -> Result<u8> {
+/// The temperature of "21.5".
+fn temperature(text: &str) -> Result<DeciCelsius> {
     let value: f64 = text.parse().with_context(|| format!("{text:?} is not a temperature"))?;
     #[expect(clippy::cast_possible_truncation, reason = "checked against the range below")]
     let deci = (value * 10.0).round() as i32;
-    let Some(cell) = i16::try_from(deci).ok().and_then(|d| schedule::encode(DeciCelsius(d))) else {
+    let value = i16::try_from(deci).ok().map(DeciCelsius);
+    let Some(value) = value.filter(|v| heatbus_control::levels::Levels::new(*v).is_ok()) else {
         bail!("{text}: outside 5.0–30.0 °C");
     };
-    Ok(cell)
+    Ok(value)
 }
 
 #[cfg(test)]
@@ -130,36 +174,62 @@ mod tests {
 
     #[test]
     fn a_week_reads_and_prints_back_alike() {
-        let text = "# home\nmon-fri 06:30-08:00 21.0  22:00-06:30 18.0\nsat,sun 08:00-24:00 21.5\n";
-        let grid = parse(text).unwrap();
-        let cell = |day: usize, h: usize, m: usize| grid.0[day * CELLS_PER_DAY + h * 2 + m / 30];
-        assert_eq!(cell(1, 6, 30), schedule::encode(DeciCelsius(210)).unwrap(), "Tuesday 06:30");
-        assert_eq!(cell(1, 8, 0), schedule::EMPTY, "the manual setpoint from 08:00");
-        assert_eq!(cell(5, 6, 0), schedule::encode(DeciCelsius(180)).unwrap(), "Friday's night runs into Saturday");
-        assert_eq!(cell(5, 6, 30), schedule::EMPTY);
-        let printed = format(&grid);
-        assert!(printed.starts_with("mon 06:30-08:00 21.0  22:00-24:00 18.0\n"), "{printed}");
-        assert!(printed.contains("\ntue 00:00-06:30 18.0  06:30-08:00 21.0  22:00-24:00 18.0\n"), "{printed}");
-        assert!(printed.ends_with("sun 08:00-24:00 21.5\n"), "{printed}");
-        assert_eq!(parse(&printed).unwrap(), grid);
+        let text = "# home\nlevel 1 21.0\nlevel 2 18\nlevel 5 21.5\nmon-fri 06:30-08:00 1  22:00-06:30 2\nsat,sun 08:00-24:00 5\n";
+        let (others, week) = parse(text).unwrap();
+        assert_eq!(
+            others,
+            [Some(DeciCelsius(210)), Some(DeciCelsius(180)), None, None, Some(DeciCelsius(215)), None, None]
+        );
+        let level = |day: usize, h: usize, m: usize| week.level(day * HALF_HOURS_PER_DAY + h * 2 + m / 30).number();
+        assert_eq!(level(1, 6, 30), 1, "Tuesday 06:30");
+        assert_eq!(level(1, 8, 0), 0, "Normal from 08:00");
+        assert_eq!(level(5, 6, 0), 2, "Friday's night runs into Saturday");
+        assert_eq!(level(5, 6, 30), 0);
+        let printed = format(&others, &week);
+        assert!(
+            printed.starts_with("level 1 21.0\nlevel 2 18.0\nlevel 5 21.5\nmon 06:30-08:00 1  22:00-24:00 2\n"),
+            "{printed}"
+        );
+        assert!(printed.contains("\ntue 00:00-06:30 2  06:30-08:00 1  22:00-24:00 2\n"), "{printed}");
+        assert!(printed.ends_with("sun 08:00-24:00 5\n"), "{printed}");
+        assert_eq!(parse(&printed).unwrap(), (others, week));
+        assert_eq!(format(&[None; 7], &Week::NORMAL), "");
+        assert_eq!(
+            parse("level 3 19.0\n").unwrap(),
+            ([None, None, Some(DeciCelsius(190)), None, None, None, None], Week::NORMAL)
+        );
+    }
+
+    #[test]
+    fn a_week_of_temperatures_as_before_levels_takes_a_level_for_each() {
+        let old = "mon-fri 06:30-08:00 21.0  22:00-06:30 18.0\nsat,sun 08:00-24:00 21.0\n";
+        let new = "level 1 21.0\nlevel 2 18.0\nmon-fri 06:30-08:00 1  22:00-06:30 2\nsat,sun 08:00-24:00 1\n";
+        assert_eq!(parse(old).unwrap(), parse(new).unwrap());
+        let (others, week) = parse("level 4 19.5\nall 00:00-00:00 19.5").unwrap();
+        assert_eq!((others[3], others[0]), (Some(DeciCelsius(195)), None), "the level that has it");
+        assert!((0..336).all(|h| week.level(h).number() == 4), "a whole day each");
+        let eight = (0..8).map(|n| format!("mon 0{n}:00-0{n}:30 1{n}.0")).collect::<Vec<_>>().join("\n");
+        assert!(parse(&eight).is_err(), "more temperatures than levels");
     }
 
     #[test]
     fn mistakes_are_named() {
         for bad in [
-            "mon 06:15-07:00 21.0",
-            "fri-mon 06:00-07:00 20",
+            "mon 06:15-07:00 1",
+            "fri-mon 06:00-07:00 1",
             "mon 06:00-07:00 31.0",
-            "mon 06:00 20",
-            "xyz 06:00-07:00 20",
-            "mon 25:00-26:00 20",
+            "mon 06:00 1",
+            "xyz 06:00-07:00 1",
+            "mon 25:00-26:00 1",
+            "mon 06:00-07:00 8",
+            "mon 06:00-07:00 3",
+            "level 0 20.0",
+            "level 8 20.0",
+            "level 1 4.9",
+            "level 1",
         ] {
             assert!(parse(bad).is_err(), "{bad}");
         }
-        assert_eq!(
-            parse("all 00:00-00:00 19.5").unwrap(),
-            Grid([schedule::encode(DeciCelsius(195)).unwrap(); schedule::CELLS]),
-            "a whole day each"
-        );
+        assert_eq!(parse("level 1 21.0\nmon 06:00-07:00 1 06:30-07:00 0").unwrap().1.level(13), Level::NORMAL);
     }
 }

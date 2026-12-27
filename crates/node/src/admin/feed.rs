@@ -19,11 +19,17 @@
 //!   setpoint;
 //! - `mode`: `mode`, `auto` or `manual`;
 //! - `read_week`: nothing more; its result carries the zone's week as
-//!   `cells` ([`WEEK_CHARS`] characters: the grid's 336 bytes,
-//!   `heatbus_control::schedule`, Monday 00:00 first, in base64);
-//! - `week`: `cells`, the zone's whole week as `read_week` gives it, in
-//!   one message, so a week is never half another. Nothing else edits a
-//!   week but a tool on the bus (§4.9; owner, 20.12.2026);
+//!   `cells` ([`WEEK_CHARS`] characters, one a half hour, Monday 00:00
+//!   first: its level's number, `0` for Normal to `7`;
+//!   `heatbus_control::levels`), and `levels`, the temperatures in °C of
+//!   levels 1 to 7, `null` for one not in use; Normal's is the zone's
+//!   normal temperature;
+//! - `week`: `cells` as `read_week` gives them, and `level_1` to
+//!   `level_7`, each a temperature in °C, left out or `null` for a level
+//!   not in use, whose half hours then become Normal's: the zone's whole
+//!   week and its levels in one message, so a week is never half another.
+//!   Nothing else edits a week but a tool on the bus (§4.9; owner,
+//!   20.12.2026);
 //! - `zone_settings`: any of the zone's settings, as the watcher's `zone`
 //!   message tells them: `min` and `max`, its limits in °C, `guard`,
 //!   whether its condensation guard runs (§10.5), `guard_margin` in K and
@@ -162,7 +168,7 @@
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use heatbus_control::schedule::{self, Grid};
+use heatbus_control::levels::{HALF_HOURS, LEVELS, Level, Others, Week};
 use heatbus_protocol::Exception;
 use heatbus_protocol::path::{MAX_HOPS, Path};
 use heatbus_registers::bits::network_set;
@@ -209,10 +215,10 @@ pub const MAX_ASK: usize = CA_CHARS + 64;
 /// The most characters of a certificate in base64.
 const CA_CHARS: usize = CA_BYTES.div_ceil(3) * 4;
 
-/// A week's characters in a message: its cells in base64, with no padding
-/// to take.
-pub const WEEK_CHARS: usize = schedule::CELLS / 3 * 4;
-const _: () = assert!(schedule::CELLS.is_multiple_of(3), "a week's base64 has no padding");
+/// A week's characters in a message: one a half hour, its level's number.
+pub const WEEK_CHARS: usize = HALF_HOURS;
+/// The members of a `week` message that carry the levels beside Normal.
+const LEVEL_KEYS: [&str; LEVELS - 1] = ["level_1", "level_2", "level_3", "level_4", "level_5", "level_6", "level_7"];
 
 /// A layout's characters in a message: its bytes in base64, with no
 /// padding to take.
@@ -557,13 +563,25 @@ fn string<'a>(text: &'a str, key: &str) -> Option<&'a str> {
     field(text, key).and_then(|v| v.strip_prefix('"')?.strip_suffix('"'))
 }
 
-/// The week in the message `text`, white space around it or not, as
-/// [`ask`] reads it: its `cells`, every one a value or empty.
-fn week(text: &str) -> Option<Grid> {
-    let mut grid = Grid::EMPTY;
-    let cells = string(text.trim(), "cells").filter(|cells| cells.len() == WEEK_CHARS)?;
-    let n = STANDARD.decode_slice(cells, &mut grid.0).ok()?;
-    (n == schedule::CELLS && grid.0.iter().all(|&c| schedule::valid(c))).then_some(grid)
+/// The levels beside Normal and the week in the message `text`, white
+/// space around it or not, as [`ask`] reads it: its `cells`, every one a
+/// level's number, and each level given a temperature in the absolute
+/// range.
+fn week(text: &str) -> Option<(Others, Week)> {
+    let text = text.trim();
+    let cells = string(text, "cells").filter(|cells| cells.len() == WEEK_CHARS)?;
+    let mut week = Week::NORMAL;
+    for (half_hour, cell) in cells.bytes().enumerate() {
+        week.set(half_hour, Level::new(cell.checked_sub(b'0')?)?);
+    }
+    let mut others = [None; LEVELS - 1];
+    for (level, key) in others.iter_mut().zip(LEVEL_KEYS) {
+        *level = match field(text, key) {
+            None | Some("null") => None,
+            Some(value) => Some(command::setpoint(value).ok()?),
+        };
+    }
+    Some((others, week))
 }
 
 /// The layout in the message `text`, as [`week`] reads its week: every
@@ -779,7 +797,8 @@ fn what_was_set(json: &mut Json<'_>, settings: &[Setting], regs: &[&Reg], words:
 /// `json`.
 fn zone_set(json: &mut Json<'_>, k: usize, zone: &Zone) -> Option<()> {
     json.key("zone").int(i64::try_from(k).ok()?).key("name").string(zone.name.as_str());
-    json.key("week").bool(zone.grid != Grid::EMPTY).key("set").open();
+    let week = zone.week != Week::NORMAL || zone.others != Zone::DEFAULT.others;
+    json.key("week").bool(week).key("set").open();
     what_was_set(json, &ZONE_SETTINGS, &Zone::SETTINGS, &zone.words(), zone.set);
     let drive_set = Set::from_bits(zone.set.bits() >> DRIVE);
     what_was_set(json, &ZONE_SETTINGS, &Zone::DRIVE, &zone.drive_words(), drive_set);
@@ -805,9 +824,14 @@ fn answered(json: &mut Json<'_>, answer: &Answer, c: &Coordinator) -> Option<()>
     match *answer {
         Answer::Done => {}
         Answer::Week(k) => {
-            let mut text = [0; WEEK_CHARS];
-            let n = STANDARD.encode_slice(c.config().zones.get(k)?.grid.0, &mut text).ok()?;
-            json.key("cells").string(core::str::from_utf8(text.get(..n)?).ok()?);
+            let zone = c.config().zones.get(k)?;
+            let text: [u8; WEEK_CHARS] = core::array::from_fn(|half_hour| b'0' + zone.week.level(half_hour).number());
+            json.key("cells").string(core::str::from_utf8(&text).ok()?);
+            json.key("levels").open_array();
+            for level in zone.others {
+                json.fixed_or_null(level.map(|value| value.0.into()), 1);
+            }
+            json.close_array();
         }
         Answer::Nearby(place) => {
             json.key("networks").open_array();
@@ -1100,8 +1124,8 @@ pub fn carry_out<'a>(
         Asked::ReadMqtt => Ok(Answer::Mqtt),
         Asked::ReadCa(place) => Ok(Answer::Ca(place)),
         Asked::Week(k) => {
-            let grid = core::str::from_utf8(message).ok().and_then(week).ok_or(Refused::Payload)?;
-            done(c.set_week(k, &grid), Refused::Zone)
+            let (others, week) = core::str::from_utf8(message).ok().and_then(week).ok_or(Refused::Payload)?;
+            done(c.set_week(k, &others, &week), Refused::Zone)
         }
         Asked::PauseRollout(pause) => {
             c.pause_rollout(pause);
@@ -1168,6 +1192,7 @@ pub fn carry_out<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use heatbus_protocol::units::DeciCelsius;
 
     #[test]
     fn the_certificate_says_whose_it_is_and_for_how_long() {
@@ -1335,10 +1360,8 @@ mod tests {
     }
 
     /// A week as the page sends it.
-    fn cells(grid: &Grid) -> String {
-        let mut text = [0; WEEK_CHARS];
-        let n = STANDARD.encode_slice(grid.0, &mut text).unwrap();
-        String::from_utf8(text[..n].to_vec()).unwrap()
+    fn cells(week: &Week) -> String {
+        (0..HALF_HOURS).map(|half_hour| char::from(b'0' + week.level(half_hour).number())).collect()
     }
 
     #[test]
@@ -1353,22 +1376,37 @@ mod tests {
                 .unwrap()
         };
         let empty = answer(&mut c, r#"{"type":"read_week","id":1,"zone":2}"#);
-        assert_eq!(empty, serde_json::json!({ "type": "result", "id": 1, "error": null, "cells": "/".repeat(448) }));
-        // Tuesday 06:00 to 07:00 at 21.0 °C.
-        let mut grid = Grid::EMPTY;
-        grid.0[60..62].fill(160);
-        let set = format!(r#"{{"type":"week","id":2,"zone":2,"cells":"{}"}}"#, cells(&grid));
+        let none = serde_json::json!([null, null, null, null, null, null, null]);
+        assert_eq!(
+            empty,
+            serde_json::json!({ "type": "result", "id": 1, "error": null, "cells": "0".repeat(336), "levels": none })
+        );
+        // Tuesday 06:00 to 07:00 on level 1, at 21.0 °C, and its last half hour on level 7, at 16.5 °C.
+        let (one, seven) = (Level::new(1).unwrap(), Level::new(7).unwrap());
+        let mut week = Week::NORMAL;
+        (60..62).for_each(|half_hour| week.set(half_hour, one));
+        week.set(95, seven);
+        let others = [Some(DeciCelsius(210)), None, None, None, None, None, Some(DeciCelsius(165))];
+        let levels = r#""level_1":21,"level_2":null,"level_7":16.5"#;
+        let set = format!(r#"{{"type":"week","id":2,"zone":2,"cells":"{}",{levels}}}"#, cells(&week));
         assert_eq!(answer(&mut c, &set), serde_json::json!({ "type": "result", "id": 2, "error": null }));
-        assert_eq!((c.config().zones[2].grid, c.schedule_version(2)), (grid, 1));
-        assert_eq!(c.config().zones[1].grid, Grid::EMPTY, "the other zones' weeks are their own");
+        let held = |c: &Coordinator, k: usize| (c.config().zones[k].others, c.config().zones[k].week);
+        assert_eq!((held(&c, 2), c.schedule_version(2)), ((others, week), 1));
+        assert_eq!(held(&c, 1), (Zone::DEFAULT.others, Week::NORMAL), "the other zones' weeks are their own");
         assert_eq!(answer(&mut c, &set)["error"], serde_json::Value::Null);
         assert_eq!(c.schedule_version(2), 1, "the same week is no change");
         let read = answer(&mut c, r#"{"type":"read_week","id":4294967295,"zone":2}"#);
-        assert_eq!(read["cells"], cells(&grid));
+        assert_eq!(read["cells"], cells(&week));
+        assert_eq!(read["levels"], serde_json::json!([21, null, null, null, null, null, 16.5]));
         // White space around a message counts for nothing, as for every other ask (review, 21.12.2026).
-        let padded = format!(" {{\"type\":\"week\",\"id\":5,\"zone\":1,\"cells\":\"{}\"}}\n", cells(&grid));
+        let padded = format!(" {{\"type\":\"week\",\"id\":5,\"zone\":1,{levels},\"cells\":\"{}\"}}\n", cells(&week));
         assert_eq!(answer(&mut c, &padded)["error"], serde_json::Value::Null);
-        assert_eq!(c.config().zones[1].grid, grid);
+        assert_eq!(held(&c, 1), (others, week));
+        // A level left out is taken out of use, and its half hours are Normal's (§8.7).
+        let less = format!(r#"{{"type":"week","id":6,"zone":1,"level_1":21,"cells":"{}"}}"#, cells(&week));
+        assert_eq!(answer(&mut c, &less)["error"], serde_json::Value::Null);
+        let (others, week) = held(&c, 1);
+        assert_eq!((others[6], week.level(95), week.level(60)), (None, Level::NORMAL, one));
     }
 
     #[test]
@@ -1377,11 +1415,19 @@ mod tests {
         use crate::coordinator::tests::BOARD;
         let mut c = Coordinator::new(&BOARD, Config::DEFAULT);
         let mut out = [0; MAX_MESSAGE];
-        let mut reserved = Grid::EMPTY;
-        reserved.0[5] = 251;
-        let whole = cells(&Grid::EMPTY);
-        for bad in [&cells(&reserved), &whole[4..], &format!("{whole}AAAA"), &whole.replace('/', "!"), ""] {
-            let text = format!(r#"{{"type":"week","id":3,"zone":0,"cells":"{bad}"}}"#);
+        let whole = cells(&Week::NORMAL);
+        let cells_alone = |cells: &str| format!(r#""cells":"{cells}""#);
+        let bad = [
+            cells_alone(&format!("8{}", &whole[1..])),
+            cells_alone(&whole[4..]),
+            cells_alone(&format!("{whole}0000")),
+            cells_alone(&whole.replace('0', "/")),
+            cells_alone(""),
+            format!(r#""cells":"{whole}","level_3":4.9"#),
+            format!(r#""cells":"{whole}","level_3":"21""#),
+        ];
+        for bad in bad {
+            let text = format!(r#"{{"type":"week","id":3,"zone":0,{bad}}}"#);
             let Incoming::Ask(ask) = asks(&text) else { panic!("{text}") };
             let result: serde_json::Value = serde_json::from_slice(
                 carry_out(&ask, text.as_bytes(), &mut c, &[], &mut Receiver::new(), 0, &mut out).unwrap(),
@@ -1391,7 +1437,7 @@ mod tests {
         }
         let Incoming::Ask(ask) = asks(r#"{"type":"week","id":3,"zone":0}"#) else { panic!() };
         assert_eq!(ask.asked, Ok(Asked::Week(0)));
-        assert_eq!(c.schedule_version(0), 0);
+        assert_eq!((c.schedule_version(0), c.config().zones[0]), (0, Zone::DEFAULT));
         let Incoming::Ask(ask) = asks(r#"{"type":"read_week","id":3,"zone":48}"#) else { panic!() };
         assert_eq!(ask.asked, Err(Refused::Zone));
     }
@@ -1945,9 +1991,9 @@ mod tests {
             (&json!(5), &json!("Dół \"A\""), &json!(false), &set)
         );
         // A week alone counts too.
-        let mut grid = Grid::EMPTY;
-        grid.0[3] = 100;
-        assert!(c.set_week(9, &grid));
+        let mut week = Week::NORMAL;
+        week.set(3, Level::new(1).unwrap());
+        assert!(c.set_week(9, &[Some(DeciCelsius(150)), None, None, None, None, None, None], &week));
         let next = zone(&mut c, 6);
         assert_eq!((&next["zone"], &next["week"], &next["set"]), (&json!(9), &json!(true), &json!({})));
         assert_eq!(zone(&mut c, 10)["zone"], Value::Null);
@@ -2125,10 +2171,8 @@ mod tests {
         use serde_json::Value;
         let mut c = Coordinator::new(&crate::coordinator::tests::BOARD, Config::DEFAULT);
         let (server, name) = (base64("ntp.example"), base64(&"\0".repeat(NAME_BYTES)));
-        let (week, layout) = (
-            cells(&Grid([100; schedule::CELLS])),
-            STANDARD.encode_slice(Layout::DEFAULT.bytes(), &mut [0; LAYOUT_CHARS]),
-        );
+        let (week, layout) =
+            (cells(&Week::NORMAL), STANDARD.encode_slice(Layout::DEFAULT.bytes(), &mut [0; LAYOUT_CHARS]));
         assert_eq!(layout, Ok(LAYOUT_CHARS));
         let taken = [
             r#""type":"house_settings","accent":"blue""#.to_owned(),
@@ -2200,7 +2244,8 @@ mod tests {
         let far = Path::from_hops(&[15, 15, 15, 15, 15, 15, 15, 14]).unwrap();
         let zone = &mut config.zones[47];
         zone.name = Name::of(&quotes(NAME_BYTES)).unwrap();
-        zone.grid.0[0] = 1;
+        zone.week.set(0, Level::new(1).unwrap());
+        zone.others = [Some(DeciCelsius(300)); LEVELS - 1];
         zone.set = Set::first(Zone::SETTINGS.len());
         zone.set_unit(far);
         zone.set_actuators(Actuators {

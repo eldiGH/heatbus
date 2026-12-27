@@ -1,13 +1,16 @@
-// A zone's week (§8.2; `heatbus_control::schedule`): 336 half-hour cells, Monday 00:00 first, each a temperature
-// or empty, which is the zone's normal temperature: a week is "normal, except…". The root sends and takes it whole,
-// its bytes in base64 (`heatbus_node::admin::feed`: `read_week`, `week`): 0 to 250 are 5.0 to 30.0 °C, 255 is empty.
+// A zone's levels and its week of them (§8.7; `heatbus_control::levels`): one to eight temperatures, of which the
+// first, Normal, is the zone's normal temperature, and 336 half-hour cells, Monday 00:00 first, each the number of the
+// level that applies in it: a week is "Normal, except…". The root sends and takes both whole
+// (`heatbus_node::admin::feed`: `read_week`, `week`): the cells as 336 characters, `0` for Normal to `7`, and the
+// temperatures of levels 1 to 7, `null` for one not in use.
 //
-// The page edits a week as periods, a stretch of one day at one temperature, and by painting cells; both change
-// the same cells. A `WeekEditor` is one zone's week being edited: read from the root when the room's page opens and
-// again whenever the zone's message says it changed, edited as a draft, and sent whole when saved. Plain
-// TypeScript with its effects passed in, and a Svelte store: `$editor` is its `WeekState`.
+// The page edits a week as periods, a stretch of one day on one level, and by painting cells; both change the same
+// cells. A level has a colour, fixed for its number, and a temperature, which changes every half hour it has. A
+// `WeekEditor` is one zone's week being edited: read from the root when the room's page opens and again whenever
+// the zone's message says it changed, edited as a draft, and sent whole when saved. Plain TypeScript with its
+// effects passed in, and a Svelte store: `$editor` is its `WeekState`.
 
-import { type Outcome, outcomeWords } from './control.ts';
+import { type Command, type Outcome, outcomeWords } from './control.ts';
 import { type Sign, type SignEffects, Signs } from './said.ts';
 
 /** Cells a day: half hours. */
@@ -16,71 +19,90 @@ export const DAY_CELLS = 48;
 export const DAYS = 7;
 /** Cells a week. */
 export const CELLS = DAYS * DAY_CELLS;
+/** The levels a room may have, Normal with them. */
+export const LEVELS = 8;
+/** The first level, which every room has: its normal temperature. */
+export const NORMAL = 0;
 
-/** The lowest temperature a cell holds, °C: the byte 0. */
+/** The lowest and the highest temperature a level may have, °C. */
 const LOWEST = 5;
-/** The highest byte that is a temperature: 30.0 °C. */
-const HIGHEST_BYTE = 250;
-/** The byte of an empty cell. */
-const EMPTY_BYTE = 255;
+const HIGHEST = 30;
 
-/** A cell: its temperature in °C, or `null` for the zone's normal temperature. */
-export type Cell = number | null;
-/** A week: its `CELLS` cells. */
-export type Week = readonly Cell[];
+/** A week with its levels. */
+export interface Week {
+  /** The level of each of its `CELLS` half hours: 0, Normal, to 7. */
+  readonly cells: readonly number[];
+  /** The temperatures of levels 1 to 7 in °C, level 1's first; `null` for one not in use. */
+  readonly levels: readonly (number | null)[];
+}
 
 /** The days' names, Monday first. */
 export const DAY_NAMES = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'] as const;
 
-/** A week with nothing in it: the normal temperature throughout. */
-export const BLANK: Week = Array.from({ length: CELLS }, () => null);
+/** A week with nothing in it: Normal throughout, and no other level. */
+export const BLANK: Week = {
+  cells: Array.from({ length: CELLS }, () => NORMAL),
+  levels: Array.from({ length: LEVELS - 1 }, () => null),
+};
 
-/** The week in `cells`, as the root sends it; `null` where it is not one. */
-export function decodeWeek(cells: string): Week | null {
-  let bytes: string;
-  try {
-    bytes = atob(cells);
-  } catch {
-    return null;
+/** The temperature of `level` in `week`, °C; `null` for Normal, which the room has, and for one not in use. */
+export function levelValue(week: Week, level: number): number | null {
+  return week.levels[level - 1] ?? null;
+}
+
+/** The numbers of the levels in use beside Normal, in their order. */
+export function levelsInUse(week: Week): number[] {
+  return week.levels.flatMap((value, i) => (value === null ? [] : [i + 1]));
+}
+
+/**
+ * The week of `cells` and `levels`, as the root sends them; `null` where they are not one. A half hour of a level
+ * not in use applies Normal, as on the root, and is shown and kept as Normal.
+ */
+export function decodeWeek(cells: string, levels: unknown): Week | null {
+  if (cells.length !== CELLS || !/^[0-7]*$/.test(cells)) return null;
+  if (!Array.isArray(levels) || levels.length !== LEVELS - 1) return null;
+  const values: (number | null)[] = [];
+  for (const value of levels as unknown[]) {
+    if (value !== null && (typeof value !== 'number' || value < LOWEST || value > HIGHEST)) return null;
+    values.push(value);
   }
-  if (bytes.length !== CELLS) return null;
-  // A reserved byte, 251 to 254, counts as empty, as the root's evaluation takes it.
-  return Array.from(bytes, (c) => {
-    const byte = c.charCodeAt(0);
-    return byte <= HIGHEST_BYTE ? LOWEST + byte / 10 : null;
-  });
+  return {
+    cells: Array.from(cells, (c) => ((values[Number(c) - 1] ?? null) === null ? NORMAL : Number(c))),
+    levels: values,
+  };
 }
 
-/** `week` as the root takes it. */
-export function encodeWeek(week: Week): string {
-  const bytes = week.map((cell) =>
-    cell === null ? EMPTY_BYTE : Math.min(HIGHEST_BYTE, Math.max(0, Math.round((cell - LOWEST) * 10))),
-  );
-  return btoa(String.fromCharCode(...bytes));
+/** The message that makes `week` zone `zone`'s. */
+export function weekCommand(zone: number, week: Week): Command {
+  const levels = Object.fromEntries(levelsInUse(week).map((level) => [`level_${level}`, levelValue(week, level)]));
+  return { type: 'week', zone, cells: week.cells.join(''), ...levels };
 }
 
-/** Whether two weeks are the same. */
+/** Whether two weeks are the same, their levels with them. */
 export function sameWeek(a: Week, b: Week): boolean {
-  return a.length === b.length && a.every((cell, i) => cell === b[i]);
+  const same = (x: readonly (number | null)[], y: readonly (number | null)[]) =>
+    x.length === y.length && x.every((value, i) => value === y[i]);
+  return same(a.cells, b.cells) && same(a.levels, b.levels);
 }
 
-/** A stretch of one day at one temperature: from cell `from` of the day up to, not including, `to`. */
+/** A stretch of one day on one level: from cell `from` of the day up to, not including, `to`. */
 export interface Period {
   from: number;
   to: number;
-  /** °C. */
-  value: number;
+  /** Its level, 1 to 7. */
+  level: number;
 }
 
-/** The periods of `day` (0 is Monday), in their order: its stretches of cells that hold a temperature. */
+/** The periods of `day` (0 is Monday), in their order: its stretches of cells on another level than Normal. */
 export function periods(week: Week, day: number): Period[] {
   const found: Period[] = [];
   for (let cell = 0; cell < DAY_CELLS; cell += 1) {
-    const value = week[day * DAY_CELLS + cell] ?? null;
+    const level = week.cells[day * DAY_CELLS + cell] ?? NORMAL;
     const last = found.at(-1);
-    if (value === null) continue;
-    if (last?.to === cell && last.value === value) last.to = cell + 1;
-    else found.push({ from: cell, to: cell + 1, value });
+    if (level === NORMAL) continue;
+    if (last?.to === cell && last.level === level) last.to = cell + 1;
+    else found.push({ from: cell, to: cell + 1, level });
   }
   return found;
 }
@@ -107,23 +129,43 @@ export function keyed(before: readonly KeyedPeriod[], now: readonly Period[]): K
   return now.map((period, i) => ({ ...period, key: keys[i] ?? (free += 1) }));
 }
 
-/** `week` with `day`'s cells from `from` up to `to` set to `value`. */
-export function painted(week: Week, day: number, from: number, to: number, value: Cell): Week {
+/** `week` with `day`'s cells from `from` up to `to` on `level`; Normal erases. */
+export function painted(week: Week, day: number, from: number, to: number, level: number): Week {
   const first = day * DAY_CELLS + Math.max(0, from);
   const end = day * DAY_CELLS + Math.min(DAY_CELLS, to);
-  return week.map((cell, i) => (i >= first && i < end ? value : cell));
+  return { ...week, cells: week.cells.map((cell, i) => (i >= first && i < end ? level : cell)) };
 }
 
-/** `week` with `day`'s period `was` become `now`: its old cells emptied, its new ones set, over what was there. */
+/** `week` with `day`'s period `was` become `now`: its old cells Normal, its new ones set, over what was there. */
 export function moved(week: Week, day: number, was: Period, now: Period): Week {
-  return painted(painted(week, day, was.from, was.to, null), day, now.from, now.to, now.value);
+  return painted(painted(week, day, was.from, was.to, NORMAL), day, now.from, now.to, now.level);
 }
 
 /** `week` with `day`'s cells copied to each of the days `to`. */
 export function copied(week: Week, day: number, to: readonly number[]): Week {
-  return week.map((cell, i) =>
-    to.includes(Math.floor(i / DAY_CELLS)) ? (week[day * DAY_CELLS + (i % DAY_CELLS)] ?? null) : cell,
+  const cells = week.cells.map((cell, i) =>
+    to.includes(Math.floor(i / DAY_CELLS)) ? (week.cells[day * DAY_CELLS + (i % DAY_CELLS)] ?? NORMAL) : cell,
   );
+  return { ...week, cells };
+}
+
+/** `week` with `level`, 1 to 7, at `value` °C: a level not in use comes into use. */
+export function withLevel(week: Week, level: number, value: number): Week {
+  return { ...week, levels: week.levels.map((had, i) => (i === level - 1 ? value : had)) };
+}
+
+/** `week` without `level`, 1 to 7: its half hours become Normal's. */
+export function withoutLevel(week: Week, level: number): Week {
+  return {
+    cells: week.cells.map((cell) => (cell === level ? NORMAL : cell)),
+    levels: week.levels.map((had, i) => (i === level - 1 ? null : had)),
+  };
+}
+
+/** The lowest level not in use, 1 to 7; `null` where every one is. */
+export function freeLevel(week: Week): number | null {
+  const free = week.levels.indexOf(null);
+  return free < 0 ? null : free + 1;
 }
 
 /** The time cell `cell` of a day starts at: `06:30`; `24:00` for the day's end. */
@@ -156,12 +198,16 @@ export function roomFor(week: Week, day: number): { from: number; to: number } |
 }
 
 /**
- * The temperature a new period starts with: the week's last period's, as a week mostly repeats one; in an empty
- * week two degrees under `normal`, a setback, within `min` to `max`.
+ * The temperature a new level starts with: two degrees under `normal`, a setback, or as far under it as no level is
+ * yet, a half degree at a time, within `min` to `max`.
  */
 export function newValue(week: Week, normal: number, min: number, max: number): number {
-  const last = week.filter((cell) => cell !== null).at(-1);
-  return last ?? Math.min(max, Math.max(min, Math.round((normal - 2) * 2) / 2));
+  const within = (value: number) => Math.min(max, Math.max(min, Math.round(value * 2) / 2));
+  const first = within(normal - 2);
+  for (let value = first; value >= min; value -= 0.5) {
+    if (value !== normal && !week.levels.includes(value)) return value;
+  }
+  return first;
 }
 
 /** What a week's editor shows. */
@@ -184,8 +230,13 @@ export interface WeekState {
 export interface WeekEffects extends SignEffects {
   /** Ask the root for the zone's week. */
   read(): Promise<Outcome>;
-  /** Ask the root to take `cells` as the zone's week. */
-  write(cells: string): Promise<Outcome>;
+  /** Ask the root to take `week` as the zone's. */
+  write(week: Week): Promise<Outcome>;
+}
+
+/** The week a `read_week` was answered with; `null` where the answer held none. */
+export function weekOf(outcome: Outcome & { kind: 'done' }): Week | null {
+  return outcome.cells === undefined ? null : decodeWeek(outcome.cells, outcome.levels);
 }
 
 /** One zone's week being edited. */
@@ -261,7 +312,7 @@ export class WeekEditor {
     const sent = this.#state.draft;
     if (sent === null || this.#state.busy === 'saving') return;
     this.#set({ busy: 'saving', error: null });
-    const outcome = await this.#effects.write(encodeWeek(sent));
+    const outcome = await this.#effects.write(sent);
     if (outcome.kind !== 'done') {
       this.#set({ busy: null, error: outcomeWords(outcome) });
       return;
@@ -287,7 +338,7 @@ export class WeekEditor {
     if (read !== this.#reads) return;
     this.#reading = null;
     const busy = this.#state.busy === 'reading' ? null : this.#state.busy;
-    const week = outcome.kind === 'done' && outcome.cells !== undefined ? decodeWeek(outcome.cells) : null;
+    const week = outcome.kind === 'done' ? weekOf(outcome) : null;
     if (week === null) {
       const why = outcome.kind === 'done' ? 'The root’s answer held no week.' : outcomeWords(outcome);
       // A week shown and not read again is still the best there is: said only where there is none.

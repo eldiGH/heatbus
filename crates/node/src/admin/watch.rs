@@ -602,6 +602,7 @@ mod tests {
     use crate::coordinator::tests::BOARD;
     use crate::poll::tests::bench;
     use crate::text::Text;
+    use heatbus_protocol::units::DeciCelsius;
     use heatbus_registers::enums::{PortMode, RolloutState};
     use serde_json::Value;
 
@@ -697,9 +698,9 @@ mod tests {
         let ports = vec![Port::Off];
         let mut w = Watcher::NEW;
         pass(&mut w, &c, &ports, 1_000);
-        let mut grid = heatbus_control::schedule::Grid::EMPTY;
-        grid.0[0] = 100;
-        assert!(c.set_week(3, &grid));
+        let mut week = heatbus_control::levels::Week::NORMAL;
+        week.set(0, heatbus_control::levels::Level::new(1).unwrap());
+        assert!(c.set_week(3, &[Some(DeciCelsius(150)), None, None, None, None, None, None], &week));
         let next = pass(&mut w, &c, &ports, 2_000);
         assert_eq!(next.len(), 1, "{next:?}");
         assert_eq!((&next[0]["zone"], &next[0]["week"]), (&3.into(), &1.into()));

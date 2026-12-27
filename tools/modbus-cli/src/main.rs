@@ -8,8 +8,8 @@ use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use heatbus_modbus_cli::{
     ChildSession, Device, Master, Session, Target, baseline, clock_offset, firmware_image, fw_version, hold, inventory,
-    read_all, read_grid, read_name, refresh, release, set_clock, signature_path, update, version_text, wall, wanted,
-    week, write, write_grid, write_name, zones,
+    read_all, read_name, read_week, refresh, release, set_clock, signature_path, update, version_text, wall, wanted,
+    week, write, write_name, write_week, zones,
 };
 use heatbus_node::poll::changes::{Change, FullReadLog};
 use heatbus_node::poll::child::{self, ChildPoller};
@@ -63,11 +63,12 @@ enum Command {
     /// List the devices the coordinator at the port holds (§4.6): path,
     /// whether stale, and seconds since each last answered.
     Inventory,
-    /// Show zone ZONE's week on the coordinator at the port (§8.2), or
-    /// write it from FILE, a line per group of days, each a range and a
-    /// temperature: "mon-fri 06:30-08:00 21.0  22:00-06:30 18.0". Cells no
-    /// range covers are empty, the zone's manual setpoint; an empty file
-    /// empties the grid.
+    /// Show zone ZONE's levels and its week on the coordinator at the port
+    /// (§8.7), or write them from FILE: a line a level, "level 1 21.0",
+    /// then a line per group of days, each a range and its level:
+    /// "mon-fri 06:30-08:00 1  22:00-06:30 2". Half hours no range covers
+    /// are Normal's, the zone's manual setpoint; an empty file leaves
+    /// Normal alone, all week.
     Schedule { zone: u16, file: Option<std::path::PathBuf> },
     /// Show zone ZONE's name on the coordinator at the port, or set it to
     /// NAME (up to 24 bytes of UTF-8; "" clears it).
@@ -481,10 +482,11 @@ fn coordinator_command(master: &mut Master, command: Command) -> Result<()> {
         Command::Schedule { zone, file } => {
             if let Some(file) = file {
                 let text = std::fs::read_to_string(&file).with_context(|| format!("reading {}", file.display()))?;
-                write_grid(master, zone, &week::parse(&text)?)?;
+                let (others, week) = week::parse(&text)?;
+                write_week(master, zone, &others, &week)?;
             }
-            let grid = read_grid(master, zone)?;
-            let text = week::format(&grid);
+            let (others, week) = read_week(master, zone)?;
+            let text = week::format(&others, &week);
             print!("{}", if text.is_empty() { "empty: the zone follows its manual setpoint\n" } else { &text });
         }
         Command::Name { zone, name } => {

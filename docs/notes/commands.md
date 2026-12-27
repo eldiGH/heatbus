@@ -33,7 +33,7 @@ cargo run -p heatbus-modbus-cli -- -d PATH --path 1 read     # the room unit on 
 cargo run -p heatbus-modbus-cli -- -d PATH inventory          # what the coordinator at PATH holds; `refresh 1` reads port 1 in full at once
 cargo run -p heatbus-modbus-cli -- -d PATH zones              # the zones the coordinator at PATH regulates: name, open or closed, target, room, duty, source
 cargo run -p heatbus-modbus-cli -- -d PATH name 0 "Living room" # zone 0's name (up to 24 bytes of UTF-8; "" clears it); without it, show it
-cargo run -p heatbus-modbus-cli -- -d PATH schedule 0 WEEK.txt # zone 0's week from a file ("mon-fri 06:30-08:00 21.0  22:00-06:30 18.0", the rest the manual setpoint); without the file, show it
+cargo run -p heatbus-modbus-cli -- -d PATH schedule 0 WEEK.txt # zone 0's levels and week from a file ("level 1 21.0", "level 2 18.0", then "mon-fri 06:30-08:00 1  22:00-06:30 2", the rest Normal); without the file, show them
 cargo run -p heatbus-modbus-cli -- -d PATH write zone=0; … write zone_unit=1   # a fresh coordinator finds its room unit once a parent talks to it (§4.9), and regulates no zone until a zone's unit is [1]
 cargo run -p heatbus-modbus-cli -- -d PATH clock --set           # the coordinator's clock: set to the PC's, then how far off it is
 cargo run -p heatbus-modbus-cli -- -d PATH mirror             # the PC as the parent of the coordinator at PATH: its subtree through its window
