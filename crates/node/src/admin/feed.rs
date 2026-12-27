@@ -212,6 +212,7 @@ use crate::network::{
     Wifi,
 };
 use crate::outputs::{TEST_MAX_S, Tested, ValveTest};
+use crate::owed::Owed;
 use crate::poll::Port;
 use crate::shared_weeks::{LevelChanges, SharedWeek, WEEKS};
 use crate::stored::Set;
@@ -1010,8 +1011,9 @@ fn answered(json: &mut Json<'_>, answer: &Answer, c: &Coordinator) -> Option<()>
             json.close();
         }
         Answer::Zone(from) => {
-            // Where a level was changed from is no setting, and in no backup.
-            let is_set = |zone: &Zone| Zone { changed: Changes::NONE, ..*zone } != Zone::DEFAULT;
+            // Where a level was changed from, and which are owed below, are
+            // no settings, and in no backup.
+            let is_set = |zone: &Zone| Zone { changed: Changes::NONE, owed: Owed::NONE, ..*zone } != Zone::DEFAULT;
             let held = c.config().zones.iter().enumerate().skip(from).find(|(_, zone)| is_set(zone));
             match held {
                 Some((k, zone)) => zone_set(json, k, zone)?,
@@ -2445,7 +2447,6 @@ mod tests {
     #[test]
     fn default_takes_a_setting_back() {
         use crate::config::{Config, House};
-        use crate::owed::Owed;
         use serde_json::Value;
         let mut c = Coordinator::new(&crate::coordinator::tests::BOARD, Config::DEFAULT);
         let set = [
@@ -2472,6 +2473,8 @@ mod tests {
         let normal = c.config().zones[2].changed.of(Level::NORMAL);
         assert_eq!(normal.by, By::Page, "Normal's temperature went back to its default, from the page");
         assert_eq!(c.config().manifold, crate::config::Manifold::DEFAULT);
+        let read = told(&mut c, r#"{"type":"read_zone","zone":0,"id":1}"#);
+        assert_eq!(read["zone"], Value::Null, "a backup lists no zone");
         // A port's mode has no default but `unconfigured`.
         let port = r#"{"type":"board_settings","path":"root","port_1":"default","id":1}"#;
         assert_eq!(sent(&mut c, port), "invalid_payload");
