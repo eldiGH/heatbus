@@ -2872,6 +2872,32 @@ pub(crate) mod tests {
         assert!(used.iter().all(|&pct| pct < 35), "{used:?} %");
     }
 
+    /// A parent that took a level from its child wrote the levels back,
+    /// with the value it had just read: a second turn between its read and
+    /// that write was undone on the child and on the unit.
+    #[test]
+    fn a_second_turn_soon_after_the_first_stands() {
+        let mut undone = std::vec::Vec::new();
+        for delay in (0..2_000u64).step_by(20) {
+            let mut t = Tree::new();
+            let level = |t: &Tree, i: usize| t.k[i].config().zones[0].others[0].map(|value| value.0);
+            let mut bank = t.k[0].bank(&t.ports[0], 0);
+            write(&mut bank, co::UTC_TIME.addr, &[0x32B3, 0xDA30]).unwrap();
+            write(&mut bank, LEVEL_1, &[210]).unwrap();
+            write(&mut bank, WEEK + 18, &[0x1000]).unwrap();
+            t.run(20_000);
+            t.turn(195);
+            t.run(delay);
+            t.turn(190);
+            t.run(30_000);
+            let got = (level(&t, 0), level(&t, 1), t.unit.setpoint().baseline().0);
+            if got != (Some(190), Some(190), 190) {
+                undone.push((delay, got));
+            }
+        }
+        assert!(undone.is_empty(), "{undone:?}");
+    }
+
     #[test]
     fn a_levels_temperature_goes_up_from_the_wall_and_down_from_above_and_which_levels_is_the_parents() {
         let mut t = Tree::new();

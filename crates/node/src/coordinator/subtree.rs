@@ -54,8 +54,11 @@
 //! `schedule_version` and the checksum of those last written, rather than
 //! read back, which would cost a long read a zone; a parent that restarts
 //! writes each zone's once. They go in one request, also where only a
-//! level's temperature is to go down, and once more after one was taken
-//! from below, as the checksum is then another.
+//! level's temperature is to go down. A temperature taken from below
+//! changes the checksum too, but is not written back where the child held
+//! the rest: the write would undo a change made at the wall since the page
+//! was read. A write for another reason can still do that, in the half
+//! second between a page read and the write.
 //!
 //! The contract: [`keep`] once a second for each port holding a child, and
 //! at once when something came for it ([`super::Coordinator::advance`]). A
@@ -68,7 +71,7 @@
 //! [`child::KEEP_RETRY_MS`] (owner, 15.12.2026), as the house's settings
 //! are. Both are events.
 
-use heatbus_control::levels::LEVELS;
+use heatbus_control::levels::{self, LEVELS};
 use heatbus_control::setpoint::{ABS_MAX, ABS_MIN};
 use heatbus_protocol::path::Path;
 use heatbus_protocol::units::DeciCelsius;
@@ -198,6 +201,7 @@ fn compare(
     // safe mode.
     let mut down = [None; LEVELS];
     let mut taken = false;
+    let others_before = levels::others_words(&zone.others);
     for i in 1..LEVELS {
         let theirs_level = page[usize::from(co::ZONE_LEVEL_1.addr - PAGE_FIRST) + i - 1];
         let (send, took) = other(zone, &mut sync, i, theirs_level, only_kept);
@@ -237,15 +241,9 @@ fn compare(
         job.push(NAME, &name);
     }
 
-    let week = week_words(zone);
-    let crc = checksum(&week_bytes(&week));
-    let version = word(&co::SCHEDULE_VERSION);
-    if let Some(sent) = sync.week_sent.take() {
-        sync.week = Some((version, sent));
-    }
-    if sync.week != Some((version, crc)) || down[1..].iter().any(Option::is_some) {
+    let others_down = down[1..].iter().any(Option::is_some);
+    if let Some(week) = week_to_send(zone, &mut sync, word(&co::SCHEDULE_VERSION), &others_before, others_down) {
         job.push(LEVEL_1, &week);
-        sync.week_sent = Some(crc);
     }
 
     // Last, the newest at the end: a child of a build before them refuses
@@ -291,6 +289,40 @@ fn compare(
         *held = sync;
     }
     taken
+}
+
+/// The levels beside Normal and the week of `zone`, where they are to be
+/// written to a child whose `schedule_version` is `version`: where it does
+/// not hold those with their checksum, or a level's temperature is to go
+/// down (`others_down`). `others_before` are the levels' words before
+/// this pass took any from the child's page.
+fn week_to_send(
+    zone: &Zone,
+    sync: &mut ZoneSync,
+    version: u16,
+    others_before: &[u16],
+    others_down: bool,
+) -> Option<[u16; WEEK_LEN as usize]> {
+    let week = week_words(zone);
+    let crc = checksum(&week_bytes(&week));
+    if let Some(sent) = sync.week_sent.take() {
+        sync.week = Some((version, sent));
+    }
+    if !others_down && week[..others_before.len()] != *others_before {
+        // Only temperatures taken from the child just now make the
+        // checksum another: the page showed that it holds them, so where it
+        // held the rest they are not written back, which would undo a turn
+        // of the ring made since that page was read.
+        let mut before = week;
+        before[..others_before.len()].copy_from_slice(others_before);
+        if sync.week == Some((version, checksum(&week_bytes(&before)))) {
+            sync.week = Some((version, crc));
+        }
+    }
+    (sync.week != Some((version, crc)) || others_down).then(|| {
+        sync.week_sent = Some(crc);
+        week
+    })
 }
 
 /// Normal's temperature of `zone`, the parent's, against `theirs`, the
