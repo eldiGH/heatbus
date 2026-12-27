@@ -19,15 +19,20 @@
 //! - **A room follows Away while its hold ends when Away does,** within
 //!   [`SAME_END_S`], whatever its temperature: the ring changes only that.
 //!   A room given another end, or whose hold was ended, left it: ending
-//!   Away, or changing it while it runs, passes that room by.
+//!   Away, or changing it while it runs, passes that room by. A change of
+//!   its temperature alone that is lost on its way, as a child restarts
+//!   with it, looks like a turn of the ring, and is not asked again.
 //! - **A room without a unit has no hold,** so one on a duty cycle keeps
 //!   its share, and a unit put into a room later is not told.
-//! - **It needs the time,** to begin, and to compare the rooms' ends.
+//! - **It needs the time,** to begin, and to compare the rooms' ends. Where
+//!   the clock is corrected while it runs, its end moves along with the
+//!   rooms' ([`Away::clock_moved`]).
 //!
 //! The caller's contract: [`Away::step`] for each zone once a second, and
 //! at once after [`Away::start`] or [`Away::end`], with what its unit
 //! shows; send what it gives; [`Away::left`] where somebody asks another
-//! hold of a zone, or its end; [`Away::over`] once a second.
+//! hold of a zone, or its end; [`Away::over`] once a second; and before
+//! any of them [`Away::clock_moved`], where the clock was corrected.
 
 use heatbus_control::setpoint::{ABS_MAX, ABS_MIN};
 use heatbus_protocol::units::DeciCelsius;
@@ -48,6 +53,10 @@ const NEWS_S: u32 = 5;
 /// How long a room that answers and does not show what it was asked is
 /// waited for before it is asked again, s.
 const RETRY_S: u32 = 300;
+/// How many earlier ends of one changed again and again are known. Past
+/// them the oldest and the latest stay: a room out of reach all the while
+/// has the oldest.
+const ENDS_BEFORE: usize = 4;
 /// The temperature offered before any was asked for: 15.0 °C (a proposal,
 /// §8.5's example).
 const FIRST: DeciCelsius = DeciCelsius(150);
@@ -61,9 +70,10 @@ const _: () = assert!(ZONES < u64::BITS as usize, "a zone owed is one bit, and t
 struct Running {
     /// When it ends, in s since 2000-01-01 00:00 UTC.
     end_utc_s: u32,
-    /// The end it had before that was changed, which a room out of reach
-    /// since then still has.
-    was_utc_s: Option<u32>,
+    /// The ends it had before it was changed, the oldest first, 0 for none:
+    /// a room that missed a change still has one of them. Kept from when
+    /// every room last had what was asked.
+    before: [u32; ENDS_BEFORE],
     /// Whether it was ended: what is owed is its end.
     ended: bool,
     /// The zones owed, bit k for zone k.
@@ -74,7 +84,17 @@ impl Running {
     /// Whether a hold that ends at `end` is this Away's.
     fn is_its(&self, end: u32) -> bool {
         let same = |utc_s: u32| utc_s.abs_diff(end) <= SAME_END_S;
-        same(self.end_utc_s) || self.was_utc_s.is_some_and(same)
+        same(self.end_utc_s) || self.before.iter().any(|&before| before != 0 && same(before))
+    }
+
+    /// The ends a room may have once this one is changed.
+    fn ends(&self) -> [u32; ENDS_BEFORE] {
+        let mut ends = if self.owed == 0 { [0; ENDS_BEFORE] } else { self.before };
+        if !ends.contains(&self.end_utc_s) {
+            let free = ends.iter().position(|&end| end == 0).unwrap_or(ENDS_BEFORE - 1);
+            ends[free] = self.end_utc_s;
+        }
+        ends
     }
 }
 
@@ -105,17 +125,21 @@ pub enum Room {
 }
 
 impl Room {
-    /// When the hold it has ends, as far as known here: as asked moments
-    /// ago, else as its unit shows it, else as asked and not seen yet.
+    /// When the hold it has ends: as asked moments ago, else as its unit
+    /// shows it.
     fn end(&self) -> Option<u32> {
         let Room::Unit { hold, asked, .. } = *self else { return None };
         match asked {
             Some(asked) if asked.ago_s <= NEWS_S => asked.end_utc_s,
-            _ => {
-                let unseen = asked.filter(|asked| asked.ago_s < RETRY_S).and_then(|asked| asked.end_utc_s);
-                hold.map(|hold| hold.end_utc_s).or(unseen)
-            }
+            _ => hold.map(|hold| hold.end_utc_s),
         }
+    }
+
+    /// The same, or as asked a while ago and not seen yet: it may still be
+    /// on its way.
+    fn end_or_coming(&self) -> Option<u32> {
+        let Room::Unit { asked, .. } = *self else { return None };
+        self.end().or_else(|| asked.filter(|asked| asked.ago_s < RETRY_S).and_then(|asked| asked.end_utc_s))
     }
 }
 
@@ -165,12 +189,8 @@ impl Away {
             before.is_none_or(|running| running.owed & 1 << k != 0 || self.follows(&room)) && room != Room::NoUnit
         };
         let owed = (0..ZONES).filter(|&k| takes(k)).fold(0, |owed, k| owed | 1 << k);
-        // A room owed the change before still has the end before that.
-        let was_utc_s = before.map(|running| match running.was_utc_s {
-            Some(was) if running.owed != 0 => was,
-            _ => running.end_utc_s,
-        });
-        *self = Away { value, running: Some(Running { end_utc_s, was_utc_s, ended: false, owed }) };
+        let before = before.map_or([0; ENDS_BEFORE], |running| running.ends());
+        *self = Away { value, running: Some(Running { end_utc_s, before, ended: false, owed }) };
     }
 
     /// End the one that runs, in every zone that follows it; those out of
@@ -181,6 +201,17 @@ impl Away {
             running.ended = true;
             running.owed = (0..ZONES).filter(|&k| has_unit(k)).fold(0, |owed, k| owed | 1 << k);
         }
+    }
+
+    /// The clock was corrected by `by_s`, forward where positive. The rooms
+    /// hold for a length, so their ends moved with it, and Away's do too.
+    /// Whether one runs, or is still being ended.
+    pub fn clock_moved(&mut self, by_s: i32) -> bool {
+        let Some(running) = &mut self.running else { return false };
+        for end in running.before.iter_mut().filter(|end| **end != 0).chain([&mut running.end_utc_s]) {
+            *end = end.saturating_add_signed(by_s).clamp(1, u32::MAX - 1);
+        }
+        true
     }
 
     /// Somebody asked something else of zone `k`'s hold: whether it was
@@ -208,8 +239,10 @@ impl Away {
 
     /// What to send zone `k` at `utc_s`, which shows `room` and clamps
     /// Away's temperature to `value`; `told` says whether it was sent any
-    /// since the last [`Away::start`] or [`Away::end`]. A zone that shows
-    /// what was asked is owed nothing from then on.
+    /// since the last [`Away::start`] or [`Away::end`], or may have been,
+    /// before a restart. A zone that shows what was asked is owed nothing
+    /// from then on. Once told and given its time, its hold's end alone
+    /// says so: another temperature was set in the room since, and stands.
     pub fn step(&mut self, k: usize, room: &Room, value: DeciCelsius, told: bool, utc_s: u32) -> Option<ZoneCommand> {
         let running = self.running.as_mut().filter(|running| k < ZONES && running.owed & 1 << k != 0)?;
         let done = |running: &mut Running| running.owed &= !(1 << k);
@@ -225,7 +258,7 @@ impl Away {
         // Asked, and given its time to show it.
         let waits = |asked: Option<Asked>, s: u32| asked.is_some_and(|asked| asked.ago_s < s);
         if running.ended {
-            if room.end().is_some_and(|end| running.is_its(end)) {
+            if room.end_or_coming().is_some_and(|end| running.is_its(end)) {
                 return (!waits(asked, RETRY_S)).then_some(ZoneCommand::EndHold);
             }
             if !waits(asked, NEWS_S + 1) {
@@ -233,7 +266,9 @@ impl Away {
             }
             return None;
         }
-        let shows = |hold: Hold| hold.value == value && hold.end_utc_s.abs_diff(running.end_utc_s) <= SAME_END_S;
+        let turned = told && !waits(asked, NEWS_S + 1);
+        let shows =
+            |hold: Hold| hold.end_utc_s.abs_diff(running.end_utc_s) <= SAME_END_S && (hold.value == value || turned);
         if hold.is_some_and(shows) {
             done(running);
             return None;
@@ -243,28 +278,34 @@ impl Away {
     }
 
     /// How many bytes one that runs is stored in.
-    const RUNNING_BYTES: usize = 17;
+    const RUNNING_BYTES: usize = 4 * (1 + ENDS_BEFORE) + 1 + 8;
 
-    /// [`Away::running`] as stored: its end, the end it had before, 0 for
+    /// [`Away::running`] as stored: its end, the ends it had before, 0 for
     /// none, whether it was ended, and the zones owed, high byte first.
     fn running_bytes(running: &Running) -> [u8; Away::RUNNING_BYTES] {
         let mut bytes = [0; Away::RUNNING_BYTES];
-        bytes[..4].copy_from_slice(&running.end_utc_s.to_be_bytes());
-        bytes[4..8].copy_from_slice(&running.was_utc_s.unwrap_or(0).to_be_bytes());
-        bytes[8] = running.ended.into();
-        bytes[9..].copy_from_slice(&running.owed.to_be_bytes());
+        let (ends, rest) = bytes.split_at_mut(4 * (1 + ENDS_BEFORE));
+        for (to, end) in ends.chunks_exact_mut(4).zip([running.end_utc_s].iter().chain(&running.before)) {
+            to.copy_from_slice(&end.to_be_bytes());
+        }
+        rest[0] = running.ended.into();
+        rest[1..].copy_from_slice(&running.owed.to_be_bytes());
         bytes
     }
 
     /// The one of [`Away::running_bytes`].
     fn running_of(bytes: &[u8]) -> Option<Running> {
-        let (end, rest) = bytes.split_first_chunk()?;
-        let (was, rest) = rest.split_first_chunk()?;
+        let (end, mut rest) = bytes.split_first_chunk()?;
+        let mut before = [0; ENDS_BEFORE];
+        for to in &mut before {
+            let (end, after) = rest.split_first_chunk()?;
+            (*to, rest) = (u32::from_be_bytes(*end), after);
+        }
         let (&ended, owed) = rest.split_first()?;
         let owed = u64::from_be_bytes(owed.try_into().ok()?);
         (ended <= 1 && owed >> ZONES == 0).then_some(Running {
             end_utc_s: u32::from_be_bytes(*end),
-            was_utc_s: Some(u32::from_be_bytes(*was)).filter(|&was| was != 0),
+            before,
             ended: ended == 1,
             owed,
         })
@@ -465,6 +506,24 @@ mod tests {
         assert_eq!(away.step(2, &unit(Some((150, END)), None), V, false, NOW), Some(ZoneCommand::EndHold));
     }
 
+    /// A room that took one change and was out of reach for the next holds
+    /// an end between the first and the last.
+    #[test]
+    fn changed_twice_it_ends_in_a_room_that_missed_only_the_last() {
+        let mut away = seen();
+        let later = END + 86_400;
+        let has = |end| move |k: usize| if k < 3 { unit(Some((150, end)), None) } else { Room::NoUnit };
+        away.start(V, later, has(END));
+        away.step(0, &unit(Some((150, later)), None), V, true, NOW);
+        assert_eq!(away.owed(), 0b110);
+        away.start(V, later + 86_400, |k| if k == 0 { has(later)(k) } else { silent(has(END)(k)) });
+        away.end(|k| k < 3);
+        for (k, end) in [(0, later), (1, END), (2, later + 86_400)] {
+            let room = unit(Some((150, end)), None);
+            assert_eq!(away.step(k, &room, V, false, NOW), Some(ZoneCommand::EndHold), "zone {k}");
+        }
+    }
+
     #[test]
     fn one_begun_after_another_was_ended_is_for_every_room_again() {
         let mut away = seen();
@@ -507,7 +566,8 @@ mod tests {
         assert_eq!(Away::from_payload(&payload(&away)), away);
         assert_eq!(Away::from_payload(&[]), Away::DEFAULT);
         assert!(!Away::takes(stored::AWAY_VALUE, &[0x01, 0x90]), "40.0 °C is no setpoint");
-        assert!(!Away::takes(stored::AWAY_RUNNING, &[0; 16]), "another length is a newer firmware's");
-        assert!(!Away::takes(stored::AWAY_RUNNING, &[0xFF; 17]), "no 49th zone");
+        let bytes = [0xFF; Away::RUNNING_BYTES];
+        assert!(!Away::takes(stored::AWAY_RUNNING, &bytes[1..]), "another length is another firmware's");
+        assert!(!Away::takes(stored::AWAY_RUNNING, &bytes), "no 49th zone");
     }
 }

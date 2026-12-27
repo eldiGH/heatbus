@@ -16,6 +16,10 @@ use crate::poll::Port;
 
 /// How often at most what Away still owes is stored while it owes any, s.
 const AWAY_SAVE_S: u32 = 60;
+/// The clock moved against the uptime by more than this, s, is taken for a
+/// correction; less is left until it adds up. Well under
+/// [`crate::away::SAME_END_S`].
+const CLOCK_MOVED_S: u32 = 10;
 
 impl Coordinator {
     /// Begin Away (§8.7, [`crate::away`]) at `value` for `seconds`, in every
@@ -25,6 +29,7 @@ impl Coordinator {
     #[must_use]
     pub fn start_away(&mut self, ports: &[Port], value: DeciCelsius, seconds: u32) -> bool {
         let Some(utc_s) = self.utc_s(self.now_ms()) else { return false };
+        self.follow_clock(utc_s);
         let mut away = self.config.away;
         away.start(value, utc_s.saturating_add(seconds).min(na::U32 - 1), |k| self.away_room(ports, k, utc_s));
         self.set_away(away);
@@ -47,6 +52,19 @@ impl Coordinator {
         self.away_told = 0;
         self.save_away();
         self.down_changed |= down_pending::SETPOINT;
+    }
+
+    /// Move Away's ends where the clock, at `utc_s` now, was corrected since
+    /// this was last called ([`Away::clock_moved`]).
+    fn follow_clock(&mut self, utc_s: u32) {
+        let booted = utc_s.wrapping_sub(self.uptime_s);
+        let by_s = self.away_booted_utc_s.map_or(0, |before| booted.wrapping_sub(before).cast_signed());
+        if self.away_booted_utc_s.is_none() || by_s.unsigned_abs() > CLOCK_MOVED_S {
+            self.away_booted_utc_s = Some(booted);
+            if by_s != 0 && self.config.away.clock_moved(by_s) {
+                self.save_away();
+            }
+        }
     }
 
     /// Have Away stored.
@@ -97,6 +115,7 @@ impl Coordinator {
     /// is nothing, and else at most every [`AWAY_SAVE_S`]: a root that
     /// restarts in between looks at a few rooms again.
     pub(super) fn step_away(&mut self, ports: &[Port], utc_s: u32) {
+        self.follow_clock(utc_s);
         if self.config.away.over(utc_s) {
             self.save_away();
             return;
@@ -250,7 +269,7 @@ mod tests {
         start(&mut t, V, 3 * DAY);
         t.until(|t| away(t).owed() == 0);
         // The ring turns the temperature only: the room still follows it.
-        t.turn(190);
+        t.turn_held(190);
         t.run(5_000);
         assert_eq!((hold(&t).0, t.k[0].away_rooms(&t.ports[0])), (190, 1));
         // From the page, for two hours: its own.
@@ -260,6 +279,66 @@ mod tests {
         t.k[0].end_away();
         t.run(20_000);
         assert_eq!((hold(&t).0, *away(&t)), (210, Away::DEFAULT), "over, and the room's hold goes on");
+    }
+
+    #[test]
+    fn a_turn_before_the_hold_was_read_back_stands() {
+        let mut t = tree();
+        start(&mut t, V, 3 * DAY);
+        t.until(|t| hold(t).0 == 150);
+        t.turn_held(190);
+        t.run(400_000);
+        assert_eq!((hold(&t).0, away(&t).owed()), (190, 0));
+        assert_eq!(t.k[0].away_rooms(&t.ports[0]), 1, "it still ends with the others");
+    }
+
+    /// ∞ chosen at the wall ends the hold: a level changed for good.
+    #[test]
+    fn a_room_whose_hold_was_ended_at_the_wall_left_it() {
+        let mut t = tree();
+        start(&mut t, V, 3 * DAY);
+        t.until(|t| away(t).owed() == 0);
+        t.run(10_000);
+        t.turn(190);
+        t.run(5_000);
+        assert_eq!((hold(&t).1, t.k[0].away_rooms(&t.ports[0])), (0, 0));
+        start(&mut t, DeciCelsius(160), 3 * DAY);
+        t.run(400_000);
+        assert_eq!((hold(&t).1, away(&t).owed()), (0, 0), "a change passes it by");
+    }
+
+    #[test]
+    fn a_turn_stands_through_a_restart_of_the_root_that_had_not_stored_the_room_as_told() {
+        let mut t = tree();
+        start(&mut t, V, 3 * DAY);
+        let config = crate::config::Config { away: stored(&t), ..*t.k[0].config() };
+        assert_eq!(config.away.owed(), 1);
+        t.until(|t| away(t).owed() == 0);
+        t.turn_held(190);
+        t.run(5_000);
+        t.restart_root(&config);
+        t.k[0].clock_mut().set(t.now, 0x32B3_DA30 + u32::try_from(t.now / 1_000).unwrap());
+        t.run(400_000);
+        assert_eq!((hold(&t).0, away(&t).owed()), (190, 0));
+    }
+
+    #[test]
+    fn the_rooms_follow_it_through_a_correction_of_the_clock() {
+        for correction in [-900_i32, 900, 3 * 3_600] {
+            let mut t = tree();
+            start(&mut t, V, 7_200);
+            t.until(|t| away(t).owed() == 0);
+            let until = away(&t).until_utc_s().unwrap();
+            let now = t.k[0].utc_s(t.now).unwrap();
+            t.k[0].clock_mut().set(t.now, now.saturating_add_signed(correction));
+            t.run(5_000);
+            let moved = away(&t).until_utc_s().expect("it runs on, as the rooms' holds do").abs_diff(until);
+            assert!(moved.abs_diff(correction.unsigned_abs()) <= 2, "{correction}: moved {moved}");
+            assert_eq!(t.k[0].away_rooms(&t.ports[0]), 1, "{correction}");
+            t.k[0].end_away();
+            t.run(20_000);
+            assert_eq!((hold(&t).1, *away(&t)), (0, Away::DEFAULT), "{correction}");
+        }
     }
 
     #[test]

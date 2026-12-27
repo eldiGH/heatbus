@@ -172,8 +172,11 @@ pub struct Coordinator {
     /// its seconds, `None` for its end, and the uptime then.
     holds_asked: [Option<(Option<u32>, u32)>; ZONES],
     /// The zones Away was sent to since it last began, changed or was
-    /// ended, bit k for zone k ([`crate::away`]).
+    /// ended, or maybe before a restart, bit k for zone k ([`crate::away`]).
     away_told: u64,
+    /// The time at which the uptime was 0 by the clock, UTC s, as Away's
+    /// ends count on it; `None` while there was no valid time.
+    away_booted_utc_s: Option<u32>,
     /// Whether what Away still owes changed since it was last stored, and
     /// the uptime then.
     away_unsaved: bool,
@@ -375,7 +378,9 @@ impl Coordinator {
             levels_noted: [0; ZONES],
             zone_commands: [None; ZONES],
             holds_asked: [None; ZONES],
-            away_told: 0,
+            // What was told before a restart is not known: taken for told.
+            away_told: u64::MAX,
+            away_booted_utc_s: None,
             away_unsaved: false,
             away_saved_s: 0,
             boards: board::Queue::NONE,
@@ -2868,6 +2873,13 @@ pub(crate) mod tests {
 
         pub(crate) fn turn(&mut self, to: i16) {
             self.unit.keep_local(DeciCelsius(to));
+        }
+
+        /// The ring turned while a hold runs: its temperature, to its end.
+        pub(crate) fn turn_held(&mut self, to: i16) {
+            let left = self.unit.setpoint().remaining_s();
+            assert_ne!(left, 0, "a hold runs");
+            self.unit.apply_local_hold(DeciCelsius(to), left);
         }
 
         /// K1 restarts with what it has stored.
