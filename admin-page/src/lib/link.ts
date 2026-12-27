@@ -370,11 +370,12 @@ export class Link {
         this.#asks.delete(message.id);
         if (message.error !== null) end?.({ kind: 'refused', reason: message.error });
         else {
-          const { cells, levels, networks, told } = message;
+          const { cells, levels, changed, networks, told } = message;
           end?.({
             kind: 'done',
             ...(cells === null ? {} : { cells }),
             ...(levels === null ? {} : { levels }),
+            ...(changed === null ? {} : { changed }),
             ...(networks === null ? {} : { networks }),
             ...(Object.keys(told).length === 0 ? {} : { told }),
           });

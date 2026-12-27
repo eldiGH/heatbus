@@ -561,7 +561,7 @@
       </div>
     </div>
 
-    <Week {zone} {live} {drafts} />
+    <Week {zone} {live} {drafts} now={rootTime ?? now} />
   {/if}
   <!-- What is set once: the room's own settings, and beside them which room unit it has and where its loops are. -->
   <div class="columns">

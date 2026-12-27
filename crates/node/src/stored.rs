@@ -148,6 +148,10 @@ pub const ZONE_LEVELS: u16 = ITEMS + 31;
 /// A zone's week of levels (§8.7): its 84 registers' words; stored only
 /// where a half hour is not Normal's. A coordinator's zone region.
 pub const ZONE_WEEK: u16 = ITEMS + 32;
+/// Where each of a zone's levels was last changed from, and when
+/// ([`crate::changed::Changes`]); stored where one was noted. A
+/// coordinator's zone region.
+pub const ZONE_LEVEL_CHANGES: u16 = ITEMS + 33;
 /// Retired, never to be used again: each actuator channel's own settings,
 /// `0x2100 + 4·ch + i`, in the coordinator's own region, on the bench
 /// 15–16.12.2026 only, before what a channel drives became the zone's.

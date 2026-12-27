@@ -6,12 +6,16 @@ import {
   BLANK,
   CELLS,
   DAY_CELLS,
+  LEVELS,
   NORMAL,
+  NO_CHANGES,
   type Week,
   WeekEditor,
   type WeekState,
+  changeWords,
   clockOf,
   copied,
+  decodeChanges,
   decodeWeek,
   freeLevel,
   keyed,
@@ -28,6 +32,7 @@ import {
   withoutLevel,
 } from './week.ts';
 import { SAID_MS } from './said.ts';
+import { clock } from './time.ts';
 
 // As `heatbus_node::admin::feed`'s tests and the simulated house's send them.
 const EMPTY_CELLS = '0'.repeat(CELLS);
@@ -403,4 +408,23 @@ test('a number that moves during a read is read again', async () => {
   w.hold.shift()?.({ kind: 'done' });
   await w.settle();
   assert.deepEqual(w.state.saved, NIGHT);
+});
+
+test('the levels\u2019 last changes are read as the root tells them, and what is not one is nothing noted', () => {
+  const told = [['wall', '2026-12-27T20:14:05Z'], null, ['page', null], ['radio', '2026-12-27T20:14:05Z'], 7];
+  const changes = decodeChanges(told);
+  assert.equal(changes.length, LEVELS);
+  assert.deepEqual(changes[0], { by: 'wall', at: Date.UTC(2026, 11, 27, 20, 14, 5) });
+  assert.deepEqual(changes.slice(1, 5), [null, { by: 'page', at: null }, null, null]);
+  assert.deepEqual(decodeChanges(undefined), NO_CHANGES);
+  assert.deepEqual(decodeChanges('wall'), NO_CHANGES);
+});
+
+test('a level\u2019s last change is worded by where it came from, with its hour and its day where that is another', () => {
+  const at = new Date(2026, 11, 27, 21, 14).getTime();
+  const hour = clock(at);
+  assert.equal(changeWords({ by: 'wall', at }, at + 60_000), `at the wall, ${hour}`);
+  assert.equal(changeWords({ by: 'mqtt', at }, null), `over MQTT, ${hour}`);
+  assert.equal(changeWords({ by: 'bus', at: null }, at), 'over the bus');
+  assert.match(changeWords({ by: 'page', at }, at + 3 * 86_400_000), /^on this page, .+ on .+27/);
 });

@@ -1652,7 +1652,7 @@ pub mod enums {
     #[cfg_attr(feature = "defmt", derive(defmt::Format))]
     #[repr(u16)]
     pub enum SetpointCommand {
-        /// Set the temperature to `command_value`, as a change at the wall for good: Normal's temperature where the week names no other level in use; else the unit's baseline until the week's next change.
+        /// Give the level in force the temperature `command_value`, for good, as a turn of the ring at the wall (§8.7): Normal's, or that of the level the week names for this half hour. The coordinator asked changes its own zone, and the zone's levels carry it down. Until 27.12.2026 a hold until the week's next change where the week named another level.
         Set = 1,
         /// Hold `command_value` for `command_length` seconds.
         Hold = 2,
@@ -1668,7 +1668,7 @@ pub mod enums {
             doc: "A change of a zone's setpoint from the parent, as HA's (§8.3, §9.4): `setpoint_command`.",
             provisional: true,
             values: &[
-                crate::EnumValue { name: "set", value: 1, #[cfg(feature = "docs")] doc: "Set the temperature to `command_value`, as a change at the wall for good: Normal's temperature where the week names no other level in use; else the unit's baseline until the week's next change." },
+                crate::EnumValue { name: "set", value: 1, #[cfg(feature = "docs")] doc: "Give the level in force the temperature `command_value`, for good, as a turn of the ring at the wall (§8.7): Normal's, or that of the level the week names for this half hour. The coordinator asked changes its own zone, and the zone's levels carry it down. Until 27.12.2026 a hold until the week's next change where the week named another level." },
                 crate::EnumValue { name: "hold", value: 2, #[cfg(feature = "docs")] doc: "Hold `command_value` for `command_length` seconds." },
                 crate::EnumValue { name: "end_hold", value: 3, #[cfg(feature = "docs")] doc: "End the hold running." },
             ],
@@ -3880,13 +3880,13 @@ pub mod room_unit {
         HOT_HOLD_REMAINING,
     ];
 
-    /// `0x0061–0x006f`: The schedule ahead (§8.6), which the coordinator writes so the glass can show the next change and the setpoint when a hold ends, and a change for good at the wall can last until the next change: the next changes of the zone's base within 24 h, at most 7, in time order, each its local minute of the week and the value it changes to, clamped to the zone's limits. The coordinator writes all 14 registers in one request whenever the list changes: a change passing, one entering the 24 h, a new week, level or limit. An empty list (every entry 0xFFFF, 0x8000) says no change is known: a zone without one in 24 h, or no valid time. An entry counts only with both its registers set; one more than 24 h ahead of the unit's clock has passed. A full list says nothing past its last entry. Not stored, not counted by `change_counter`; a reboot empties it. 0x006F spare.
+    /// `0x0061–0x006f`: The schedule ahead (§8.6), which the coordinator writes so the glass can show the next change and the setpoint when a hold ends: the next changes of the zone's base within 24 h, at most 7, in time order, each its local minute of the week and the value it changes to, clamped to the zone's limits. The coordinator writes all 14 registers in one request whenever the list changes: a change passing, one entering the 24 h, a new week, level or limit. An empty list (every entry 0xFFFF, 0x8000) says no change is known: a zone without one in 24 h, or no valid time. An entry counts only with both its registers set; one more than 24 h ahead of the unit's clock has passed. A full list says nothing past its last entry. Not stored, not counted by `change_counter`; a reboot empties it. 0x006F spare.
     pub const RANGE_SCHEDULE_AHEAD: crate::RangeDef = crate::RangeDef {
         name: "schedule_ahead",
         first: 0x0061,
         last: 0x006f,
         #[cfg(feature = "docs")]
-        doc: "The schedule ahead (§8.6), which the coordinator writes so the glass can show the next change and the setpoint when a hold ends, and a change for good at the wall can last until the next change: the next changes of the zone's base within 24 h, at most 7, in time order, each its local minute of the week and the value it changes to, clamped to the zone's limits. The coordinator writes all 14 registers in one request whenever the list changes: a change passing, one entering the 24 h, a new week, level or limit. An empty list (every entry 0xFFFF, 0x8000) says no change is known: a zone without one in 24 h, or no valid time. An entry counts only with both its registers set; one more than 24 h ahead of the unit's clock has passed. A full list says nothing past its last entry. Not stored, not counted by `change_counter`; a reboot empties it. 0x006F spare.",
+        doc: "The schedule ahead (§8.6), which the coordinator writes so the glass can show the next change and the setpoint when a hold ends: the next changes of the zone's base within 24 h, at most 7, in time order, each its local minute of the week and the value it changes to, clamped to the zone's limits. The coordinator writes all 14 registers in one request whenever the list changes: a change passing, one entering the 24 h, a new week, level or limit. An empty list (every entry 0xFFFF, 0x8000) says no change is known: a zone without one in 24 h, or no valid time. An entry counts only with both its registers set; one more than 24 h ahead of the unit's clock has passed. A full list says nothing past its last entry. Not stored, not counted by `change_counter`; a reboot empties it. 0x006F spare.",
     };
 
     /// `0x0070–0x0077`: Short block for 1 Hz polling (§5.4): read these 8 registers every second, the whole block when `change_counter` moves or every 30 s. A unit from before the last two answers 0 there.
@@ -6750,7 +6750,7 @@ pub mod coordinator {
 
     /// `0x0108` `normal_setpoint`: i16, R/W, 0.1 °C, since protocol 1.1, provisional.
     ///
-    /// Normal, the first of the selected zone's levels (§8.7): its temperature, by default the room unit's `setpoint_baseline` default, 20.0 °C. It applies in every half hour the week gives no other level in use, and while the time is not valid. A change for good at the wall sets it where the week names no other level in use. Clamped to the zone's limits when it applies, not when written. Writing the "not available" value resets it (§12.8). Until 27.12.2026 `manual_setpoint`, beside `zone_mode` at 0x0107, which is a gap since: a zone has no modes, Manual being a week of one level.
+    /// Normal, the first of the selected zone's levels (§8.7): its temperature, by default the room unit's `setpoint_baseline` default, 20.0 °C. It applies in every half hour the week gives no other level in use, and while the time is not valid. A change for good at the wall sets it while it is the level in force (§8.7), as it sets any other level in that level's half hours. Clamped to the zone's limits when it applies, not when written. Writing the "not available" value resets it (§12.8). Until 27.12.2026 `manual_setpoint`, beside `zone_mode` at 0x0107, which is a gap since: a zone has no modes, Manual being a week of one level.
     pub const NORMAL_SETPOINT: crate::Reg = crate::Reg {
         name: "normal_setpoint",
         addr: 0x0108,
@@ -6767,7 +6767,7 @@ pub mod coordinator {
         since_minor: 1,
         provisional: true,
         #[cfg(feature = "docs")]
-        doc: "Normal, the first of the selected zone's levels (§8.7): its temperature, by default the room unit's `setpoint_baseline` default, 20.0 °C. It applies in every half hour the week gives no other level in use, and while the time is not valid. A change for good at the wall sets it where the week names no other level in use. Clamped to the zone's limits when it applies, not when written. Writing the \"not available\" value resets it (§12.8). Until 27.12.2026 `manual_setpoint`, beside `zone_mode` at 0x0107, which is a gap since: a zone has no modes, Manual being a week of one level.",
+        doc: "Normal, the first of the selected zone's levels (§8.7): its temperature, by default the room unit's `setpoint_baseline` default, 20.0 °C. It applies in every half hour the week gives no other level in use, and while the time is not valid. A change for good at the wall sets it while it is the level in force (§8.7), as it sets any other level in that level's half hours. Clamped to the zone's limits when it applies, not when written. Writing the \"not available\" value resets it (§12.8). Until 27.12.2026 `manual_setpoint`, beside `zone_mode` at 0x0107, which is a gap since: a zone has no modes, Manual being a week of one level.",
     };
 
     /// `0x0109` `schedule_version`: u16, R, since protocol 1.1, provisional.
@@ -7714,6 +7714,160 @@ pub mod coordinator {
         provisional: true,
         #[cfg(feature = "docs")]
         doc: "Those of `zone_channels` whose actuators are normally open whatever the house's `actuator_type` is (owner, 22.12.2026); 0, the default, for none. As `zone_channels_nc`.",
+    };
+
+    /// `0x014a` `zone_level_1`: i16, R, 0.1 °C, since protocol 1.1, provisional.
+    ///
+    /// The temperature of the selected zone's level 1 (§8.7), 0 where it is not in use: a copy of the levels at 0x0200–0x0206, here on the zone's page so that a parent sees, in the one read it makes of a zone, a level that a turn of the ring at the wall changed below it (27.12.2026). Read-only: a level is written at 0x0200.
+    pub const ZONE_LEVEL_1: crate::Reg = crate::Reg {
+        name: "zone_level_1",
+        addr: 0x014a,
+        ty: crate::Type::I16,
+        access: crate::Access::Read,
+        unit: "°C",
+        decimals: 1,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        #[cfg(feature = "docs")]
+        doc: "The temperature of the selected zone's level 1 (§8.7), 0 where it is not in use: a copy of the levels at 0x0200–0x0206, here on the zone's page so that a parent sees, in the one read it makes of a zone, a level that a turn of the ring at the wall changed below it (27.12.2026). Read-only: a level is written at 0x0200.",
+    };
+
+    /// `0x014b` `zone_level_2`: i16, R, 0.1 °C, since protocol 1.1, provisional.
+    ///
+    /// The selected zone's level 2, as `zone_level_1`.
+    pub const ZONE_LEVEL_2: crate::Reg = crate::Reg {
+        name: "zone_level_2",
+        addr: 0x014b,
+        ty: crate::Type::I16,
+        access: crate::Access::Read,
+        unit: "°C",
+        decimals: 1,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        #[cfg(feature = "docs")]
+        doc: "The selected zone's level 2, as `zone_level_1`.",
+    };
+
+    /// `0x014c` `zone_level_3`: i16, R, 0.1 °C, since protocol 1.1, provisional.
+    ///
+    /// The selected zone's level 3, as `zone_level_1`.
+    pub const ZONE_LEVEL_3: crate::Reg = crate::Reg {
+        name: "zone_level_3",
+        addr: 0x014c,
+        ty: crate::Type::I16,
+        access: crate::Access::Read,
+        unit: "°C",
+        decimals: 1,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        #[cfg(feature = "docs")]
+        doc: "The selected zone's level 3, as `zone_level_1`.",
+    };
+
+    /// `0x014d` `zone_level_4`: i16, R, 0.1 °C, since protocol 1.1, provisional.
+    ///
+    /// The selected zone's level 4, as `zone_level_1`.
+    pub const ZONE_LEVEL_4: crate::Reg = crate::Reg {
+        name: "zone_level_4",
+        addr: 0x014d,
+        ty: crate::Type::I16,
+        access: crate::Access::Read,
+        unit: "°C",
+        decimals: 1,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        #[cfg(feature = "docs")]
+        doc: "The selected zone's level 4, as `zone_level_1`.",
+    };
+
+    /// `0x014e` `zone_level_5`: i16, R, 0.1 °C, since protocol 1.1, provisional.
+    ///
+    /// The selected zone's level 5, as `zone_level_1`.
+    pub const ZONE_LEVEL_5: crate::Reg = crate::Reg {
+        name: "zone_level_5",
+        addr: 0x014e,
+        ty: crate::Type::I16,
+        access: crate::Access::Read,
+        unit: "°C",
+        decimals: 1,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        #[cfg(feature = "docs")]
+        doc: "The selected zone's level 5, as `zone_level_1`.",
+    };
+
+    /// `0x014f` `zone_level_6`: i16, R, 0.1 °C, since protocol 1.1, provisional.
+    ///
+    /// The selected zone's level 6, as `zone_level_1`.
+    pub const ZONE_LEVEL_6: crate::Reg = crate::Reg {
+        name: "zone_level_6",
+        addr: 0x014f,
+        ty: crate::Type::I16,
+        access: crate::Access::Read,
+        unit: "°C",
+        decimals: 1,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        #[cfg(feature = "docs")]
+        doc: "The selected zone's level 6, as `zone_level_1`.",
+    };
+
+    /// `0x0150` `zone_level_7`: i16, R, 0.1 °C, since protocol 1.1, provisional.
+    ///
+    /// The selected zone's level 7, as `zone_level_1`.
+    pub const ZONE_LEVEL_7: crate::Reg = crate::Reg {
+        name: "zone_level_7",
+        addr: 0x0150,
+        ty: crate::Type::I16,
+        access: crate::Access::Read,
+        unit: "°C",
+        decimals: 1,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        #[cfg(feature = "docs")]
+        doc: "The selected zone's level 7, as `zone_level_1`.",
     };
 
     /// `0x0400` `zone_state_version`: u16, R, since protocol 1.1, provisional.
@@ -9022,6 +9176,13 @@ pub mod coordinator {
         ZONE_LENGTH_30,
         ZONE_LENGTH_31,
         ZONE_CHANNELS_NO,
+        ZONE_LEVEL_1,
+        ZONE_LEVEL_2,
+        ZONE_LEVEL_3,
+        ZONE_LEVEL_4,
+        ZONE_LEVEL_5,
+        ZONE_LEVEL_6,
+        ZONE_LEVEL_7,
         ZONE_STATE_VERSION,
         ABOVE_ZONES_0,
         ABOVE_ZONES_1,

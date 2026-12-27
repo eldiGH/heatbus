@@ -2,7 +2,9 @@
 // first, Normal, is the zone's normal temperature, and 336 half-hour cells, Monday 00:00 first, each the number of the
 // level that applies in it: a week is "Normal, except…". The root sends and takes both whole
 // (`heatbus_node::admin::feed`: `read_week`, `week`): the cells as 336 characters, `0` for Normal to `7`, and the
-// temperatures of levels 1 to 7, `null` for one not in use.
+// temperatures of levels 1 to 7, `null` for one not in use. With a week it reads, the root tells where each level's
+// temperature was last changed from, and when (`heatbus_node::changed`): at the wall, on this page, over MQTT or
+// over the bus.
 //
 // The page edits a week as periods, a stretch of one day on one level, and by painting cells; both change the same
 // cells. A level has a colour, fixed for its number, and a temperature, which changes every half hour it has. A
@@ -12,6 +14,7 @@
 
 import { type Command, type Outcome, outcomeWords } from './control.ts';
 import { type Sign, type SignEffects, Signs } from './said.ts';
+import { clock, clockDay } from './time.ts';
 
 /** Cells a day: half hours. */
 export const DAY_CELLS = 48;
@@ -34,6 +37,52 @@ export interface Week {
   readonly cells: readonly number[];
   /** The temperatures of levels 1 to 7 in °C, level 1's first; `null` for one not in use. */
   readonly levels: readonly (number | null)[];
+}
+
+/** Where a level's temperature was last changed from, and when, in ms since the Unix epoch; `null` for a time the
+ * root's clock could not tell. */
+export interface LevelChange {
+  readonly by: 'wall' | 'page' | 'mqtt' | 'bus';
+  readonly at: number | null;
+}
+
+/** The last change of each level, Normal's first; `null` where the root noted none. */
+export type LevelChanges = readonly (LevelChange | null)[];
+
+/** Nothing noted of any level. */
+export const NO_CHANGES: LevelChanges = Array.from({ length: LEVELS }, () => null);
+
+const SOURCES = ['wall', 'page', 'mqtt', 'bus'] as const;
+
+/**
+ * The levels' last changes as the root sends them with a week, each `["wall", "2026-12-27T20:14:05Z"]` or `null`.
+ * What is not one, or comes from a source this page does not know, is nothing noted: it is told, not edited.
+ */
+export function decodeChanges(changed: unknown): LevelChanges {
+  if (!Array.isArray(changed)) return NO_CHANGES;
+  return NO_CHANGES.map((_, level) => {
+    const entry: unknown = changed[level];
+    if (!Array.isArray(entry)) return null;
+    const [by, at] = entry as unknown[];
+    const source = SOURCES.find((name) => name === by);
+    if (source === undefined) return null;
+    const ms = typeof at === 'string' ? Date.parse(at) : NaN;
+    return { by: source, at: Number.isNaN(ms) ? null : ms };
+  });
+}
+
+const CHANGED_FROM: Record<LevelChange['by'], string> = {
+  wall: 'at the wall',
+  page: 'on this page',
+  mqtt: 'over MQTT',
+  bus: 'over the bus',
+};
+
+/** Where and when a level was last changed, at `now` (`null` while that is not known): "at the wall, 21:14". */
+export function changeWords(change: LevelChange, now: number | null): string {
+  const from = CHANGED_FROM[change.by];
+  if (change.at === null) return from;
+  return `${from}, ${now === null ? clock(change.at) : clockDay(change.at, now)}`;
 }
 
 /** The days' names, Monday first. */
@@ -214,6 +263,8 @@ export function newValue(week: Week, normal: number, min: number, max: number): 
 export interface WeekState {
   /** The week as the root holds it; `null` until it was read. */
   saved: Week | null;
+  /** Where each of its levels was last changed from, as read with it. */
+  changed: LevelChanges;
   /** The week as edited here, where that differs from the root's; else `null`. */
   draft: Week | null;
   /** What it waits for the root to do. */
@@ -242,7 +293,15 @@ export function weekOf(outcome: Outcome & { kind: 'done' }): Week | null {
 /** One zone's week being edited. */
 export class WeekEditor {
   readonly #effects: WeekEffects;
-  #state: WeekState = { saved: null, draft: null, busy: null, error: null, said: null, overtaken: false };
+  #state: WeekState = {
+    saved: null,
+    changed: NO_CHANGES,
+    draft: null,
+    busy: null,
+    error: null,
+    said: null,
+    overtaken: false,
+  };
   /** The zone's `week` number the saved week was read under; `null` for none. */
   #version: number | null = null;
   /** The number the feed last told. */
@@ -352,6 +411,7 @@ export class WeekEditor {
     const kept = draft !== null && !sameWeek(draft, week) ? draft : null;
     this.#set({
       saved: week,
+      changed: outcome.kind === 'done' ? decodeChanges(outcome.changed) : NO_CHANGES,
       draft: kept,
       busy,
       error: saved === null ? null : this.#state.error,

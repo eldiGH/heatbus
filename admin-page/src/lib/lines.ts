@@ -16,7 +16,7 @@ export type Under =
 export interface Lines {
   /**
    * What the large value is: a `hold`'s temperature, the room's `normal` one, or what it heats to `now` by its
-   * week, where a change is a hold until the week's next. The value is drawn anew as this changes.
+   * week, where a change is of the level in force, for good (§8.7). The value is drawn anew as this changes.
    */
   main: 'hold' | 'normal' | 'now';
   /** The words over the large value. */

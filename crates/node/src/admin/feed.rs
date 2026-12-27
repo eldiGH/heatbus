@@ -176,6 +176,7 @@ use heatbus_registers::{Kind, Reg, coordinator as co, na, room_unit as ru};
 
 use crate::baseline::ZoneCommand;
 use crate::board::{self, BoardSetting};
+use crate::changed::{By, Changes};
 use crate::clock::UNIX_2000_S;
 use crate::config::{Actuators, CHANNELS, DRIVE, House, Ports, ZONES, Zone};
 use crate::coordinator::Coordinator;
@@ -815,6 +816,18 @@ fn zone_set(json: &mut Json<'_>, k: usize, zone: &Zone) -> Option<()> {
     Some(())
 }
 
+/// Where a level was changed from, as the page is told; `None` for
+/// nothing noted.
+const fn by_name(by: By) -> Option<&'static str> {
+    match by {
+        By::Unknown => None,
+        By::Wall => Some("wall"),
+        By::Page => Some("page"),
+        By::Mqtt => Some("mqtt"),
+        By::Bus => Some("bus"),
+    }
+}
+
 /// What `answer` carries of `c`, as members of the result open in `json`.
 fn answered(json: &mut Json<'_>, answer: &Answer, c: &Coordinator) -> Option<()> {
     let network = &c.config().network;
@@ -828,6 +841,22 @@ fn answered(json: &mut Json<'_>, answer: &Answer, c: &Coordinator) -> Option<()>
             json.key("levels").open_array();
             for level in zone.others {
                 json.fixed_or_null(level.map(|value| value.0.into()), 1);
+            }
+            json.close_array();
+            // Where each level was last changed from, and when: Normal's
+            // first; `null` where nothing is noted.
+            json.key("changed").open_array();
+            for level in Level::all() {
+                let changed = zone.changed.of(level);
+                match by_name(changed.by) {
+                    Some(by) => {
+                        let at = changed.at_utc_s.map(|s| u64::from(s) * 1000);
+                        json.open_array().string(by).time_or_null(at).close_array();
+                    }
+                    None => {
+                        json.null();
+                    }
+                }
             }
             json.close_array();
         }
@@ -845,7 +874,9 @@ fn answered(json: &mut Json<'_>, answer: &Answer, c: &Coordinator) -> Option<()>
             json.close();
         }
         Answer::Zone(from) => {
-            let held = c.config().zones.iter().enumerate().skip(from).find(|(_, zone)| **zone != Zone::DEFAULT);
+            // Where a level was changed from is no setting, and in no backup.
+            let is_set = |zone: &Zone| Zone { changed: Changes::NONE, ..*zone } != Zone::DEFAULT;
+            let held = c.config().zones.iter().enumerate().skip(from).find(|(_, zone)| is_set(zone));
             match held {
                 Some((k, zone)) => zone_set(json, k, zone)?,
                 None => {
@@ -933,7 +964,7 @@ fn set_zone(c: &mut Coordinator, k: usize, message: &[u8], dry: bool) -> Option<
         None => None,
     };
     let settings = settings_in(text, &ZONE_SETTINGS).chain(places_in(text));
-    if dry { c.check_settings(k, settings) } else { c.set_zone(k, name, settings) }.ok()
+    if dry { c.check_settings(k, settings) } else { c.set_zone(k, name, settings, By::Page) }.ok()
 }
 
 /// Set what `message` has of the house's settings on `c`, or, `dry`, only
@@ -1105,7 +1136,7 @@ pub fn carry_out<'a>(
     let done = |done: bool, why| if done { Ok(Answer::Done) } else { Err(why) };
     let answer = ask.asked.and_then(|asked| match asked {
         asked if ask.dry => check(asked, message, c, ports),
-        Asked::Command(command) => publish::carry_out(c, ports, command).map(|()| Answer::Done),
+        Asked::Command(command) => publish::carry_out(c, ports, command, By::Page).map(|()| Answer::Done),
         Asked::ReadWeek(k) => Ok(Answer::Week(k)),
         Asked::ReadHouse => Ok(Answer::House),
         Asked::ReadZone(k) => Ok(Answer::Zone(k)),
@@ -1114,7 +1145,7 @@ pub fn carry_out<'a>(
         Asked::ReadCa(place) => Ok(Answer::Ca(place)),
         Asked::Week(k) => {
             let (others, week) = core::str::from_utf8(message).ok().and_then(week).ok_or(Refused::Payload)?;
-            done(c.set_week(k, &others, &week), Refused::Zone)
+            done(c.set_week(k, &others, &week, By::Page), Refused::Zone)
         }
         Asked::PauseRollout(pause) => {
             c.pause_rollout(pause);
@@ -1359,9 +1390,10 @@ mod tests {
         };
         let empty = answer(&mut c, r#"{"type":"read_week","id":1,"zone":2}"#);
         let none = serde_json::json!([null, null, null, null, null, null, null]);
+        let never = serde_json::json!([null, null, null, null, null, null, null, null]);
         assert_eq!(
             empty,
-            serde_json::json!({ "type": "result", "id": 1, "error": null, "cells": "0".repeat(336), "levels": none })
+            serde_json::json!({ "type": "result", "id": 1, "error": null, "cells": "0".repeat(336), "levels": none, "changed": never })
         );
         // Tuesday 06:00 to 07:00 on level 1, at 21.0 °C, and its last half hour on level 7, at 16.5 °C.
         let (one, seven) = (Level::new(1).unwrap(), Level::new(7).unwrap());
@@ -1379,6 +1411,9 @@ mod tests {
         assert_eq!(c.schedule_version(2), 1, "the same week is no change");
         let read = answer(&mut c, r#"{"type":"read_week","id":4294967295,"zone":2}"#);
         assert_eq!(read["cells"], cells(&week));
+        // Where each level was changed from: the page, with no time while the clock is not set.
+        let page = serde_json::json!(["page", null]);
+        assert_eq!(read["changed"], serde_json::json!([null, page, null, null, null, null, null, page]));
         assert_eq!(read["levels"], serde_json::json!([21, null, null, null, null, null, 16.5]));
         // White space around a message counts for nothing, as for every other ask (review, 21.12.2026).
         let padded = format!(" {{\"type\":\"week\",\"id\":5,\"zone\":1,{levels},\"cells\":\"{}\"}}\n", cells(&week));
@@ -1976,7 +2011,7 @@ mod tests {
         // A week alone counts too.
         let mut week = Week::NORMAL;
         week.set(3, Level::new(1).unwrap());
-        assert!(c.set_week(9, &[Some(DeciCelsius(150)), None, None, None, None, None, None], &week));
+        assert!(c.set_week(9, &[Some(DeciCelsius(150)), None, None, None, None, None, None], &week, By::Page));
         let next = zone(&mut c, 6);
         assert_eq!((&next["zone"], &next["week"], &next["set"]), (&json!(9), &json!(true), &json!({})));
         assert_eq!(zone(&mut c, 10)["zone"], Value::Null);
@@ -2141,7 +2176,10 @@ mod tests {
         for text in back {
             assert_eq!(sent(&mut c, text), Value::Null, "{text}");
         }
-        assert_eq!((c.config().house, c.config().zones[2]), (House::DEFAULT, Zone::DEFAULT));
+        let zone = Zone { changed: Changes::NONE, ..c.config().zones[2] };
+        assert_eq!((c.config().house, zone), (House::DEFAULT, Zone::DEFAULT));
+        let normal = c.config().zones[2].changed.of(Level::NORMAL);
+        assert_eq!(normal.by, By::Page, "Normal's temperature went back to its default, from the page");
         assert_eq!(c.config().manifold, crate::config::Manifold::DEFAULT);
         // A port's mode has no default but `unconfigured`.
         let port = r#"{"type":"board_settings","path":"root","port_1":"default","id":1}"#;

@@ -71,12 +71,13 @@ export type LevelMember = 'level_1' | 'level_2' | 'level_3' | 'level_4' | 'level
 
 /** How an ask ended. */
 export type Outcome =
-  /** The root took it; `cells` and `levels` are the week a `read_week` asked for, `networks` those a `wifi_nearby`
-   * did, `told` what a backup's reads did. */
+  /** The root took it; `cells`, `levels` and `changed` are the week a `read_week` asked for, `networks` those a
+   * `wifi_nearby` did, `told` what a backup's reads did. */
   | {
       kind: 'done';
       cells?: string;
       levels?: readonly unknown[];
+      changed?: readonly unknown[];
       networks?: readonly Nearby[];
       told?: Readonly<Record<string, unknown>>;
     }

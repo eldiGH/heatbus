@@ -551,7 +551,12 @@ mod tests {
         use crate::poll::tests::bench;
         let mut b = bench();
         b.run_until(500);
-        let base = Base { value: DeciCelsius(200), source: Source::Normal, clamped: false };
+        let base = Base {
+            level: heatbus_control::levels::Level::NORMAL,
+            value: DeciCelsius(200),
+            source: Source::Normal,
+            clamped: false,
+        };
         let mut flags = |floor| {
             b.poller.want_floor(Some(floor));
             let r = Reading::of(&b.poller, 500, &base);

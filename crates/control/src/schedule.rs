@@ -133,14 +133,15 @@ pub enum Source {
 }
 
 /// The base at `now` (`None` while the time is not valid) of a zone with
-/// `levels` and `week`, before the zone's limits, and where it comes from.
-/// A week that changes nothing needs no clock.
-pub fn base(levels: &Levels, week: &Week, now: Option<LocalTime>) -> (DeciCelsius, Source) {
+/// `levels` and `week`: the level in force, its temperature before the
+/// zone's limits, and where it comes from. A week that changes nothing
+/// needs no clock.
+pub fn base(levels: &Levels, week: &Week, now: Option<LocalTime>) -> (Level, DeciCelsius, Source) {
     match now.map(|now| levels.applying(week.at(now))) {
-        None if levels.flat(week) => (levels.normal(), Source::Normal),
-        None => (levels.normal(), Source::NoClock),
-        Some(Level::NORMAL) => (levels.normal(), Source::Normal),
-        Some(level) => (levels.value(level), Source::Schedule),
+        None if levels.flat(week) => (Level::NORMAL, levels.normal(), Source::Normal),
+        None => (Level::NORMAL, levels.normal(), Source::NoClock),
+        Some(Level::NORMAL) => (Level::NORMAL, levels.normal(), Source::Normal),
+        Some(level) => (level, levels.value(level), Source::Schedule),
     }
 }
 
@@ -240,19 +241,31 @@ mod tests {
     #[test]
     fn the_base_follows_the_week_and_the_time() {
         let (levels, week, now) = (levels(d(200)), workdays(), Some(LocalTime::new(1, 7, 0)));
-        assert_eq!(base(&levels, &week, now), (d(210), Source::Schedule));
+        assert_eq!(base(&levels, &week, now), (l(1), d(210), Source::Schedule));
         let noon = Some(LocalTime::new(1, 12, 0));
-        assert_eq!(base(&levels, &week, noon), (d(200), Source::Normal), "a half hour of Normal");
-        assert_eq!(base(&levels, &week, None), (d(200), Source::NoClock));
-        assert_eq!(base(&levels, &Week::NORMAL, now), (d(200), Source::Normal), "a week of Normal: one level all week");
+        assert_eq!(base(&levels, &week, noon), (Level::NORMAL, d(200), Source::Normal), "a half hour of Normal");
+        assert_eq!(base(&levels, &week, None), (Level::NORMAL, d(200), Source::NoClock));
+        assert_eq!(
+            base(&levels, &Week::NORMAL, now),
+            (Level::NORMAL, d(200), Source::Normal),
+            "a week of Normal: one level all week"
+        );
         let normal_alone = Levels::of(d(200), &[None; 7]);
-        assert_eq!(base(&normal_alone, &week, now), (d(200), Source::Normal), "a half hour of a level not in use");
+        assert_eq!(
+            base(&normal_alone, &week, now),
+            (Level::NORMAL, d(200), Source::Normal),
+            "a half hour of a level not in use"
+        );
     }
 
     #[test]
     fn a_week_that_changes_nothing_needs_no_clock() {
         let normal_alone = Levels::of(d(200), &[None; 7]);
-        assert_eq!(base(&levels(d(200)), &Week::NORMAL, None), (d(200), Source::Normal));
-        assert_eq!(base(&normal_alone, &workdays(), None), (d(200), Source::Normal), "its levels are not in use");
+        assert_eq!(base(&levels(d(200)), &Week::NORMAL, None), (Level::NORMAL, d(200), Source::Normal));
+        assert_eq!(
+            base(&normal_alone, &workdays(), None),
+            (Level::NORMAL, d(200), Source::Normal),
+            "its levels are not in use"
+        );
     }
 }

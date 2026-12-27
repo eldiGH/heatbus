@@ -92,6 +92,7 @@
 
 use core::fmt;
 
+use heatbus_control::levels::LEVELS;
 use heatbus_protocol::master;
 use heatbus_protocol::path::Path;
 use heatbus_protocol::pdu::Exception;
@@ -222,7 +223,7 @@ const _: () = assert!(
 /// `zone_set`, a gap.
 pub const PAGE_FIRST: u16 = co::ZONE.addr + 1;
 /// Its length.
-pub const PAGE_LEN: usize = (co::ZONE_CHANNELS_NO.addr + 1 - co::ZONE.addr) as usize;
+pub const PAGE_LEN: usize = (co::ZONE_LEVEL_7.addr - co::ZONE.addr) as usize;
 const _: () = assert!(PAGE_LEN <= 125, "the zone page is one read");
 /// The most a [`Job`] writes: the settings, the guard's limit, Normal's
 /// temperature, the unit, the name, the levels and the week, the actuators and
@@ -272,17 +273,44 @@ impl Job {
     }
 }
 
+/// A temperature for each of a zone's levels, Normal's first, as their
+/// registers' words, or none yet: 2 bytes a level, as a coordinator keeps
+/// two of these for each zone of each child port.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LevelWords([u16; LEVELS]);
+
+impl LevelWords {
+    /// None of any level.
+    pub const NONE: LevelWords = LevelWords([LevelWords::NO_WORD; LEVELS]);
+
+    /// What stands for none: -0.1 °C as a word, which no level can have.
+    const NO_WORD: u16 = 0xFFFF;
+
+    /// The word of level `i`, if there is one.
+    pub fn get(&self, i: usize) -> Option<u16> {
+        self.0.get(i).copied().filter(|&word| word != LevelWords::NO_WORD)
+    }
+
+    /// Level `i`'s word is `word`.
+    pub fn set(&mut self, i: usize, word: u16) {
+        if let Some(slot) = self.0.get_mut(i) {
+            *slot = word;
+        }
+    }
+}
+
 /// What the parent knows of one zone's configuration on the child: kept
 /// by the parent's side (`crate::coordinator`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ZoneSync {
-    /// Normal's temperature both last held, `None` before they agreed.
-    pub normal: Option<u16>,
-    /// The one a page last showed both to hold, kept while the child
+    /// Each level's temperature both last held, Normal's first, 0 for a
+    /// level not in use; `None` before they agreed.
+    pub levels: LevelWords,
+    /// Those a page last showed both to hold, kept while the child
     /// restarts or runs in safe mode: where the parent's is another by then,
     /// it was changed there, and goes down.
-    pub seen: Option<u16>,
-    /// The child was in safe mode since: its own setpoint cannot have
+    pub seen: LevelWords,
+    /// The child was in safe mode since: its own levels cannot have
     /// changed meanwhile, so where nothing was `seen`, as the parent itself
     /// restarted, one set at the parent goes down.
     pub was_safe: bool,
@@ -311,8 +339,8 @@ pub struct ZoneSync {
 impl ZoneSync {
     /// Nothing known.
     pub const NONE: ZoneSync = ZoneSync {
-        normal: None,
-        seen: None,
+        levels: LevelWords::NONE,
+        seen: LevelWords::NONE,
         was_safe: false,
         kept: false,
         week: None,

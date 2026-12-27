@@ -38,6 +38,8 @@
 //! - [`hold`]: a zone's hold, a temperature and the time it ends, kept by
 //!   its coordinator in flash and given again to a unit that restarted
 //!   (§8.7).
+//! - [`changed`]: where each of a zone's levels was last changed from, and
+//!   when, as its coordinator noted it (§8.7).
 //! - [`board`]: one board's own settings, its ports' modes and minimum open
 //!   pipe length, shown to its parent and set from above.
 //! - [`names`]: the coordinators' names, each kept by its place in the
@@ -57,6 +59,7 @@ pub mod admin;
 pub mod baseline;
 pub mod baud;
 pub mod board;
+pub mod changed;
 pub mod clock;
 pub mod config;
 pub mod coordinator;

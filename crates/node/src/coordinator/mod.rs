@@ -75,6 +75,7 @@ use crate::names::Syncing;
 
 use crate::baseline::{self, At, Base, Keeper, ZoneCommand};
 use crate::board::{self, BoardSetting, Shown};
+use crate::changed::{By, Changed};
 use crate::clock::Clock;
 use crate::config::{Config, ZONES, Zone};
 use crate::errors::{Condition, Errors};
@@ -161,6 +162,9 @@ pub struct Coordinator {
     hold_keepers: [hold::Keeper; ZONES],
     /// Each zone's `schedule_version`.
     schedule_versions: [u16; ZONES],
+    /// Each zone's [`Coordinator::levels_version`], less its
+    /// `schedule_version`.
+    levels_noted: [u16; ZONES],
     /// Each zone's setpoint command from the parent, until carried out.
     zone_commands: [Option<ZoneCommand>; ZONES],
     /// The hold last asked of each zone through [`Coordinator::command`]:
@@ -353,6 +357,7 @@ impl Coordinator {
             keepers: [Keeper::NEW; ZONES],
             hold_keepers: [hold::Keeper::NEW; ZONES],
             schedule_versions: [0; ZONES],
+            levels_noted: [0; ZONES],
             zone_commands: [None; ZONES],
             holds_asked: [None; ZONES],
             boards: board::Queue::NONE,
@@ -647,14 +652,37 @@ impl Coordinator {
         let Some(slot) = self.zone_commands.get_mut(k).filter(|_| reaches_unit(&self.config, ports, k)) else {
             return false;
         };
-        *slot = Some(command);
         match command {
             ZoneCommand::Hold { seconds, .. } => self.holds_asked[k] = Some((Some(seconds), self.uptime_s)),
             ZoneCommand::EndHold => self.holds_asked[k] = Some((None, self.uptime_s)),
-            ZoneCommand::Set(_) => {}
+            // No command for the unit: this coordinator's own zone changes.
+            ZoneCommand::Set(value) => return self.set_in_force(ports, k, value, By::Bus),
         }
+        *slot = Some(command);
         self.down_changed |= down_pending::SETPOINT;
         true
+    }
+
+    /// Give the level in force in zone `k` the temperature `value`, for
+    /// good, as a turn of the ring at the wall does (§8.7), noted as
+    /// changed from `by`: stored, and kept below, where the zone's unit
+    /// gets it as its base. Whether it was taken: only for a zone with a
+    /// room unit where a command can reach it, as a hold is, since a room
+    /// without one has no temperature to change.
+    pub fn set_in_force(&mut self, ports: &[Port], k: usize, value: DeciCelsius, by: By) -> bool {
+        if !reaches_unit(&self.config, ports, k) {
+            return false;
+        }
+        let local = self.clock.local(self.now_ms(), &self.config.house.time_zone());
+        self.change_zone(k, by, |zone| {
+            zone.set_level(zone.level_in_force(local), value);
+        })
+    }
+
+    /// Its clock's time as of the last [`Coordinator::advance`], in ms:
+    /// what a change between two of them is dated by.
+    fn now_ms(&self) -> u64 {
+        u64::from(self.uptime_s) * 1_000
     }
 
     /// The hold asked of zone `k` through [`Coordinator::command`] within
@@ -675,21 +703,23 @@ impl Coordinator {
     }
 
     /// Set zone `k`'s normal temperature, the first of its levels, as a
-    /// parent's write of `normal_setpoint` would (the root's MQTT side, §13): stored,
-    /// and kept below; a hold running goes on. Whether there is such a zone.
-    pub fn set_normal(&mut self, k: usize, value: DeciCelsius) -> bool {
-        self.change_zone(k, |zone| zone.set_normal(value))
+    /// parent's write of `normal_setpoint` would (the root's MQTT side, §13),
+    /// noted as changed from `by`: stored, and kept below; a hold running
+    /// goes on. Whether there is such a zone.
+    pub fn set_normal(&mut self, k: usize, value: DeciCelsius, by: By) -> bool {
+        self.change_zone(k, by, |zone| zone.set_normal(value))
     }
 
     /// Set zone `k`'s levels beside Normal and its week, as a parent's
     /// write of them would (the admin page's editor, §4.9): the half hours
     /// of a level taken out of use become Normal's ([`Zone::set_week`]);
     /// stored, kept below, and its `schedule_version` moved where they
-    /// differ. Whether there is such a zone.
-    pub fn set_week(&mut self, k: usize, others: &Others, week: &Week) -> bool {
+    /// differ, a level's new temperature noted as changed from `by`.
+    /// Whether there is such a zone.
+    pub fn set_week(&mut self, k: usize, others: &Others, week: &Week, by: By) -> bool {
         let Some(mut zone) = self.config.zones.get(k).copied() else { return false };
         if zone.set_week(others, week) {
-            self.change_zone(k, |held| (held.others, held.week) = (zone.others, zone.week));
+            self.change_zone(k, by, |held| (held.others, held.week) = (zone.others, zone.week));
             self.schedule_versions[k] = self.schedule_versions[k].wrapping_add(1);
         }
         true
@@ -701,6 +731,15 @@ impl Coordinator {
         self.schedule_versions.get(k).copied().unwrap_or(0)
     }
 
+    /// A number that moves whenever zone `k`'s levels or week may have
+    /// changed, or what is noted of where a level was changed from: more
+    /// than `schedule_version`, which a parent reads and which a change at
+    /// the wall leaves. What shows them reads them again by it (the admin
+    /// page's week). 0 for no such zone.
+    pub fn levels_version(&self, k: usize) -> u16 {
+        self.levels_noted.get(k).map_or(0, |noted| noted.wrapping_add(self.schedule_version(k)))
+    }
+
     /// Set the house's `settings`, each a register of the bank and its raw
     /// value (as [`request::written`] gives them), as one write request of a
     /// parent's would (the admin page's side, §4.9): checked as a whole, stored and kept below; nothing
@@ -709,18 +748,20 @@ impl Coordinator {
         &mut self,
         settings: impl IntoIterator<Item = Result<(&'static Reg, u32), Exception>>,
     ) -> Result<(), Exception> {
-        self.configure(self.zone, None, settings)
+        self.configure(self.zone, None, settings, By::Bus)
     }
 
     /// Set zone `k`'s `name`, where given, and its `settings`, as
-    /// [`Coordinator::set_house`] sets the house's.
+    /// [`Coordinator::set_house`] sets the house's; a level's new
+    /// temperature among them is noted as changed from `by`.
     pub fn set_zone(
         &mut self,
         k: usize,
         name: Option<Name>,
         settings: impl IntoIterator<Item = Result<(&'static Reg, u32), Exception>>,
+        by: By,
     ) -> Result<(), Exception> {
-        self.configure(k, name, settings)
+        self.configure(k, name, settings, by)
     }
 
     /// What it shows of its board's own settings (`own_set` and after).
@@ -749,7 +790,7 @@ impl Coordinator {
     ) -> Result<(), Exception> {
         self.check_board(ports, board, settings.clone())?;
         if board.is_here() {
-            return self.configure(self.zone, None, settings);
+            return self.configure(self.zone, None, settings, By::Bus);
         }
         for (reg, bits) in settings.flatten() {
             if let Some(setting) = BoardSetting::of(board, reg.addr, request::low(bits)) {
@@ -819,7 +860,7 @@ impl Coordinator {
         }
         let allowed = self.board_shown().allows(&setting, uplink);
         let reg = setting.reg().filter(|_| allowed).ok_or(Exception::IllegalDataValue)?;
-        self.configure(self.zone, None, [Ok((reg, setting.value().into()))])
+        self.configure(self.zone, None, [Ok((reg, setting.value().into()))], By::Bus)
     }
 
     /// Open or close some of this board's valves by hand, or end that
@@ -858,9 +899,11 @@ impl Coordinator {
         if unit.in_safe_mode() {
             (*keeper, *hold_keeper) = (Keeper::NEW, hold::Keeper::NEW);
         } else {
-            if let Some(normal) = keeper.step(baseline::takes_normal(zone), base.value, unit) {
-                zone.set_normal(normal);
-                changed = true;
+            if let Some((level, value)) = keeper.step(base.level, base.value, unit) {
+                // A hand at the wall: the level's temperature, for good.
+                let before = *zone;
+                changed |= zone.set_level(level, value);
+                zone.note_levels(&before, Changed { by: By::Wall, at_utc_s: at.utc_s });
             }
             hold_keeper.step(&mut zone.hold, (port, unit), at.now_ms, at.utc_s);
         }
@@ -946,15 +989,25 @@ impl Coordinator {
     }
 
     /// Set `settings`, zone `k`'s among them, and its `name`, where given:
-    /// all or nothing.
+    /// all or nothing. A level's new temperature is noted as changed from
+    /// `by`.
     fn configure(
         &mut self,
         k: usize,
         name: Option<Name>,
         settings: impl IntoIterator<Item = Result<(&'static Reg, u32), Exception>>,
+        by: By,
     ) -> Result<(), Exception> {
         let checked = self.checked(k, settings)?;
+        let before = self.config.zones.get(k).copied();
         let (mut changes, ..) = checked.keep(&mut self.config);
+        let noted = Changed { by, at_utc_s: self.utc_s(self.now_ms()) };
+        if let (Some(before), Some(zone)) = (before, self.config.zones.get_mut(k)) {
+            zone.note_levels(&before, noted);
+            if *zone != before {
+                self.levels_noted[k] = self.levels_noted[k].wrapping_add(1);
+            }
+        }
         if let Some(name) = name
             && let Some(zone) = self.config.zones.get_mut(k)
             && zone.name != name
@@ -997,12 +1050,16 @@ impl Coordinator {
         self.checked(k, settings).map(|_| ())
     }
 
-    /// Change zone `k`'s settings by `change`; whether there is such a zone.
-    fn change_zone(&mut self, k: usize, change: impl FnOnce(&mut Zone)) -> bool {
+    /// Change zone `k`'s settings by `change`, a level's new temperature
+    /// noted as changed from `by`; whether there is such a zone.
+    fn change_zone(&mut self, k: usize, by: By, change: impl FnOnce(&mut Zone)) -> bool {
+        let changed = Changed { by, at_utc_s: self.utc_s(self.now_ms()) };
         let Some(zone) = self.config.zones.get_mut(k) else { return false };
         let before = *zone;
         change(zone);
+        zone.note_levels(&before, changed);
         if *zone != before {
+            self.levels_noted[k] = self.levels_noted[k].wrapping_add(1);
             self.config_version = self.config_version.wrapping_add(1);
             self.record(Changes::of_zone(k));
         }
@@ -1185,7 +1242,7 @@ impl Coordinator {
                 }
                 if let Ok(hop) = u8::try_from(i + 1) {
                     child.want_names(&self.config.names.below.through(hop));
-                    zones |= subtree::keep(&mut self.config.zones, child, hop, now_ms);
+                    zones |= subtree::keep(&mut self.config.zones, child, hop, now_ms, at.utc_s);
                 }
             }
             let Some(k) = self.config.zone_on(i + 1) else {
@@ -1212,6 +1269,9 @@ impl Coordinator {
             }
         }
         if zones != 0 {
+            for (k, noted) in self.levels_noted.iter_mut().enumerate() {
+                *noted = noted.wrapping_add(u16::from(zones & 1 << k != 0));
+            }
             self.config_version = self.config_version.wrapping_add(1);
             self.changes = self.changes.union(Changes { regions: 0, zones });
         }
@@ -1535,6 +1595,7 @@ impl Bank<'_> {
             a if co::RANGE_ROLLOUT.contains(a) => c.rollout_word(a),
             a if a == co::HOT_OWN_VERSION.addr => c.outputs.version().wrapping_add(c.rollouts_version),
             a if a == co::SCHEDULE_VERSION.addr => c.schedule_version(c.zone),
+            a if LEVELS_SHOWN.contains(&a) => levels::others_words(&zone.others)[usize::from(a - LEVELS_SHOWN.start())],
             a if a == co::SELECTOR.addr => selector_hi,
             a if a == co::SELECTOR.addr + 1 => selector_lo,
             a if a == co::SELECTOR_STATUS.addr => {
@@ -1800,6 +1861,14 @@ pub fn week_words(zone: &Zone) -> [u16; WEEK_LEN as usize] {
     words
 }
 
+/// The copies of the selected zone's levels beside Normal on its page
+/// (`zone_level_1` and after), where a parent sees one changed at the wall.
+const LEVELS_SHOWN: core::ops::RangeInclusive<u16> = co::ZONE_LEVEL_1.addr..=co::ZONE_LEVEL_7.addr;
+const _: () = assert!(
+    co::ZONE_LEVEL_7.addr - co::ZONE_LEVEL_1.addr + 1 == OTHERS,
+    "a copy of each level beside Normal, in a run"
+);
+
 /// Where the selected zone's name starts (§5.7), at the zone page's end.
 pub const NAME: u16 = co::ZONE_SET.addr - NAME_REGISTERS_U16;
 #[expect(clippy::cast_possible_truncation, reason = "12 registers")]
@@ -1997,7 +2066,7 @@ impl Bank<'_> {
         let others = others.try_into().ok().and_then(levels::others_from_words);
         let week = week.try_into().ok().and_then(Week::from_words);
         let (Some(others), Some(week)) = (others, week) else { return Err(Exception::IllegalDataValue) };
-        if c.set_week(k, &others, &week) { Ok(()) } else { Err(Exception::ServerDeviceFailure) }
+        if c.set_week(k, &others, &week, By::Bus) { Ok(()) } else { Err(Exception::ServerDeviceFailure) }
     }
 }
 
@@ -2788,7 +2857,7 @@ pub(crate) mod tests {
         t.run(20_000);
         let on_unit = |t: &Tree, v: i16| t.unit.setpoint().effective() == DeciCelsius(v);
         let set = t.worst(|t, v| assert!(t.k[0].command(&t.ports[0], 0, ZoneCommand::Set(DeciCelsius(v)))), on_unit);
-        let normal = t.worst(|t, v| assert!(t.k[0].set_normal(0, DeciCelsius(v))), on_unit);
+        let normal = t.worst(|t, v| assert!(t.k[0].set_normal(0, DeciCelsius(v), By::Bus)), on_unit);
         let shown = t.worst(Tree::turn, |t, v| t.shown() == Some(v.cast_unsigned()));
         let taken = t.worst(Tree::turn, |t, v| t.k[0].config().zones[0].normal == DeciCelsius(v));
         std::println!("worst: set {set}, normal {normal}, shown {shown}, taken {taken} ms");
@@ -2801,6 +2870,70 @@ pub(crate) mod tests {
         let used = [0, 1].map(|i| (t.busy[i] - before[i]) / 600);
         std::println!("the lines at rest: {used:?} %");
         assert!(used.iter().all(|&pct| pct < 35), "{used:?} %");
+    }
+
+    #[test]
+    fn a_levels_temperature_goes_up_from_the_wall_and_down_from_above_and_which_levels_is_the_parents() {
+        let mut t = Tree::new();
+        let first = Level::new(1).unwrap();
+        let level = |t: &Tree, i: usize, n: usize| t.k[i].config().zones[0].others[n].map(|value| value.0);
+        let by = |t: &Tree, i: usize| t.k[i].config().zones[0].changed.of(first).by;
+        // Tuesday 15.12.2026, 12:00 CET; in that half hour level 1, 21.0 °C.
+        let mut bank = t.k[0].bank(&t.ports[0], 0);
+        write(&mut bank, co::UTC_TIME.addr, &[0x32B3, 0xDA30]).unwrap();
+        write(&mut bank, LEVEL_1, &[210]).unwrap();
+        write(&mut bank, WEEK + 18, &[0x1000]).unwrap();
+        t.run(20_000);
+        assert_eq!(t.unit.setpoint().effective(), DeciCelsius(210), "level 1 on the unit, two hops down");
+
+        // A turn of the ring: level 1's temperature, on both.
+        t.turn(195);
+        let took = t.until(|t| level(t, 0, 0) == Some(195));
+        assert!(took <= 1_800, "up: {took} ms");
+        assert_eq!((by(&t, 0), by(&t, 1)), (By::Wall, By::Wall), "at the wall, as each of them saw it");
+        assert!(t.k[0].config().zones[0].changed.of(first).at_utc_s.is_some());
+        t.run(5_000);
+        assert_eq!((level(&t, 0, 0), level(&t, 1, 0)), (Some(195), Some(195)));
+        assert_eq!(t.unit.setpoint().baseline(), DeciCelsius(195), "and not sent back");
+        let normal = [0, 1].map(|i| t.k[i].config().zones[0].normal);
+        assert_eq!(normal, [DeciCelsius(200); 2], "Normal is not touched");
+
+        // From the admin page: the level in force, on its way down as the zone's levels.
+        assert!(t.k[0].set_in_force(&t.ports[0], 0, DeciCelsius(225), By::Page));
+        let took = t.until(|t| t.unit.setpoint().effective() == DeciCelsius(225));
+        assert!(took <= 1_500, "down: {took} ms");
+        t.run(5_000);
+        assert_eq!((level(&t, 0, 0), level(&t, 1, 0)), (Some(225), Some(225)));
+        assert_eq!((by(&t, 0), by(&t, 1)), (By::Page, By::Bus), "only the root knows the page from the bus");
+        assert_eq!(t.unit.setpoint().baseline(), DeciCelsius(225));
+
+        // A level only the child has is taken out of use there.
+        write(&mut t.k[1].bank(&t.ports[1], t.now), LEVEL_1 + 2, &[190]).unwrap();
+        t.until(|t| level(t, 1, 2).is_none());
+        assert_eq!(level(&t, 0, 2), None);
+
+        // The parent restarts, and what it stored is older than the wall's
+        // last word: where both have the level, the child's is taken.
+        t.turn(205);
+        t.until(|t| level(t, 1, 0) == Some(205));
+        let mut stale = *t.k[0].config();
+        stale.zones[0].others[0] = Some(DeciCelsius(225));
+        stale.zones[0].others[1] = Some(DeciCelsius(180));
+        t.k[0] = Coordinator::new(&BOARD, stale);
+        t.ports[0] = vec![Port::Coordinator(ChildPoller::new(1))];
+        t.ports[0][0].look(true);
+        t.wire[0] = None;
+        t.until(|t| level(t, 0, 0) == Some(205) && level(t, 1, 1) == Some(180));
+        t.run(5_000);
+        assert_eq!([level(&t, 0, 0), level(&t, 1, 0)], [Some(205); 2], "the wall's");
+        assert_eq!([level(&t, 0, 1), level(&t, 1, 1)], [Some(180); 2], "one only the parent has goes down");
+        assert_eq!(t.unit.setpoint().baseline(), DeciCelsius(205));
+
+        // A level removed above leaves below, and its half hours are Normal's.
+        assert!(t.k[0].set_week(0, &Zone::DEFAULT.others, &Week::NORMAL, By::Page));
+        t.until(|t| level(t, 1, 0).is_none() && t.unit.setpoint().baseline() == DeciCelsius(200));
+        t.run(5_000);
+        assert_eq!((level(&t, 0, 0), by(&t, 0), by(&t, 1)), (None, By::Unknown, By::Unknown), "and is not taken back");
     }
 
     // Bench, 20.12.2026: the root showed a zone regulated on K2 at 22.5 °C
@@ -2826,7 +2959,7 @@ pub(crate) mod tests {
         t.run(20_000);
         t.lose = 7;
         let on_unit = |t: &Tree, v: i16| t.unit.setpoint().effective() == DeciCelsius(v);
-        t.worst(|t, v| assert!(t.k[0].set_normal(0, DeciCelsius(v))), on_unit);
+        t.worst(|t, v| assert!(t.k[0].set_normal(0, DeciCelsius(v), By::Bus)), on_unit);
         t.worst(Tree::turn, |t, v| t.k[0].config().zones[0].normal == DeciCelsius(v));
         assert!(!t.ports[0][0].is_stale() && !t.ports[1][0].is_stale());
 
@@ -2834,7 +2967,7 @@ pub(crate) mod tests {
         let took = t.until(|t| t.ports[0][0].is_stale());
         assert!((2_000..5_000).contains(&took), "stale after three polls: {took} ms");
         let before = t.replies;
-        t.k[0].set_normal(0, DeciCelsius(190));
+        t.k[0].set_normal(0, DeciCelsius(190), By::Bus);
         t.run(10_000);
         assert!(t.replies - before <= 2 * 2 * 11, "a retry a second on each line: {}", t.replies - before);
         t.lose = 0;
@@ -3614,7 +3747,7 @@ pub(crate) mod tests {
         }
 
         // Changed on K2 (at the wall, its week being of one level): it comes up.
-        assert!(k2.set_normal(0, DeciCelsius(190)));
+        assert!(k2.set_normal(0, DeciCelsius(190), By::Bus));
         run_tree(&mut k1, &mut k1_ports, &mut k2, &mut k2_ports, (45_000, 50_000, 0));
         assert_eq!(k1.config().zones[0].normal, DeciCelsius(190));
         assert_eq!(normal_on(&mut k2), 190, "and stays");
@@ -4435,7 +4568,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_unit_is_told_the_schedule_ahead_and_a_set_in_auto_holds_until_the_next_change() {
+    fn the_unit_is_told_the_schedule_ahead_and_a_set_is_the_level_in_force() {
         let (mut c, mut b) = scheduled();
         let ahead: Vec<u16> = (0..14).map(|i| b.poller.word(ru::AHEAD_1_TIME.addr + i).unwrap()).collect();
         let mut expected = [0xFFFF, 0x8000].repeat(7);
@@ -4448,18 +4581,75 @@ pub(crate) mod tests {
             c.advance(4_000, ports);
         });
         b.run_until(6_000);
-        let (baseline, effective, left) = setpoint(&b);
-        assert_eq!((baseline, effective), (200, 225), "held, the schedule's baseline kept");
-        assert!((1_790..=1_798).contains(&left), "until 12:30: {left} s");
-        assert_eq!(c.config().zones[0].normal, DeciCelsius(200), "Normal is not touched");
-
-        // A set of the base as it is ends the hold.
-        with_port(&mut b, |ports| {
-            write(&mut c.bank(ports, 6_000), co::COMMAND_ZONE.addr, &[0, SetpointCommand::Set.raw(), 200]).unwrap();
-            c.advance(6_000, ports);
-        });
+        assert_eq!(setpoint(&b), (225, 225, 0), "for good, and no hold");
+        let zone = &c.config().zones[0];
+        assert_eq!(
+            (zone.normal, zone.others[0]),
+            (DeciCelsius(225), Some(DeciCelsius(210))),
+            "Normal, in force at 12:00"
+        );
+        let noted = zone.changed.of(Level::NORMAL);
+        assert_eq!((noted.by, noted.at_utc_s), (By::Bus, c.utc_s(4_000)), "noted, with its time");
+        with_port(&mut b, |ports| c.advance(6_000, ports));
         b.run_until(8_000);
-        assert_eq!(setpoint(&b), (200, 200, 0));
+        let back = (b.poller.word(ru::AHEAD_2_TIME.addr), b.poller.word(ru::AHEAD_2_VALUE.addr));
+        assert_eq!(back, (Some(1_440 + 780), Some(225)), "13:00 back to Normal's new 22.5 °C");
+
+        // A room with no unit has no temperature to change.
+        with_port(&mut b, |ports| {
+            let set = write(&mut c.bank(ports, 8_000), co::COMMAND_ZONE.addr, &[5, SetpointCommand::Set.raw(), 225]);
+            assert_eq!(exception(set), Exception::GatewayPathUnavailable);
+        });
+    }
+
+    #[test]
+    fn a_turn_of_the_ring_changes_the_level_in_force_for_good_and_is_noted() {
+        let (mut c, mut b) = scheduled();
+        // 12:29:57, three seconds before level 1's half hour.
+        write(&mut c.bank(&[], 4_000), co::UTC_TIME.addr, &[0x32B3, 0xDA30 + 1_797]).unwrap();
+        for t in [5_000, 6_000, 7_000, 8_000] {
+            with_port(&mut b, |ports| c.advance(t, ports));
+            b.run_until(t + 1_000);
+        }
+        assert_eq!(setpoint(&b), (210, 210, 0), "level 1 since 12:30");
+        let _ = c.take_changes();
+        b.device.write(ru::SETPOINT_BASELINE.addr, &[195]).unwrap();
+        b.run_until(11_000);
+        with_port(&mut b, |ports| c.advance(11_000, ports));
+        let zone = &c.config().zones[0];
+        let first = Level::new(1).unwrap();
+        assert_eq!((zone.normal, zone.others[0]), (DeciCelsius(200), Some(DeciCelsius(195))), "level 1, not Normal");
+        assert_eq!((zone.changed.of(first).by, zone.changed.of(first).at_utc_s), (By::Wall, c.utc_s(11_000)));
+        assert_eq!(zone.changed.of(Level::NORMAL), Changed::NEVER, "Normal was never changed");
+        assert!(c.take_changes().zone(0), "stored");
+        assert_eq!(read(&mut c.bank(&[], 11_000), co::ZONE_LEVEL_1.addr, 2).unwrap(), [195, 0], "on the zone's page");
+        with_port(&mut b, |ports| c.advance(12_000, ports));
+        b.run_until(14_000);
+        assert_eq!(setpoint(&b), (195, 195, 0), "and not sent back");
+    }
+
+    #[test]
+    fn a_turn_as_a_level_ends_is_of_the_level_in_force_when_it_began() {
+        let (mut c, mut b) = scheduled();
+        // 12:29:57 at 4 s: level 1's half hour begins at 7 s.
+        write(&mut c.bank(&[], 4_000), co::UTC_TIME.addr, &[0x32B3, 0xDA30 + 1_797]).unwrap();
+        with_port(&mut b, |ports| c.advance(5_000, ports));
+        b.device.write(ru::SETPOINT_BASELINE.addr, &[225]).unwrap();
+        b.run_until(7_500);
+        // The coordinator sees the turn only after 12:30.
+        with_port(&mut b, |ports| c.advance(7_500, ports));
+        let zone = &c.config().zones[0];
+        assert_eq!(
+            (zone.normal, zone.others[0]),
+            (DeciCelsius(225), Some(DeciCelsius(210))),
+            "Normal's, not level 1's"
+        );
+        for t in [8_500, 9_500] {
+            with_port(&mut b, |ports| c.advance(t, ports));
+            b.run_until(t + 1_000);
+        }
+        assert_eq!(setpoint(&b), (210, 210, 0), "and level 1 applies");
+        assert_eq!(c.config().zones[0].others[0], Some(DeciCelsius(210)));
     }
 
     #[test]
@@ -4496,7 +4686,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_change_at_the_wall_while_the_base_waited_stands_in_auto() {
+    fn a_change_at_the_wall_while_the_base_waited_is_the_levels_temperature() {
         use crate::poll::tests::Line;
         let (mut c, mut b) = scheduled();
         b.line = Line::Drop;
@@ -4511,7 +4701,7 @@ pub(crate) mod tests {
         }
         b.run_until(16_000);
         assert_eq!(setpoint(&b), (225, 225, 0), "the unit holds the authority: its change may have come later");
-        assert_eq!(c.config().zones[0].normal, DeciCelsius(215), "and is not Normal's where the week changes");
+        assert_eq!(c.config().zones[0].normal, DeciCelsius(225), "and Normal, in force, takes it");
     }
 
     #[test]
@@ -4637,7 +4827,7 @@ pub(crate) mod tests {
         assert_eq!(run(&mut c, &mut b, &mut ports, 1_500, 40_500), (230, Some(230)));
         b.restart(guarded(true));
         run(&mut c, &mut b, &mut ports, 41_500, 60_500);
-        assert!(c.set_normal(0, DeciCelsius(180)));
+        assert!(c.set_normal(0, DeciCelsius(180), By::Bus));
         run(&mut c, &mut b, &mut ports, 61_500, 80_500);
         // Back with its own settings, the old setpoint among them.
         let back = guarded(false);
@@ -4829,7 +5019,7 @@ pub(crate) mod tests {
     fn a_setpoint_changed_above_during_a_childs_safe_mode_goes_down_after() {
         let (mut k1, mut k1_ports, k2, mut k2_ports) = agreed_tree();
         run_safe(&mut k1, &mut k1_ports, 12_000, 40_000);
-        assert!(k1.set_normal(0, DeciCelsius(180)));
+        assert!(k1.set_normal(0, DeciCelsius(180), By::Bus));
         run_safe(&mut k1, &mut k1_ports, 40_000, 70_000);
         // Back with its own settings, the old setpoint among them.
         let mut back = Coordinator::new(&BOARD, *k2.config());
@@ -4864,11 +5054,11 @@ pub(crate) mod tests {
     fn actuators_moved_off_a_child_during_its_safe_mode_are_cleared_on_it_after() {
         let (mut k1, mut k1_ports, mut k2, mut k2_ports) = agreed_tree();
         let on = |port: u8| Actuators { board: Path::from_hops(&[port]).unwrap(), channels: 1, ..Actuators::NONE };
-        assert!(k1.change_zone(7, |zone| zone.set_actuators(on(1))));
+        assert!(k1.change_zone(7, By::Bus, |zone| zone.set_actuators(on(1))));
         run_tree(&mut k1, &mut k1_ports, &mut k2, &mut k2_ports, (13_000, 40_000, 0));
         assert_eq!(k2.config().zones[7].actuators.channels, 1);
         run_safe(&mut k1, &mut k1_ports, 40_000, 60_000);
-        assert!(k1.change_zone(7, |zone| zone.set_actuators(on(2))));
+        assert!(k1.change_zone(7, By::Bus, |zone| zone.set_actuators(on(2))));
         run_safe(&mut k1, &mut k1_ports, 60_000, 80_000);
         let mut back = Coordinator::new(&BOARD, *k2.config());
         run_tree(&mut k1, &mut k1_ports, &mut back, &mut k2_ports, (80_000, 120_000, 80_000));
@@ -4900,14 +5090,14 @@ pub(crate) mod tests {
     #[test]
     fn a_zone_set_up_on_a_child_long_after_its_safe_mode_keeps_its_own_setpoint() {
         let (mut k1, mut k1_ports, k2, mut k2_ports) = agreed_tree();
-        assert!(k1.set_normal(9, DeciCelsius(180)));
+        assert!(k1.set_normal(9, DeciCelsius(180), By::Bus));
         run_safe(&mut k1, &mut k1_ports, 12_000, 40_000);
         let mut back = Coordinator::new(&BOARD, *k2.config());
         run_tree(&mut k1, &mut k1_ports, &mut back, &mut k2_ports, (40_000, 70_000, 40_000));
         // On the child itself: zone 9 is the unit on its port 2, until now
         // zone 1's.
-        assert!(back.change_zone(1, |zone| zone.set_unit(Path::HERE)));
-        assert!(back.change_zone(9, |zone| {
+        assert!(back.change_zone(1, By::Bus, |zone| zone.set_unit(Path::HERE)));
+        assert!(back.change_zone(9, By::Bus, |zone| {
             zone.set_unit(Path::from_hops(&[2]).unwrap());
             zone.set_normal(DeciCelsius(210));
         }));
@@ -4929,15 +5119,15 @@ pub(crate) mod tests {
     #[test]
     fn a_child_that_restarts_with_a_zone_moved_away_gives_none_of_its_setpoint() {
         let (mut k1, mut k1_ports, k2, mut k2_ports) = agreed_tree();
-        assert!(k1.change_zone(7, |zone| {
+        assert!(k1.change_zone(7, By::Bus, |zone| {
             zone.set_unit(Path::from_hops(&[1, 2]).unwrap());
             zone.set_normal(DeciCelsius(220));
         }));
         let mut k2 = Coordinator::new(&BOARD, *k2.config());
-        assert!(k2.change_zone(1, |zone| zone.set_unit(Path::HERE)));
+        assert!(k2.change_zone(1, By::Bus, |zone| zone.set_unit(Path::HERE)));
         run_tree(&mut k1, &mut k1_ports, &mut k2, &mut k2_ports, (13_000, 40_000, 0));
         assert_eq!(k2.config().zones[7].normal.0, 220);
-        assert!(k1.change_zone(7, |zone| zone.set_unit(Path::from_hops(&[2]).unwrap())));
+        assert!(k1.change_zone(7, By::Bus, |zone| zone.set_unit(Path::from_hops(&[2]).unwrap())));
         run_tree(&mut k1, &mut k1_ports, &mut k2, &mut k2_ports, (41_000, 60_000, 0));
         // Swapped for a board that holds another setpoint for the zone.
         let mut config = *k2.config();
@@ -4951,7 +5141,7 @@ pub(crate) mod tests {
     fn a_setpoint_on_its_way_as_the_child_crashes_goes_down_after() {
         let (mut k1, mut k1_ports, k2, mut k2_ports) = agreed_tree();
         // The job is made, and the child is gone before it takes it.
-        assert!(k1.set_normal(0, DeciCelsius(180)));
+        assert!(k1.set_normal(0, DeciCelsius(180), By::Bus));
         let mut away = Coordinator::new(&BOARD, *k2.config());
         let mut req = [0u8; MAX_ADU];
         for now in (12_000..20_000).step_by(20) {

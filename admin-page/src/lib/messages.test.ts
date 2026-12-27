@@ -338,6 +338,7 @@ test('a result names its ask and why it was refused, if it was', () => {
     error: null,
     cells: null,
     levels: null,
+    changed: null,
     networks: null,
     told: {},
   });
@@ -347,16 +348,19 @@ test('a result names its ask and why it was refused, if it was', () => {
     error: 'no_unit',
     cells: null,
     levels: null,
+    changed: null,
     networks: null,
     told: {},
   });
-  // A week read: its cells and its levels with the result.
-  assert.deepEqual(parse('{"type":"result","id":9,"error":null,"cells":"0110","levels":[21,null]}'), {
+  // A week read: its cells, its levels and where each was last changed, with the result.
+  const week = '{"type":"result","id":9,"error":null,"cells":"0110","levels":[21,null],"changed":[["wall",null],null]}';
+  assert.deepEqual(parse(week), {
     type: 'result',
     id: 9,
     error: null,
     cells: '0110',
     levels: [21, null],
+    changed: [['wall', null], null],
     networks: null,
     told: {},
   });

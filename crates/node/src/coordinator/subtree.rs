@@ -3,14 +3,17 @@
 //! configuration of every zone below it, and writes it only to its direct
 //! children, each of which does the same below it.
 //!
-//! The parent is the authority for a zone's settings, name, levels and week:
-//! where the child's differ, the parent's are written, a setting the parent
-//! has not set as its "not available" value, which resets it there too.
+//! The parent is the authority for a zone's settings, name, week and which
+//! levels it has: where the child's differ, the parent's are written, a
+//! setting the parent has not set as its "not available" value, which
+//! resets it there too.
 //!
-//! Normal's temperature (`normal_setpoint`, the manual setpoint until
-//! 27.12.2026) flows both ways, the last change winning (owner,
-//! 15.12.2026): the coordinator that regulates the zone is its source of
-//! truth, as a change at the wall reaches it first.
+//! A level's temperature flows both ways, the last change winning (owner,
+//! 15.12.2026, of the manual setpoint, which Normal's was until
+//! 27.12.2026; every level since the ring changes the one in force,
+//! §8.7): the coordinator that regulates the zone is its source of truth,
+//! as a change at the wall reaches it first. Of Normal's
+//! (`normal_setpoint`):
 //! - The parent changed it since both last agreed: it goes down.
 //! - The child's moved since: the parent takes it, and its own parent
 //!   takes it in turn.
@@ -22,6 +25,14 @@
 //!   parent's goes down. So does one set at a parent that itself restarted
 //!   during the child's safe mode, as it does for a new release, and no
 //!   longer knows what they agreed on.
+//!
+//! The same of each other level, which the child shows on the zone's page
+//! (`zone_level_1` and after) and takes with the week, but: only the
+//! temperature of a level both have in use is taken from below. Which
+//! levels a zone has is the parent's to say, so one the child lacks goes
+//! down, and one only the child has is taken out of use there. What the
+//! parent takes from below it notes as changed at the wall
+//! ([`crate::changed`]).
 //!
 //! Where its room unit is (`zone_unit`) goes down by its path: the child the
 //! path leads through gets it without that first hop, and every other child
@@ -42,7 +53,9 @@
 //! The levels beside Normal and the week are compared by the child's
 //! `schedule_version` and the checksum of those last written, rather than
 //! read back, which would cost a long read a zone; a parent that restarts
-//! writes each zone's once. They go in one request.
+//! writes each zone's once. They go in one request, also where only a
+//! level's temperature is to go down, and once more after one was taken
+//! from below, as the checksum is then another.
 //!
 //! The contract: [`keep`] once a second for each port holding a child, and
 //! at once when something came for it ([`super::Coordinator::advance`]). A
@@ -55,6 +68,8 @@
 //! [`child::KEEP_RETRY_MS`] (owner, 15.12.2026), as the house's settings
 //! are. Both are events.
 
+use heatbus_control::levels::LEVELS;
+use heatbus_control::setpoint::{ABS_MAX, ABS_MIN};
 use heatbus_protocol::path::Path;
 use heatbus_protocol::units::DeciCelsius;
 use heatbus_registers::bits::zone_actuators_set;
@@ -62,20 +77,28 @@ use heatbus_registers::{Reg, coordinator as co};
 use heatbus_store::crc32::checksum;
 
 use super::{LEVEL_1, NAME, WEEK_LEN, week_words};
+use crate::changed::{By, Changed};
 use crate::config::{Actuators, CHANNELS, DRIVE, GUARD_MAX, NORMAL, UNIT, ZONES, Zone};
 use crate::name::NAME_REGISTERS;
 use crate::poll::Event;
 use crate::poll::child::{self, ChildPoller, Job, Kept, PAGE_FIRST, PAGE_LEN, ZoneSync};
 use crate::stored::Set;
 
-/// A step for `child`, on port `port`, at `now_ms`, `zones` being
-/// the parent's: the zones whose normal temperature or unit the parent took
-/// from below, bit k for zone k.
+/// A step for `child`, on port `port`, at `now_ms`, `utc_s` on the clock
+/// where it is set, `zones` being the parent's: the zones of which the
+/// parent took a level's temperature, the unit or the actuators from
+/// below, bit k for zone k.
 ///
 /// A child in safe mode holds only the firmware's defaults and takes no
 /// setting: nothing is taken from it or written to it until it has left,
 /// and its zones are then compared afresh ([`ChildPoller`] sees to that).
-pub(super) fn keep(zones: &mut [Zone; ZONES], child: &mut ChildPoller, port: u8, now_ms: u64) -> u64 {
+pub(super) fn keep(
+    zones: &mut [Zone; ZONES],
+    child: &mut ChildPoller,
+    port: u8,
+    now_ms: u64,
+    utc_s: Option<u32>,
+) -> u64 {
     if child.in_safe_mode() {
         return 0;
     }
@@ -122,6 +145,8 @@ pub(super) fn keep(zones: &mut [Zone; ZONES], child: &mut ChildPoller, port: u8,
         let mut zone = before;
         let only_kept = leads & 1 << k == 0;
         if compare(&mut zone, zones, child, port, (k, &page), now_ms, only_kept) {
+            // What changes a level below is a hand at the wall.
+            zone.note_levels(&before, Changed { by: By::Wall, at_utc_s: utc_s });
             zones[usize::from(k)] = zone;
             taken |= 1 << k;
         }
@@ -134,10 +159,10 @@ pub(super) fn keep(zones: &mut [Zone; ZONES], child: &mut ChildPoller, port: u8,
 
 /// Compare zone `k`'s `page` on the child on `port` with `zone`, the
 /// parent's, one of `zones`: write what differs, and take the child's
-/// normal temperature where it changed below, and its unit and actuators where
+/// levels' temperatures where they changed below, and its unit and actuators where
 /// the parent never set any and no other of its zones has them. Whether it
 /// took any. A zone `only_kept` there, which the child had and has no more,
-/// gives the parent no normal temperature: what the child holds for it is
+/// gives the parent no temperature: what the child holds for it is
 /// left over, from before or from another house.
 fn compare(
     zone: &mut Zone,
@@ -169,8 +194,20 @@ fn compare(
         job.push(PAGE_FIRST, &values);
     }
 
+    // The other levels first: Normal's ends what was known of a child's
+    // safe mode.
+    let mut down = [None; LEVELS];
+    let mut taken = false;
+    for i in 1..LEVELS {
+        let theirs_level = page[usize::from(co::ZONE_LEVEL_1.addr - PAGE_FIRST) + i - 1];
+        let (send, took) = other(zone, &mut sync, i, theirs_level, only_kept);
+        down[i] = send.then(|| other_word(zone, i));
+        taken |= took;
+    }
     let (mine, theirs_normal) = (words[NORMAL], word(&co::NORMAL_SETPOINT));
-    let (send_normal, mut taken) = normal(zone, &mut sync, theirs_normal, theirs.contains(NORMAL), only_kept);
+    let (send_normal, took) = normal(zone, &mut sync, theirs_normal, theirs.contains(NORMAL), only_kept);
+    taken |= took;
+    down[0] = send_normal.then_some(mine);
     if send_normal {
         job.push(co::NORMAL_SETPOINT.addr, &[setting(zone, NORMAL, mine)]);
     }
@@ -206,7 +243,7 @@ fn compare(
     if let Some(sent) = sync.week_sent.take() {
         sync.week = Some((version, sent));
     }
-    if sync.week != Some((version, crc)) {
+    if sync.week != Some((version, crc)) || down[1..].iter().any(Option::is_some) {
         job.push(LEVEL_1, &week);
         sync.week_sent = Some(crc);
     }
@@ -243,8 +280,10 @@ fn compare(
         sync.week_sent = None;
     } else {
         (sync.verify, sync.written) = (true, Some(digest(zone)));
-        if send_normal {
-            sync.normal = Some(mine);
+        for (i, down) in down.into_iter().enumerate() {
+            if let Some(word) = down {
+                sync.levels.set(i, word);
+            }
         }
         child.write(job);
     }
@@ -262,20 +301,22 @@ fn normal(zone: &mut Zone, sync: &mut ZoneSync, theirs: u16, set_there: bool, on
     let mine = zone.words()[NORMAL];
     let mut taken = false;
     let mut send = false;
-    match sync.normal {
+    match sync.levels.get(0) {
         _ if only_kept => send = mine != theirs,
-        None if mine != theirs && sync.seen.map_or_else(|| sync.was_safe && zone.normal_set(), |seen| seen != mine) => {
+        None if mine != theirs
+            && sync.seen.get(0).map_or_else(|| sync.was_safe && zone.normal_set(), |seen| seen != mine) =>
+        {
             send = true;
         }
         None if set_there => taken = true,
         None if zone.normal_set() && mine != theirs => send = true,
-        None => sync.normal = Some(theirs),
+        None => sync.levels.set(0, theirs),
         Some(agreed) if mine != agreed => send = true,
         Some(agreed) if theirs != agreed => taken = true,
         Some(_) => {}
     }
     if taken {
-        sync.normal = Some(theirs);
+        sync.levels.set(0, theirs);
         let value = DeciCelsius(theirs.cast_signed());
         if set_there {
             zone.set_normal(value);
@@ -285,7 +326,45 @@ fn normal(zone: &mut Zone, sync: &mut ZoneSync, theirs: u16, set_there: bool, on
         }
     }
     if taken || mine == theirs {
-        (sync.seen, sync.was_safe) = (Some(theirs), false);
+        sync.seen.set(0, theirs);
+        sync.was_safe = false;
+    }
+    (send, taken)
+}
+
+/// The temperature of `zone`'s level `i`, one beside Normal, as its
+/// register holds it: 0 where it is not in use.
+fn other_word(zone: &Zone, i: usize) -> u16 {
+    zone.others[i - 1].map_or(0, |value| value.0.cast_unsigned())
+}
+
+/// The temperature of level `i`, one beside Normal, of `zone`, the
+/// parent's, against `theirs`, the child's, with what both last held in
+/// `sync`: whether the parent's goes down, and whether the parent took the
+/// child's, which it then holds. As [`normal`], but only the temperature
+/// of a level both have in use is taken: one the child lacks goes down,
+/// and one only the child has is taken out of use there, as does a
+/// temperature no level can have. A child of a build before its levels
+/// were on its page shows none, and is written to no avail until it has
+/// the release.
+fn other(zone: &mut Zone, sync: &mut ZoneSync, i: usize, theirs: u16, only_kept: bool) -> (bool, bool) {
+    let mine = other_word(zone, i);
+    let value = DeciCelsius(theirs.cast_signed());
+    let (mut send, mut taken) = (false, false);
+    match sync.levels.get(i) {
+        _ if mine == theirs => sync.levels.set(i, theirs),
+        _ if only_kept || mine == 0 || !(ABS_MIN..=ABS_MAX).contains(&value) => send = true,
+        None if sync.seen.get(i).map_or(sync.was_safe, |seen| seen != mine) => send = true,
+        Some(agreed) if mine != agreed => send = true,
+        // Before they first agreed, or the child's moved since.
+        _ => taken = true,
+    }
+    if taken {
+        sync.levels.set(i, theirs);
+        zone.others[i - 1] = Some(value);
+    }
+    if taken || mine == theirs {
+        sync.seen.set(i, theirs);
     }
     (send, taken)
 }

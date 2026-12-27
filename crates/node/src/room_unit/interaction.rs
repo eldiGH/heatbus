@@ -18,13 +18,12 @@
 //!  │        rotate to change it
 //!  ├─ press, or 3 s → at the baseline, normally, ending any hold; during
 //!  │          a hold, the hold takes it and keeps its end; else the zone's
-//!  │          default: kept for good where override_duration is 0 (held
-//!  │          until the next scheduled change, where one is within a
-//!  │          hold's reach), else held that long → DISPLAY. The timeout
+//!  │          default: kept for good where override_duration is 0, which
+//!  │          changes the level in force (§8.7), else held that long →
+//!  │          DISPLAY. The timeout
 //!  │          applies nothing where the candidate is the setpoint as it is
 //!  │ the hold button
-//! DURATION  how long: a hold's length, or ∞ where the policy offers it and
-//!  │        no scheduled change is ahead;
+//! DURATION  how long: a hold's length, or ∞ where the policy offers it;
 //!  │        starts at a running hold's time left, else at
 //!  │        override_duration, or 2 h where that is 0;
 //!  │        3 s → the length shown applies (never ∞ where the default is
@@ -91,17 +90,19 @@
 //!   (design document §8.6: "keep 20 °C past the 22:00 setback").
 //!
 //! The schedule ahead (§8.6), which the coordinator writes to the unit,
-//! changes three things, as the design decides:
-//! - a change for good, where `override_duration` is 0, is a hold until
-//!   the next scheduled change, which would otherwise undo it;
+//! changes two things, as the design decides:
 //! - what returns when a hold ends ([`hold_shown_s`],
 //!   [`RoomUnit::base_after`]) is the base then, a scheduled change
 //!   included;
 //! - the hold button at the baseline, above.
 //!
-//! And, a proposal: ∞ is not offered while a scheduled change is ahead. §8.3
-//! decides that ∞ pauses the schedule, which nothing builds yet; a value
-//! kept for good would last only until the change, which ∞ must not hide.
+//! **A change for good is the new baseline, whatever the week** (§8.7;
+//! owner, 26.12.2026: the ring changes the level in force, for good). The
+//! zone's coordinator reads it and gives the level in force that
+//! temperature, in each of its half hours; the week's next level comes
+//! as before. Until 27.12.2026 such a change was a hold until the next
+//! scheduled change, which "kept going back" the next day, and ∞ was not
+//! offered while a change was ahead.
 //!
 //! Where the design is silent, this module chooses, as proposals:
 //! - during a hold, a change at the wall is a change of the hold: it takes
@@ -524,20 +525,11 @@ fn adjust(from: DeciCelsius, detents: i16, policy: Policy) -> Screen {
     Screen::Adjust { candidate, limit }
 }
 
-/// Whether the ring offers ∞: where the zone's default is ∞, and where it
-/// is a hold only if `override_permanent` allows it; but not while a
-/// scheduled change is ahead (§8.6), which ∞ would have to pause, as §8.3
-/// decides and nothing builds yet: a value kept for good would last only
-/// until the change.
-fn offers_always(unit: &RoomUnit) -> bool {
+/// Whether the ring offers ∞, a change for good: where the zone's default
+/// is that, and where it is a hold only if `override_permanent` allows it.
+const fn offers_always(unit: &RoomUnit) -> bool {
     let policy = unit.setpoint().policy();
-    (policy.override_duration_s == 0 || policy.override_permanent) && until_next(unit).is_none()
-}
-
-/// How long until the next scheduled change (§8.6), where the unit knows
-/// of one: within the 24 h of its schedule ahead.
-fn until_next(unit: &RoomUnit) -> Option<u32> {
-    unit.next_change().map(|(seconds, _)| seconds)
+    policy.override_duration_s == 0 || policy.override_permanent
 }
 
 /// Whether a scheduled change falls within `seconds` from now.
@@ -545,13 +537,11 @@ fn change_within(unit: &RoomUnit, seconds: u32) -> bool {
     unit.next_change().is_some_and(|(at, _)| at <= seconds)
 }
 
-/// What ADJUST applies outside a hold: the zone's default, where that is
-/// for good, until the next scheduled change, if one is within reach
-/// (§8.6: the schedule would undo a change of the baseline at its next
-/// step).
+/// What ADJUST applies outside a hold: the zone's default, for good
+/// (§8.7: the level in force changes) or a hold of its length.
 fn default_span(unit: &RoomUnit) -> Span {
     match unit.setpoint().policy().override_duration_s {
-        0 => until_next(unit).map_or(Span::Always, Span::For),
+        0 => Span::Always,
         seconds => Span::For(seconds.into()),
     }
 }
@@ -565,18 +555,12 @@ pub fn hold_button(unit: &RoomUnit, candidate: DeciCelsius) -> bool {
 }
 
 /// How many seconds from now the hold that `screen` shows would end: a
-/// running hold's, on home and in ADJUST; in ADJUST outside one, the hold
-/// until the next change that a press starts; DURATION's and TIMER's
+/// running hold's, on home and in ADJUST; DURATION's and TIMER's
 /// length, 0 for its end. `None` where none would: ∞, or a press that
 /// keeps the value for good or holds it for the zone's default.
 pub fn hold_shown_s(screen: Screen, unit: &RoomUnit) -> Option<u32> {
     let span = match screen {
-        Screen::Off | Screen::Display { .. } => time_left(unit)?,
-        Screen::Adjust { .. } => match (time_left(unit), default_span(unit)) {
-            (Some(left), _) => left,
-            (None, Span::For(seconds)) if unit.setpoint().policy().override_duration_s == 0 => Span::For(seconds),
-            (None, _) => return None,
-        },
+        Screen::Off | Screen::Display { .. } | Screen::Adjust { .. } => time_left(unit)?,
         Screen::Duration { span, .. } => chosen(span, unit),
         Screen::Timer { span } => span.or_else(|| time_left(unit))?,
     };
@@ -610,7 +594,7 @@ fn chosen(span: Option<Span>, unit: &RoomUnit) -> Span {
 }
 
 /// The longest the ring offers: ∞ where it is offered.
-fn longest(unit: &RoomUnit) -> Span {
+const fn longest(unit: &RoomUnit) -> Span {
     if offers_always(unit) { Span::Always } else { LONGEST }
 }
 
@@ -1395,16 +1379,16 @@ mod tests {
     }
 
     #[test]
-    fn a_change_for_good_in_a_scheduled_zone_holds_until_the_next_change() {
+    fn a_change_for_good_in_a_scheduled_zone_is_the_new_baseline() {
         let mut u = scheduled_unit();
         let mut ui = awake(&mut u, 0);
         ui.input(Input::Rotate(2), 1_000, &mut u);
-        assert_eq!(hold_shown_s(ui.screen(), &u), Some(4_800), "ADJUST shows the hold a press starts");
+        assert_eq!(hold_shown_s(ui.screen(), &u), None, "ADJUST shows no hold: a press changes the level in force");
         ui.input(Input::Press, 2_000, &mut u);
         let held = |u: &mut RoomUnit| (reg(u, ru::SETPOINT_EFFECTIVE), reg(u, ru::OVERRIDE_REMAINING));
-        assert_eq!(held(&mut u), (205, 4_800), "20.5 °C until 06:30");
-        assert_eq!(reg(&mut u, ru::SETPOINT_BASELINE), 200, "the schedule's baseline stands");
-        assert_eq!(u.base_after(4_800), Some(DeciCelsius(210)), "POTEM: 06:30's 21.0 °C, not now's 20.0 °C");
+        assert_eq!(held(&mut u), (205, 0), "20.5 °C, and no hold");
+        assert_eq!(reg(&mut u, ru::SETPOINT_BASELINE), 205, "for good: the coordinator reads the level's temperature");
+        assert_eq!(u.next_change(), Some((4_800, DeciCelsius(210))), "06:30's 21.0 °C comes as before");
 
         // Where the zone's default is a hold, a press holds that long.
         let mut u = scheduled_unit();
@@ -1450,12 +1434,14 @@ mod tests {
     }
 
     #[test]
-    fn infinity_is_not_offered_while_a_change_is_ahead() {
+    fn infinity_is_offered_while_a_change_is_ahead() {
         let mut u = scheduled_unit();
         let mut ui = awake(&mut u, 0);
         ui.input(Input::Rotate(2), 1_000, &mut u);
         ui.input(Input::Button, 1_500, &mut u);
         ui.input(Input::Rotate(100), 2_000, &mut u);
-        assert_eq!(ui.screen(), Screen::Duration { value: DeciCelsius(205), span: Some(LONGEST) });
+        assert_eq!(ui.screen(), Screen::Duration { value: DeciCelsius(205), span: Some(Span::Always) });
+        ui.input(Input::Press, 2_500, &mut u);
+        assert_eq!((reg(&mut u, ru::SETPOINT_BASELINE), reg(&mut u, ru::OVERRIDE_REMAINING)), (205, 0), "for good");
     }
 }

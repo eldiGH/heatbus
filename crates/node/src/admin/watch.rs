@@ -355,7 +355,7 @@ impl Watcher {
         j.key("wall_forever").bool(zone.policy.override_permanent);
         j.key("control").string(zone.control.name()).key("share").int(zone.duty_pct.into());
         feed::actuators(&mut j, &zone.actuators)?;
-        j.key("week").int(v.c.schedule_version(k).into()).key("flat").bool(zone.flat());
+        j.key("week").int(v.c.levels_version(k).into()).key("flat").bool(zone.flat());
         publish::zone_fields(&mut j, v, k, &v.shown(k)?)?;
         j.close();
         changed(&mut self.zones[k], j.finish()?)
@@ -600,6 +600,7 @@ fn changed(last: &mut u32, text: &[u8]) -> Option<usize> {
 mod tests {
     use super::*;
     use crate::admin::feed::MAX_MESSAGE;
+    use crate::changed::By;
     use crate::config::Config;
     use crate::coordinator::tests::BOARD;
     use crate::poll::tests::bench;
@@ -702,10 +703,14 @@ mod tests {
         pass(&mut w, &c, &ports, 1_000);
         let mut week = heatbus_control::levels::Week::NORMAL;
         week.set(0, heatbus_control::levels::Level::new(1).unwrap());
-        assert!(c.set_week(3, &[Some(DeciCelsius(150)), None, None, None, None, None, None], &week));
+        assert!(c.set_week(3, &[Some(DeciCelsius(150)), None, None, None, None, None, None], &week, By::Page));
         let next = pass(&mut w, &c, &ports, 2_000);
         assert_eq!(next.len(), 1, "{next:?}");
-        assert_eq!((&next[0]["zone"], &next[0]["week"]), (&3.into(), &1.into()));
+        assert_eq!((&next[0]["zone"], &next[0]["week"]), (&3.into(), &2.into()), "its week, and what is noted");
+        // And where a level's temperature was changed, which leaves `schedule_version`.
+        assert!(c.set_normal(3, DeciCelsius(215), By::Mqtt));
+        let next = pass(&mut w, &c, &ports, 3_000);
+        assert_eq!((c.schedule_version(3), &next[0]["week"]), (1, &3.into()));
     }
 
     #[test]

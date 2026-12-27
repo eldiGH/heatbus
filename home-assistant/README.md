@@ -4,7 +4,7 @@ A dashboard card for Home Assistant that shows one zone: the room's temperature 
 
 | On the card | What it does |
 | --- | --- |
-| **Now**, − and + | Sets what applies now. During a hold it changes the hold's temperature and keeps its end; without one it does what Home Assistant's own thermostat does. |
+| **Now**, − and + | Sets what applies now. During a hold it changes the hold's temperature and keeps its end; without one it changes, for good, the temperature of the level that applies in this half hour of the week, as the ring at the wall does and as Home Assistant's own thermostat does. |
 | **Normal**, − and + | Sets the zone's normal temperature, the first of its week's levels, also while a hold runs. |
 | **End hold** | Ends the hold. The row shows only while one runs. |
 

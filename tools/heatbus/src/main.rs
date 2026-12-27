@@ -71,8 +71,9 @@ enum Command {
         #[arg(long)]
         name: Option<String>,
     },
-    /// Set a zone's temperature for good, as HA does: its normal temperature
-    /// where its week is of that alone, else until the week's next change.
+    /// Set a zone's temperature for good, as HA and the ring at the wall
+    /// do: the temperature of the level in force, its normal temperature
+    /// or that of the level its week names for this half hour.
     Set { zone: String, temperature: String },
     /// Hold a zone at a temperature for a while: `hold salon 23 2h`,
     /// `hold salon 16 3d`.

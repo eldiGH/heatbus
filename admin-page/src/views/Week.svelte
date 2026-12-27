@@ -15,6 +15,7 @@
     NORMAL,
     type Period,
     type Week,
+    changeWords,
     clockOf,
     copied,
     freeLevel,
@@ -38,8 +39,11 @@
     zone,
     live,
     drafts,
+    now,
   }: {
     zone: Zone;
+    /** The time by the root's clock, else this browser's, in ms since the Unix epoch. */
+    now: number;
     /** Whether the feed is open: nothing can be read or saved while it is not. */
     live: boolean;
     /** The page's drafts, kept above the views. */
@@ -53,6 +57,13 @@
   let week = $derived($editor.draft ?? $editor.saved);
   /** The levels in use beside Normal, each with its temperature. */
   let levels = $derived(week ? levelsInUse(week).map((level) => ({ level, value: levelValue(week, level) ?? 0 })) : []);
+  /** Where the levels in use were last changed from, as the root noted it: those of which it noted anything. */
+  let changes = $derived(
+    [{ level: NORMAL, value: zone.normal }, ...levels].flatMap(({ level, value }) => {
+      const change = $editor.changed[level];
+      return change ? [{ level, value, words: changeWords(change, now) }] : [];
+    }),
+  );
   /** The periods last shown, by day, for each to keep its key (`keyed`). */
   let last: KeyedPeriod[][] = [];
   let days = $derived.by(() => {
@@ -280,6 +291,20 @@
           </button>
         </li>
       </ul>
+      {#if changes.length > 0}
+        <ul class="changes" aria-label="Where each level was last changed">
+          {#each changes as { level, value: degreesThen, words } (level)}
+            <li transition:appear>
+              <span
+                class={['swatch', 'still', { normal: level === NORMAL }]}
+                style:--level={colour(level)}
+                aria-hidden="true"
+              ></span>
+              {level === NORMAL ? 'Normal' : degrees(degreesThen)}: changed {words}
+            </li>
+          {/each}
+        </ul>
+      {/if}
 
       <ul class="days">
         {#each days as day (day.day)}
@@ -520,6 +545,26 @@
   .about {
     font-size: 13.5px;
     color: var(--muted);
+  }
+  .changes {
+    margin: 10px 0 0;
+    padding: 0;
+    list-style: none;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 18px;
+    font-size: 13px;
+    color: var(--muted);
+  }
+  .changes li {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .changes .swatch {
+    width: 10px;
+    height: 10px;
+    border-radius: 3px;
   }
   .swatch {
     width: 22px;

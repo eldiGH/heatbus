@@ -439,7 +439,7 @@ name = "SetpointCommand"
 doc = "A change of a zone's setpoint from the parent, as HA's (§8.3, §9.4): `setpoint_command`."
 provisional = true
 values = [
-  { name = "set", value = 1, doc = "Set the temperature to `command_value`, as a change at the wall for good: Normal's temperature where the week names no other level in use; else the unit's baseline until the week's next change." },
+  { name = "set", value = 1, doc = "Give the level in force the temperature `command_value`, for good, as a turn of the ring at the wall (§8.7): Normal's, or that of the level the week names for this half hour. The coordinator asked changes its own zone, and the zone's levels carry it down. Until 27.12.2026 a hold until the week's next change where the week named another level." },
   { name = "hold", value = 2, doc = "Hold `command_value` for `command_length` seconds." },
   { name = "end_hold", value = 3, doc = "End the hold running." },
 ]
@@ -1043,7 +1043,7 @@ doc = "Hot block: alias of `hold_remaining`, so the end of a hold of days is kno
 first = 0x0061
 last = 0x006F
 name = "schedule_ahead"
-doc = "The schedule ahead (§8.6), which the coordinator writes so the glass can show the next change and the setpoint when a hold ends, and a change for good at the wall can last until the next change: the next changes of the zone's base within 24 h, at most 7, in time order, each its local minute of the week and the value it changes to, clamped to the zone's limits. The coordinator writes all 14 registers in one request whenever the list changes: a change passing, one entering the 24 h, a new week, level or limit. An empty list (every entry 0xFFFF, 0x8000) says no change is known: a zone without one in 24 h, or no valid time. An entry counts only with both its registers set; one more than 24 h ahead of the unit's clock has passed. A full list says nothing past its last entry. Not stored, not counted by `change_counter`; a reboot empties it. 0x006F spare."
+doc = "The schedule ahead (§8.6), which the coordinator writes so the glass can show the next change and the setpoint when a hold ends: the next changes of the zone's base within 24 h, at most 7, in time order, each its local minute of the week and the value it changes to, clamped to the zone's limits. The coordinator writes all 14 registers in one request whenever the list changes: a change passing, one entering the 24 h, a new week, level or limit. An empty list (every entry 0xFFFF, 0x8000) says no change is known: a zone without one in 24 h, or no valid time. An entry counts only with both its registers set; one more than 24 h ahead of the unit's clock has passed. A full list says nothing past its last entry. Not stored, not counted by `change_counter`; a reboot empties it. 0x006F spare."
 
 [[block.register]]
 addr = 0x0061
@@ -2403,7 +2403,7 @@ range = [50, 300]
 na = 0x8000
 since_minor = 1
 provisional = true
-doc = "Normal, the first of the selected zone's levels (§8.7): its temperature, by default the room unit's `setpoint_baseline` default, 20.0 °C. It applies in every half hour the week gives no other level in use, and while the time is not valid. A change for good at the wall sets it where the week names no other level in use. Clamped to the zone's limits when it applies, not when written. Writing the \"not available\" value resets it (§12.8). Until 27.12.2026 `manual_setpoint`, beside `zone_mode` at 0x0107, which is a gap since: a zone has no modes, Manual being a week of one level."
+doc = "Normal, the first of the selected zone's levels (§8.7): its temperature, by default the room unit's `setpoint_baseline` default, 20.0 °C. It applies in every half hour the week gives no other level in use, and while the time is not valid. A change for good at the wall sets it while it is the level in force (§8.7), as it sets any other level in that level's half hours. Clamped to the zone's limits when it applies, not when written. Writing the \"not available\" value resets it (§12.8). Until 27.12.2026 `manual_setpoint`, beside `zone_mode` at 0x0107, which is a gap since: a zone has no modes, Manual being a week of one level."
 
 [[block.register]]
 addr = 0x0109
@@ -2891,6 +2891,83 @@ access = "rw"
 since_minor = 1
 provisional = true
 doc = "Those of `zone_channels` whose actuators are normally open whatever the house's `actuator_type` is (owner, 22.12.2026); 0, the default, for none. As `zone_channels_nc`."
+
+[[block.register]]
+addr = 0x014A
+name = "zone_level_1"
+type = "i16"
+access = "r"
+unit = "°C"
+decimals = 1
+since_minor = 1
+provisional = true
+doc = "The temperature of the selected zone's level 1 (§8.7), 0 where it is not in use: a copy of the levels at 0x0200–0x0206, here on the zone's page so that a parent sees, in the one read it makes of a zone, a level that a turn of the ring at the wall changed below it (27.12.2026). Read-only: a level is written at 0x0200."
+
+[[block.register]]
+addr = 0x014B
+name = "zone_level_2"
+type = "i16"
+access = "r"
+unit = "°C"
+decimals = 1
+since_minor = 1
+provisional = true
+doc = "The selected zone's level 2, as `zone_level_1`."
+
+[[block.register]]
+addr = 0x014C
+name = "zone_level_3"
+type = "i16"
+access = "r"
+unit = "°C"
+decimals = 1
+since_minor = 1
+provisional = true
+doc = "The selected zone's level 3, as `zone_level_1`."
+
+[[block.register]]
+addr = 0x014D
+name = "zone_level_4"
+type = "i16"
+access = "r"
+unit = "°C"
+decimals = 1
+since_minor = 1
+provisional = true
+doc = "The selected zone's level 4, as `zone_level_1`."
+
+[[block.register]]
+addr = 0x014E
+name = "zone_level_5"
+type = "i16"
+access = "r"
+unit = "°C"
+decimals = 1
+since_minor = 1
+provisional = true
+doc = "The selected zone's level 5, as `zone_level_1`."
+
+[[block.register]]
+addr = 0x014F
+name = "zone_level_6"
+type = "i16"
+access = "r"
+unit = "°C"
+decimals = 1
+since_minor = 1
+provisional = true
+doc = "The selected zone's level 6, as `zone_level_1`."
+
+[[block.register]]
+addr = 0x0150
+name = "zone_level_7"
+type = "i16"
+access = "r"
+unit = "°C"
+decimals = 1
+since_minor = 1
+provisional = true
+doc = "The selected zone's level 7, as `zone_level_1`."
 
 [[block.register]]
 addr = 0x0400

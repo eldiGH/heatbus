@@ -5,8 +5,9 @@
 //! with the tool and the admin page.
 //!
 //! - `<prefix>/zone/<k>/setpoint/set`: a bare number in °C, as Home
-//!   Assistant's climate entity sends it: the zone's `set` command, or,
-//!   while a hold runs, that hold at this temperature (owner, 17.12.2026);
+//!   Assistant's climate entity sends it: the temperature of the level in
+//!   force, for good, as a turn of the ring at the wall (§8.7), or, while
+//!   a hold runs, that hold at this temperature (owner, 17.12.2026);
 //! - `<prefix>/zone/<k>/normal/set`: a bare number in °C: the zone's normal
 //!   temperature, the first of its levels (§8.7), whether or not a hold
 //!   runs;

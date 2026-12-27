@@ -28,6 +28,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use heatbus_control::condensation::Guard;
 use heatbus_control::levels::{self, HALF_HOURS, HALF_HOURS_PER_DAY, Level, Others};
+use heatbus_node::changed::By;
 use heatbus_node::clock::UNIX_2000_S;
 use heatbus_node::config::{Actuators, Config, DRIVE};
 use heatbus_node::coordinator::{Board, Coordinator};
@@ -472,7 +473,7 @@ impl House {
             rollout: None,
         };
         for (k, room) in ROOMS.iter().enumerate() {
-            house.root.set_normal(k, DeciCelsius(room.setpoint));
+            house.root.set_normal(k, DeciCelsius(room.setpoint), By::Unknown);
         }
         for unit in &mut house.units {
             unit.verbose = false;
@@ -952,8 +953,11 @@ mod tests {
             assert_eq!((heats_to, source), (240, Some(SetpointSource::Schedule)), "zone {k}");
             let read = ask(&mut house, format!(r#"{{"type":"read_week","id":3,"zone":{k}}}"#));
             let levels = "[null,null,24,null,null,null,null]";
-            let whole = format!(r#"{{"type":"result","id":3,"error":null,"cells":"{cells}","levels":{levels}}}"#);
-            assert_eq!(read, whole, "zone {k}");
+            let whole = format!(r#"{{"type":"result","id":3,"error":null,"cells":"{cells}","levels":{levels},"#);
+            assert!(read.starts_with(&whole), "zone {k}: {read}");
+            // And where the level was changed from: this page, by the house's clock.
+            let changed = read.split_once(r#""changed":"#).unwrap().1;
+            assert!(changed.starts_with(r#"[null,null,null,["page","20"#), "zone {k}: {changed}");
         }
     }
 

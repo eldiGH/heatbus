@@ -33,13 +33,14 @@ use heatbus_control::condensation::Guard;
 use heatbus_control::grid::{self, Grid};
 use heatbus_control::levels::{self, LEVELS, Level, Levels, Others, WEEK_WORDS, Week};
 use heatbus_control::setpoint::Policy;
-use heatbus_control::time::{Dst, TimeZone, Transition};
+use heatbus_control::time::{Dst, LocalTime, TimeZone, Transition};
 use heatbus_protocol::path::Path;
 use heatbus_protocol::units::DeciCelsius;
 use heatbus_registers::enums::{ActuatorType, PortMode, ZoneControl};
 use heatbus_registers::{Reg, coordinator as co};
 use heatbus_store::entries::{EntryError, Settings, Writer, read};
 
+use crate::changed::{By, Changed, Changes};
 use crate::hold::Hold;
 use crate::layout::Layout;
 use crate::name::Name;
@@ -85,6 +86,10 @@ pub struct Config {
 
 impl Config {
     /// Nothing set: every value at the firmware's default.
+    #[expect(
+        clippy::large_stack_arrays,
+        reason = "48 zones with their weeks, 17 KiB, which a coordinator holds in its static state; built once at boot"
+    )]
     pub const DEFAULT: Config = Config {
         ports: Ports::DEFAULT,
         manifold: Manifold::DEFAULT,
@@ -508,6 +513,9 @@ pub struct Zone {
     /// setting: nothing shows it but the unit, no parent passes it down,
     /// and it is in no backup.
     pub hold: Option<Hold>,
+    /// Where each of its levels was last changed from, and when
+    /// ([`crate::changed`]). No setting, as the hold is none.
+    pub changed: Changes,
     /// Which of [`Zone::SETTINGS`], and [`UNIT`], were set. Only those are
     /// stored; the others are at their defaults.
     pub set: Set,
@@ -726,6 +734,7 @@ impl Zone {
         control: ZoneControl::RoomUnit,
         duty_pct: 30,
         hold: None,
+        changed: Changes::NONE,
         set: Set::NONE,
     };
 
@@ -823,6 +832,7 @@ impl Zone {
             control: Zone::DEFAULT.control,
             duty_pct: Zone::DEFAULT.duty_pct,
             hold: None,
+            changed: Changes::NONE,
             set,
         })
     }
@@ -863,6 +873,47 @@ impl Zone {
     /// Whether Normal's temperature was set.
     pub const fn normal_set(&self) -> bool {
         self.set.contains(NORMAL)
+    }
+
+    /// The level in force at `now` (`None` while the time is not valid,
+    /// when it is Normal): the one a change of the setpoint for good
+    /// changes (§8.7).
+    pub fn level_in_force(&self, now: Option<LocalTime>) -> Level {
+        now.map_or(Level::NORMAL, |now| self.levels().applying(self.week.at(now)))
+    }
+
+    /// Give `level` the temperature `value`, as a change at the wall or a
+    /// command does (§8.7); whether it changed anything. A level that is
+    /// not in use takes none: its half hours are Normal's.
+    pub fn set_level(&mut self, level: Level, value: DeciCelsius) -> bool {
+        let Some(other) = usize::from(level.number()).checked_sub(1) else {
+            let changed = self.normal != value || !self.normal_set();
+            self.set_normal(value);
+            return changed;
+        };
+        match self.others.get_mut(other) {
+            Some(Some(held)) if *held != value => {
+                *held = value;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Note where its levels' temperatures were changed from, against the
+    /// zone as it was `before` the change: `changed` for each level with
+    /// another temperature, and nothing of one no longer in use. A source
+    /// that is not known has no time either.
+    pub fn note_levels(&mut self, before: &Zone, changed: Changed) {
+        let changed = if changed.by == By::Unknown { Changed::NEVER } else { changed };
+        let (was, is) = (before.levels(), self.levels());
+        for level in Level::all() {
+            match is.get(level) {
+                None => self.changed.note(level, Changed::NEVER),
+                Some(value) if was.get(level) != Some(value) => self.changed.note(level, changed),
+                Some(_) => {}
+            }
+        }
     }
 
     /// The zone's levels: Normal and the others.
@@ -943,6 +994,9 @@ impl Settings for Zone {
         if let Some(hold) = self.hold {
             w.put(stored::ZONE_HOLD, &hold.bytes())?;
         }
+        if self.changed != Changes::NONE {
+            w.put(stored::ZONE_LEVEL_CHANGES, &self.changed.bytes())?;
+        }
         if self.name.is_empty() { Ok(()) } else { w.put(stored::NAME, self.name.bytes()) }
     }
 
@@ -990,6 +1044,7 @@ impl Settings for Zone {
         }
         zone.take_drive(drive, drive_set);
         zone.hold = entries.get(stored::ZONE_HOLD).and_then(Hold::from_bytes);
+        zone.changed = entries.get(stored::ZONE_LEVEL_CHANGES).and_then(Changes::from_bytes).unwrap_or(Changes::NONE);
         if let Some(unit) = unit {
             zone.set_unit(unit);
         }
@@ -1020,6 +1075,7 @@ impl Settings for Zone {
             || (tag == stored::ZONE_LENGTHS && lengths(value).is_some())
             || (tag == stored::ZONE_CHANNELS_NO && channels_no(value).is_some())
             || (tag == stored::ZONE_HOLD && Hold::from_bytes(value).is_some())
+            || (tag == stored::ZONE_LEVEL_CHANGES && Changes::from_bytes(value).is_some())
             // Taken, so a save drops it.
             || tag == stored::RETIRED_ZONE_LOOP_LENGTH
     }
@@ -1303,7 +1359,12 @@ mod tests {
         // The hold running on its unit, kept for it.
         let held = Zone { hold: Some(Hold { value: DeciCelsius(160), end_utc_s: 851_000_000 }), ..limits };
         assert!(tags(&payload(|w| held.encode(w))).contains(&stored::ZONE_HOLD));
-        for zone in [Zone::DEFAULT, narrow(), limits, off, nowhere, duty, held] {
+        // Where a level was last changed from, and when.
+        let mut turned = limits;
+        turned.changed.note(Level::NORMAL, Changed { by: By::Wall, at_utc_s: Some(851_000_000) });
+        assert!(tags(&payload(|w| turned.encode(w))).contains(&stored::ZONE_LEVEL_CHANGES));
+        assert!(!tags(&payload(|w| limits.encode(w))).contains(&stored::ZONE_LEVEL_CHANGES), "none noted, none stored");
+        for zone in [Zone::DEFAULT, narrow(), limits, off, nowhere, duty, held, turned] {
             assert_eq!(Zone::from_payload(&payload(|w| zone.encode(w))), zone);
         }
     }

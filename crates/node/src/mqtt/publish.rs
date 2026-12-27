@@ -25,6 +25,7 @@ use super::Line;
 use super::command::{self, Command, Refused};
 use super::json::{self, Json};
 use crate::baseline::{self, Base, ZoneCommand};
+use crate::changed::By;
 use crate::config::{ZONES, Zone};
 use crate::coordinator::Coordinator;
 use crate::coordinator::tree::{self, Held, Node};
@@ -307,18 +308,20 @@ impl View<'_> {
 /// held on at the new temperature, to the end it had (owner, 17.12.2026);
 /// a hold asked for moments ago counts as running, and one ended moments
 /// ago as over, before the unit shows either ([`Coordinator::hold_asked`]).
-pub(crate) fn carry_out(c: &mut Coordinator, ports: &[Port], command: Command) -> Result<(), Refused> {
+pub(crate) fn carry_out(c: &mut Coordinator, ports: &[Port], command: Command, by: By) -> Result<(), Refused> {
     let done = |done: bool, why| if done { Ok(()) } else { Err(why) };
     match command {
         Command::Setpoint(k, command) => {
             let hold = c.hold_asked(k).unwrap_or_else(|| hold_left(c, ports, k));
-            let command = match (command, hold) {
-                (ZoneCommand::Set(value), Some(seconds)) => ZoneCommand::Hold { value, seconds },
-                (command, _) => command,
+            let taken = match (command, hold) {
+                (ZoneCommand::Set(value), Some(seconds)) => c.command(ports, k, ZoneCommand::Hold { value, seconds }),
+                // The level in force, for good, as a turn of the ring (§8.7).
+                (ZoneCommand::Set(value), None) => c.set_in_force(ports, k, value, by),
+                (command, _) => c.command(ports, k, command),
             };
-            done(c.command(ports, k, command), Refused::NoUnit)
+            done(taken, Refused::NoUnit)
         }
-        Command::Normal(k, value) => done(c.set_normal(k, value), Refused::Zone),
+        Command::Normal(k, value) => done(c.set_normal(k, value, by), Refused::Zone),
         Command::HomeAssistantOnline | Command::Nothing => Ok(()),
     }
 }
@@ -453,7 +456,7 @@ impl Publisher {
                 None
             }
             Ok(Command::Nothing) => None,
-            Ok(command) => carry_out(c, ports, command).err(),
+            Ok(command) => carry_out(c, ports, command, By::Mqtt).err(),
             Err(why) => Some(why),
         };
         if let Some(why) = refused
@@ -1088,9 +1091,9 @@ mod tests {
     use crate::poll::tests::{Line as Wire, bench};
     use crate::text::Text;
     use heatbus_control::levels;
+    use heatbus_control::levels::Level;
     use heatbus_control::time::{DAYS_1970_TO_2000, days_from_civil};
     use heatbus_protocol::units::DeciCelsius;
-    use heatbus_registers::bits::down_pending;
     use heatbus_registers::enums::{Command as Cmd, PortMode};
     use serde_json::Value;
 
@@ -1283,8 +1286,11 @@ mod tests {
         p.connected();
         drain(&mut p, &c, &ports, 1_500);
 
+        // The thermostat's setpoint is the level in force, for good (§8.7).
         p.take(&mut c, &ports, "heatbus/zone/0/setpoint/set", b"22.5", false);
-        assert_eq!(c.down_pending(&ports, 1_500) & down_pending::SETPOINT, down_pending::SETPOINT, "on its way");
+        let zone = &c.config().zones[0];
+        assert_eq!(zone.normal, DeciCelsius(225));
+        assert_eq!(zone.changed.of(Level::NORMAL).by, By::Mqtt);
         c.advance(2_000, &mut ports);
         assert_eq!(
             ports[0].room_unit_mut().unwrap().pending(2_000).bits() & heatbus_registers::bits::pending_flags::SETPOINT,

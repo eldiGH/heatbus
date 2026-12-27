@@ -615,6 +615,13 @@ The owner found "Normally" in the Heating card not clear: nothing said what that
 - **The source's words:** `normal` reads "as normal" beside the target, where `manual` read "set by hand".
 - **A backup** from before that names a room's mode is read (`lib/backup.ts`): `manual` gives Normal all week with the levels kept, `auto` nothing; the page writes none.
 
+## A level changed for good, and where from, as built (27.12.2026; levels' task 5, the choices are proposals)
+
+- **"Heat to" changes the level in force, for good** (the root's `setpoint`, `regulation.md`): in a room whose week has other levels a press no longer starts a hold until the week's next change. The lines' words did not change (`lib/lines.ts`).
+- **Where each level was last changed from** comes with the week the page reads (`read_week`'s `changed`: Normal's first, each `["wall", "2026-12-27T20:14:05Z"]`, the time `null` where the root's clock was not set, or `null` for nothing noted; sources `wall`, `page`, `mqtt`, `bus`). Under the levels of the week's card, a line for each level of which anything is noted: its colour, "Normal" or its temperature, "changed at the wall, 21:14", with the day where that is not today (`lib/week.ts`: `decodeChanges`, `changeWords`). Its simplest form: no history, and nothing of a hold yet.
+- **The zone's `week` number** moves also when a level's temperature or what is noted of it changes (`Coordinator::levels_version`), which a change at the wall does without moving `schedule_version`: the page reads the week again, as it does for a week changed elsewhere.
+- **Left as it was:** a hold started within a minute of a change takes that change for its own only where the change was of the normal temperature (`Before`); after a press in a room whose week has other levels, "2 h" holds the new temperature and the level keeps it.
+
 ## The page as an app on the phone (PWA) (24.12.2026; decided with the owner, built the same day)
 
 The owner wants the page installed on the phone, opening from the home screen in a window of its own, with a proper page when the root cannot be reached. Decided 24.12.2026: a manifest, **the full icon set**, and a service worker for the offline page alone; no notifications (they need a push service on the internet, and Home Assistant does that better). The owner's root on the bench is behind a proxy with a certificate browsers trust, reachable from the owner's network only, so what stood in the way is out of it: a browser installs no page behind a certificate warning and refuses it a service worker. Under the root's self-signed certificate the page stays as it is today.
