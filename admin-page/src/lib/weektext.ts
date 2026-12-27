@@ -11,7 +11,19 @@
 //     sat,sun 08:00-24:00 1   # comments are skipped
 
 import { Fault } from './values.ts';
-import { BLANK, CELLS, DAYS, DAY_CELLS, LEVELS, NORMAL, type Week, clockOf, levelsInUse, periods } from './week.ts';
+import {
+  BLANK,
+  CELLS,
+  DAYS,
+  DAY_CELLS,
+  LEVELS,
+  NORMAL,
+  type Shape,
+  type Week,
+  clockOf,
+  levelsInUse,
+  periods,
+} from './week.ts';
 
 /** The days' names, Monday first. */
 const NAMES = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
@@ -19,11 +31,16 @@ const NAMES = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
 /** `week` as text: a line a level in use, then a line a day that has anything. */
 export function showWeek(week: Week): string {
   const levels = levelsInUse(week).map((level) => `level ${level} ${(week.levels[level - 1] ?? 0).toFixed(1)}\n`);
+  return levels.join('') + showShape(week);
+}
+
+/** Which level applies when in `week`, as text, a line a day that has anything: a week that rooms share. */
+export function showShape(week: Shape): string {
   const days = Array.from({ length: DAYS }, (_, day) => {
     const ranges = periods(week, day).map((p) => `${clockOf(p.from)}-${clockOf(p.to)} ${p.level}`);
     return ranges.length === 0 ? '' : `${NAMES[day] ?? ''} ${ranges.join('  ')}\n`;
   });
-  return [...levels, ...days].join('');
+  return days.join('');
 }
 
 /** The days of `mon-fri`, `sat,sun`, `wed` or `all`, Monday as 0; `null` where it is none. */
@@ -54,6 +71,24 @@ function temperature(value: string): number | null {
 
 /** The week in `text`, of `what`; a `Fault` where it is none. */
 export function readWeek(what: string, text: string): Week {
+  const week = readLines(what, text);
+  const bare = week.cells.find((level) => level !== NORMAL && (week.levels[level - 1] ?? null) === null);
+  if (bare === undefined) return week;
+  throw new Fault(`${what}: the week’s level ${bare} has no temperature: add “level ${bare} …”.`);
+}
+
+/** The week that rooms share in `text`, of `what`: levels alone, a temperature being each room's; a `Fault` where it is
+ * none. */
+export function readShape(what: string, text: string): Shape {
+  const { cells, levels } = readLines(what, text);
+  if (levels.some((value) => value !== null)) {
+    throw new Fault(`${what}: a week that rooms share names levels alone: the temperatures are each room’s.`);
+  }
+  return { cells };
+}
+
+/** What the lines of `text` say, whether each level they name has a temperature or not. */
+function readLines(what: string, text: string): Week {
   const cells = [...BLANK.cells];
   const levels = [...BLANK.levels];
   for (const whole of text.split('\n')) {
@@ -97,8 +132,5 @@ export function readWeek(what: string, text: string): Week {
       }
     }
   }
-  const bare = cells.find((level) => level !== NORMAL && (levels[level - 1] ?? null) === null);
-  if (bare !== undefined)
-    throw new Fault(`${what}: the week’s level ${bare} has no temperature: add “level ${bare} …”.`);
   return { cells, levels };
 }

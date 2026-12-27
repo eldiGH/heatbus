@@ -9,6 +9,8 @@ import { type Route, href } from './route.ts';
 import type { RoomForm } from './settings.ts';
 import { device, zone } from './testing.ts';
 import { EMPTY, type House } from './tree.ts';
+import { type WeekState, painted, withLevel } from './week.ts';
+import type { SharedShape } from './shared.ts';
 
 const GLASS: Glass = {
   language: 'polish',
@@ -267,4 +269,62 @@ test('what was set waits for the devices it is for, and says which does not answ
   assert.equal(arrival(stale('1'), '5', true).kind, 'there', 'a device’s own');
   assert.equal(arrival(stale('5', 'coordinator'), '5', true).kind, 'waits');
   assert.match(why(stale('5', 'coordinator'), 1) ?? '', /Coordinator does not answer/);
+});
+
+const NO_WEEKS = Array.from({ length: 7 }, () => null);
+const CELLS = '1'.repeat(12) + '0'.repeat(324);
+
+test('a room that follows a shared week goes on following it as its temperatures change', async () => {
+  const b = bench();
+  b.drafts.feed(house({ weeks: [{ name: 'Nights', shape: 0, rooms: [0] }, ...NO_WEEKS] }), true);
+  const week = b.drafts.week(0);
+  b.answers.shift()?.({ kind: 'done', cells: CELLS, levels: [18, null, null, null, null, null, null] });
+  await b.settle();
+  let shown: WeekState | null = null;
+  week.subscribe((now) => (shown = now))();
+  const saved = (shown as WeekState | null)?.saved;
+  assert.ok(saved);
+  week.edit(withLevel(saved, 1, 17));
+  void week.save();
+  assert.deepEqual(b.asked.at(-1), { type: 'follow', zone: 0, week: 0, level_1: 17 });
+  b.answers.shift()?.({ kind: 'done' });
+  await b.settle();
+  // Painted, it is the room's own.
+  week.edit(painted(withLevel(saved, 1, 17), 3, 0, 4, 1));
+  void week.save();
+  assert.equal(b.asked.at(-1)?.type, 'week');
+});
+
+test('a shared week is a draft of its own page, read again as its shape or its name changes', async () => {
+  const b = bench();
+  const weeks = (name: string, shape: number) => house({ weeks: [{ name, shape, rooms: [] }, ...NO_WEEKS] });
+  b.drafts.feed(weeks('Nights', 0), true);
+  const week = b.drafts.sharedWeek(0);
+  const answer = async () => {
+    b.answers.shift()?.({ kind: 'done', cells: CELLS });
+    await b.settle();
+  };
+  const state = () => {
+    let shown: WeekState<SharedShape> | null = null;
+    week.subscribe((now) => (shown = now))();
+    return shown as WeekState<SharedShape> | null;
+  };
+  await answer();
+  assert.equal(state()?.saved?.name, 'Nights');
+  b.drafts.feed(weeks('Dark', 0), true);
+  await answer();
+  const saved = state()?.saved;
+  assert.equal(saved?.name, 'Dark');
+  week.edit({ ...saved, name: 'Darker' });
+  assert.deepEqual(b.unsaved(), ['#/weeks/1']);
+  assert.equal(pageName(weeks('Dark', 0), { view: 'week', week: 0 }), 'Dark');
+  void week.save();
+  assert.equal(b.asked.at(-1)?.type, 'shared_week');
+  b.answers.shift()?.({ kind: 'done' });
+  await b.settle();
+  assert.deepEqual(state()?.said, { kind: 'there' }, 'with no room on it, it goes nowhere');
+  // Taken away elsewhere, nothing is left to save it to.
+  week.edit({ ...saved, name: 'Night' });
+  b.drafts.feed(house({ weeks: [null, ...NO_WEEKS] }), true);
+  assert.deepEqual(b.unsaved(), []);
 });

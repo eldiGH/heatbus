@@ -12,14 +12,16 @@ use std::time::{Duration, Instant};
 use heatbus::backup::{self, Backup, BoardBackup};
 use heatbus::net::Network;
 use heatbus::{cert, setting};
+use heatbus_control::levels::Week;
 use heatbus_modbus_cli::{Master, week};
-use heatbus_node::config::{self, Actuators, Config, Zone};
+use heatbus_node::config::{self, Actuators, Config, ZONES, Zone};
 use heatbus_node::coordinator::{Board, Coordinator};
 use heatbus_node::errors::Condition;
 use heatbus_node::layout::Layout;
 use heatbus_node::name::Name;
 use heatbus_node::network;
 use heatbus_node::safe_mode::Guarded;
+use heatbus_node::shared_weeks::{SharedWeek, WEEKS};
 use heatbus_node_sim::house::House;
 use heatbus_protocol::path::Path;
 use heatbus_protocol::pdu::Request;
@@ -215,6 +217,13 @@ fn configure(net: &mut Network) {
     layout.set_group(0, Name::of("Ground floor").unwrap(), &[3, 0]).unwrap();
     layout.set_group(1, Name::of("Piętro").unwrap(), &[47]).unwrap();
     net.set_layout(&layout).unwrap();
+    // Those from the start in other places, one of them taken away.
+    let shape = week::parse_shape("mon-fri 06:30-08:00 3\nsat,sun 22:00-06:00 7").unwrap();
+    net.set_shared_week(0, &SharedWeek::NONE).unwrap();
+    net.set_shared_week(4, &SharedWeek { name: Name::of("Ours").unwrap(), week: shape }).unwrap();
+    for (k, i) in [(0, 4), (5, 1), (47, 4)] {
+        net.follow_week(k, Some(i)).unwrap();
+    }
 }
 
 /// A backup as a file holds it.
@@ -236,6 +245,9 @@ fn a_restore_makes_another_coordinator_the_same_though_the_line_loses_replies() 
     let mut old = Layout::DEFAULT;
     old.set_group(4, Name::of("Old").unwrap(), &[0, 9]).unwrap();
     net.set_layout(&old).unwrap();
+    // Zones that follow other weeks there, one of which follows none in the file.
+    net.follow_week(5, Some(0)).unwrap();
+    net.follow_week(9, Some(1)).unwrap();
     to.drop_replies(co::ZONE_UNIT.addr, 1);
     backup::restore(&mut net, &Backup::parse(&text).unwrap(), |_| {}).unwrap();
     let (from, to) = (from.config(), to.config());
@@ -243,6 +255,15 @@ fn a_restore_makes_another_coordinator_the_same_though_the_line_loses_replies() 
     assert_eq!(from.network, to.network);
     assert_eq!(from.layout, to.layout);
     assert_eq!(from.layout.group_of(47), Some(1));
+    // The weeks that rooms share are the same, though not in the same places.
+    let shared = |config: &Config| {
+        let weeks =
+            (0..WEEKS).filter_map(|i| Some((*config.shared_weeks.get(i)?, config.shared_weeks.zones(i).collect())));
+        weeks.collect::<Vec<(SharedWeek, Vec<usize>)>>()
+    };
+    let wanted = shared(&from);
+    assert_eq!(wanted, shared(&to));
+    assert_eq!(wanted.iter().map(|(_, zones)| &zones[..]).collect::<Vec<_>>(), [&[5][..], &[0, 47]]);
     assert_eq!((from.manifold.min_open_dm, to.manifold.min_open_dm), (300, 300));
     for (k, (from, to)) in from.zones.iter().zip(&to.zones).enumerate() {
         assert_eq!(from, to, "zone {k}");
@@ -277,6 +298,10 @@ fn a_mistake_anywhere_in_the_file_is_found_before_anything_is_written() {
         "[[group]]\nname = \"\"\n",
         "[[group]]\nname = \"Up\"\nzones = [48]\n",
         "[[group]]\nname = \"Up\"\nzones = [1]\n[[group]]\nname = \"Down\"\nzones = [2, 1]\n",
+        "[[shared_week]]\nname = \"\"\n",
+        "[[shared_week]]\nname = \"Home\"\nweek = \"mon 06:00-08:00 21.0\"\n",
+        "[[shared_week]]\nname = \"Home\"\nzones = [48]\n",
+        "[[shared_week]]\nname = \"Home\"\nzones = [1]\n[[shared_week]]\nname = \"Away\"\nzones = [1]\n",
         "[ports.9]\nmode = \"room_unit\"\n",
         "[[board]]\npath = \"0\"\nmin_open = \"30 m\"\n",
         "[[board]]\npath = \"1\"\nmin_open = \"far\"\n",
@@ -288,6 +313,59 @@ fn a_mistake_anywhere_in_the_file_is_found_before_anything_is_written() {
         assert_eq!(rig.config(), before, "{text}");
     }
     assert!(before.house != config::House::DEFAULT && before.zones[0] != Zone::DEFAULT);
+}
+
+/// A house with no week for rooms to share is backed up as such, and a file
+/// from before there were any takes none away, but each room's week is then
+/// its own.
+#[test]
+fn a_backup_says_where_no_week_is_shared_and_an_older_one_says_nothing() {
+    let rig = Rig::start();
+    let mut net = rig.net();
+    configure(&mut net);
+    let mut backup = backup::take(&mut net, |_| {}).unwrap().backup;
+    let weeks = (0..WEEKS).filter_map(|i| rig.config().shared_weeks.get(i).copied()).collect::<Vec<_>>();
+    let shape = rig.config().zones[47].week;
+    backup.shared_weeks = None;
+    let older = Backup::parse(&toml::to_string(&backup).unwrap()).unwrap();
+    assert_eq!(older.shared_weeks, None);
+    backup::restore(&mut net, &older, |_| {}).unwrap();
+    let held = rig.config();
+    assert_eq!((0..WEEKS).filter_map(|i| held.shared_weeks.get(i).copied()).collect::<Vec<_>>(), weeks);
+    assert!((0..ZONES).all(|k| held.shared_weeks.followed_by(k).is_none()));
+    assert_ne!(held.zones[47].week, shape, "the file's own");
+    backup.shared_weeks = Some(Vec::new());
+    let none = Backup::parse(&toml::to_string(&backup).unwrap()).unwrap();
+    assert_eq!(none.shared_weeks, Some(Vec::new()));
+    backup::restore(&mut net, &none, |_| {}).unwrap();
+    assert!((0..WEEKS).all(|i| rig.config().shared_weeks.get(i).is_none()));
+    assert_eq!(backup::take(&mut net, |_| {}).unwrap().backup.shared_weeks, Some(Vec::new()));
+}
+
+/// Weeks that change places, and a level taken out of use in a room that
+/// follows one before and after: the rooms end on the file's.
+#[test]
+fn weeks_that_change_places_are_restored_with_their_rooms() {
+    let rig = Rig::start();
+    let mut net = rig.net();
+    let levels = |text: &str| week::parse(text).unwrap();
+    net.set_week(2, &levels("level 1 18.0")).unwrap();
+    net.set_week(3, &levels("level 1 17.0\nlevel 2 21.0")).unwrap();
+    net.follow_week(2, Some(1)).unwrap();
+    net.follow_week(3, Some(0)).unwrap();
+    let wanted = Backup::parse(&file(&mut net)).unwrap();
+    let nights = rig.config().shared_weeks.get(0).copied().unwrap();
+    let working = rig.config().shared_weeks.get(1).copied().unwrap();
+    net.set_shared_week(0, &working).unwrap();
+    net.set_shared_week(1, &nights).unwrap();
+    net.set_week(2, &(levels("level 1 18.0\nlevel 2 19.0").0, nights.week)).unwrap();
+    net.follow_week(4, Some(1)).unwrap();
+    backup::restore(&mut net, &wanted, |_| {}).unwrap();
+    let held = rig.config();
+    assert_eq!([2, 3, 4].map(|k| held.shared_weeks.followed_by(k)), [Some(1), Some(0), None]);
+    assert_eq!([2, 3, 4].map(|k| held.zones[k].week), [working.week, nights.week, Week::NORMAL]);
+    assert_eq!([2, 3].map(|k| held.zones[k].others[1].map(|level| level.0)), [None, Some(210)]);
+    assert_eq!(backup::take(&mut net, |_| {}).unwrap().backup, wanted);
 }
 
 #[test]

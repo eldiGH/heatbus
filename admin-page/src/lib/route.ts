@@ -3,6 +3,7 @@
 // gives each an address the browser's back button and a bookmark keep
 // (docs/notes/admin-page.md, "The structure").
 
+import { SHARED_WEEKS } from './shared.ts';
 import { hops, parent } from './tree.ts';
 
 /** The page's sections, as its navigation lists them. */
@@ -11,13 +12,15 @@ export const SECTIONS = ['rooms', 'devices', 'settings'] as const;
 /** One of the page's sections. */
 export type Section = (typeof SECTIONS)[number];
 
-/** A view of the page: a section's overview, or one room's or one device's page. */
+/** A view of the page: a section's overview, or one room's page, one device's, or that of one week that rooms share,
+ * by its place. */
 export type Route =
   | { view: 'rooms' }
   | { view: 'room'; zone: number }
   | { view: 'devices' }
   | { view: 'device'; path: string }
-  | { view: 'settings' };
+  | { view: 'settings' }
+  | { view: 'week'; week: number };
 
 /** The view a fragment names; the rooms for none, and for one that names nothing. */
 export function parse(hash: string): Route {
@@ -33,6 +36,11 @@ export function parse(hash: string): Route {
     case 'devices':
       if (item === undefined) return { view: 'devices' };
       return hops(item) ? { view: 'device', path: item } : { view: 'devices' };
+    case 'weeks': {
+      // As a zone's, from 1; the settings list them.
+      const n = item !== undefined && /^[1-9]\d?$/.test(item) ? Number(item) : null;
+      return n === null || n > SHARED_WEEKS ? { view: 'settings' } : { view: 'week', week: n - 1 };
+    }
     case 'updates':
       // A section of its own until 22.12.2026, in bookmarks since.
       return { view: 'devices' };
@@ -51,6 +59,8 @@ export function href(route: Route): string {
       return `#/rooms/${route.zone + 1}`;
     case 'device':
       return `#/devices/${route.path}`;
+    case 'week':
+      return `#/weeks/${route.week + 1}`;
     case 'rooms':
     case 'devices':
     case 'settings':
@@ -65,6 +75,8 @@ export function sectionOf(route: Route): Section {
       return 'rooms';
     case 'device':
       return 'devices';
+    case 'week':
+      return 'settings';
     case 'rooms':
     case 'devices':
     case 'settings':
@@ -81,6 +93,8 @@ function place(route: Route): readonly number[] {
     case 'device':
       // The root, whose path has no ports, first.
       return [section, 0, ...(hops(route.path) ?? [])];
+    case 'week':
+      return [section, route.week];
     case 'rooms':
     case 'devices':
     case 'settings':
@@ -101,9 +115,10 @@ export function direction(from: Route, to: Route): -1 | 0 | 1 {
   return 0;
 }
 
-/** The name of the room or device whose page `route` is, for what its row or tile shares with it; `null` for a list. */
+/** The name of the room, device or shared week whose page `route` is, for what its row or tile shares with it; `null` for a list. */
 export function itemOf(route: Route): string | null {
   if (route.view === 'room') return `room-${route.zone}`;
+  if (route.view === 'week') return `week-${route.week}`;
   return route.view === 'device' ? `device-${route.path}` : null;
 }
 
@@ -115,6 +130,7 @@ export function opened(from: Route, to: Route): string | null {
   const [list, item] = direction(from, to) > 0 ? [from, to] : [to, from];
   const listed =
     (item.view === 'room' && list.view === 'rooms') ||
+    (item.view === 'week' && list.view === 'settings') ||
     (item.view === 'device' &&
       (list.view === 'devices' || (list.view === 'device' && parent(item.path) === list.path)));
   return listed ? itemOf(item) : null;

@@ -5,6 +5,7 @@
 
 import type { Nearby } from './nearby.ts';
 import { type Layout, decodeLayout } from './layout.ts';
+import { type SharedWeeks, decodeSharedWeeks } from './shared.ts';
 
 /** The first message, when the feed opens. */
 export interface Hello {
@@ -362,6 +363,12 @@ export interface Away {
   waiting: readonly number[];
 }
 
+/** The weeks that rooms share (§8.7, `lib/shared.ts`): as the feed opens, and when they change. */
+export interface Weeks {
+  type: 'weeks';
+  weeks: SharedWeeks;
+}
+
 /** What the page is served under (`lib/certificate.ts`): as the feed opens, and when it changes. */
 export interface Certificate {
   type: 'certificate';
@@ -425,6 +432,7 @@ export type Message =
   | Mqtt
   | Certificate
   | Away
+  | Weeks
   | Gone
   | Result
   | Unknown;
@@ -962,6 +970,10 @@ export function parse(text: string): Message | null {
       return certificate(m);
     case 'away':
       return away(m);
+    case 'weeks': {
+      const weeks = decodeSharedWeeks(m.weeks);
+      return weeks && { type: 'weeks', weeks };
+    }
     case 'result': {
       const { id, error, cells, levels, changed, networks: found } = m;
       const known = ['type', 'id', 'error', 'cells', 'levels', 'changed', 'networks'];

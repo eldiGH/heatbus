@@ -95,7 +95,8 @@ const _: () = {
 enum Week {
     /// Normal alone: its setpoint all week.
     Empty,
-    /// 2.0 °C under Normal from 22:00 to 06:00.
+    /// 2.0 °C under Normal from 22:00 to 06:00, by the week "Nights" that
+    /// rooms share.
     Night,
     /// 2.0 °C under Normal but for 06:00 to 08:00 and
     /// 17:00 to 22:00.
@@ -130,6 +131,10 @@ const OTHER_TYPE: &str = "Guest room";
 /// 0.1 m.
 const MIN_OPEN_DM: u16 = 300;
 const CHILD_MIN_OPEN_DM: u16 = 200;
+
+/// The place of the firmware's own shared week that is the night of
+/// [`Week::Night`], which those rooms follow.
+const NIGHTS: usize = 0;
 
 /// How far below a zone's manual setpoint its night's level is, 0.1 °C.
 const SETBACK: i16 = 20;
@@ -457,8 +462,14 @@ impl House {
         let mut own_child = Config::DEFAULT;
         own_child.manifold.min_open_dm = CHILD_MIN_OPEN_DM;
         let units = own + below;
+        let mut root = Coordinator::new(board, with_ports(root, &root_modes));
+        for (k, room) in ROOMS.iter().enumerate() {
+            if room.week == Week::Night && !no_room.contains(&k) {
+                root.follow_week(k, Some(NIGHTS), &[None; levels::LEVELS - 1], By::Page);
+            }
+        }
         let mut house = House {
-            root: Coordinator::new(board, with_ports(root, &root_modes)),
+            root,
             root_ports: pollers(&root_modes),
             child: Coordinator::new(board, with_ports(own_child, &child_modes)),
             child_ports: pollers(&child_modes),

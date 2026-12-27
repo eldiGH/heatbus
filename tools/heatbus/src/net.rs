@@ -20,6 +20,7 @@ use heatbus_node::name::{NAME_REGISTERS, Name};
 use heatbus_node::network;
 use heatbus_node::network::ca::{self, CA_BYTES, Ca};
 use heatbus_node::outputs::ValveTest;
+use heatbus_node::shared_weeks::{self, SharedWeek, WEEKS};
 use heatbus_protocol::Exception;
 use heatbus_protocol::master::MasterError;
 use heatbus_protocol::path::Path;
@@ -734,6 +735,54 @@ impl Network {
         Ok(())
     }
 
+    /// The weeks that rooms share and which zone follows which (§8.7);
+    /// `None` where the coordinator's release has none.
+    pub fn shared_weeks(&mut self) -> Result<Option<SharedWeeksPage>> {
+        let m = &mut self.master;
+        if if_there(read(m, shared_weeks::PAGE, 1))?.is_none() {
+            return Ok(None);
+        }
+        let mut page = SharedWeeksPage { weeks: [None; WEEKS], follows: [None; ZONES] };
+        for (i, week) in (0u16..).zip(&mut page.weeks) {
+            write_words(m, shared_weeks::PAGE, &[i]).context("choosing a week that rooms share")?;
+            let words = read(m, shared_weeks::PAGE + 1, u16::try_from(shared_weeks::PAGE_LEN - 1)?)?;
+            let read = SharedWeek::from_words(&words).ok_or_else(|| anyhow!("shared week {i} is not valid"))?;
+            *week = Some(read).filter(|read| *read != SharedWeek::NONE);
+        }
+        let follows = read(m, shared_weeks::FOLLOWS, u16::try_from(ZONES)?)?;
+        for (follows, &word) in page.follows.iter_mut().zip(&follows) {
+            *follows = shared_weeks::followed(word);
+        }
+        Ok(Some(page))
+    }
+
+    /// Make shared week `i` `week`, [`SharedWeek::NONE`] to take it away:
+    /// the zones that follow it take its shape.
+    pub fn set_shared_week(&mut self, i: usize, week: &SharedWeek) -> Result<()> {
+        let mut words = vec![u16::try_from(i)?];
+        words.extend(week.words());
+        write_words(&mut self.master, shared_weeks::PAGE, &words)
+            .with_context(|| format!("writing the shared week {:?}", week.name.as_str()))
+    }
+
+    /// Have zone `k` follow shared week `i`, whose shape becomes its own, or
+    /// none, where it keeps the week it has.
+    pub fn follow_week(&mut self, k: u16, i: Option<usize>) -> Result<()> {
+        let word = u16::try_from(i.map_or(0, |i| i + 1))?;
+        write_words(&mut self.master, shared_weeks::FOLLOWS + k, &[word])
+            .with_context(|| format!("having zone {k} follow a shared week"))
+    }
+
+    /// The name of the shared week zone `k` follows; `None` for none.
+    pub fn followed_week(&mut self, k: u16) -> Result<Option<Name>> {
+        let m = &mut self.master;
+        let word = if_there(read(m, shared_weeks::FOLLOWS + k, 1))?.and_then(|words| shared_weeks::followed(words[0]));
+        let Some(i) = word else { return Ok(None) };
+        write_words(m, shared_weeks::PAGE, &[u16::try_from(i)?]).context("choosing a week that rooms share")?;
+        let words = read(m, shared_weeks::PAGE + 1, u16::try_from(NAME_REGISTERS)?)?;
+        Ok(Name::EMPTY.written(0, &words))
+    }
+
     /// Drop the admin page's HTTPS key: the root makes a new key and
     /// certificate.
     pub fn renew_certificate(&mut self) -> Result<()> {
@@ -779,6 +828,15 @@ fn if_there<T>(read: Result<T>) -> Result<Option<T>> {
 /// Registers a request of the owner's certificate takes: within a read's
 /// and a write's most (125, 123).
 const CA_READ: usize = 120;
+
+/// The weeks that rooms share, as the root holds them (§8.7).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SharedWeeksPage {
+    /// Each by its place; `None` where there is none.
+    pub weeks: [Option<SharedWeek>; WEEKS],
+    /// The place of the one each zone follows.
+    pub follows: [Option<usize>; ZONES],
+}
 
 /// The root's network settings and where its network stands (§4.9).
 #[derive(Clone, Debug, PartialEq, Eq)]

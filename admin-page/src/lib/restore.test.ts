@@ -8,12 +8,15 @@ import { type Command, type Outcome, encode } from './control.ts';
 import { decodeLayout } from './layout.ts';
 import { type Board, type PortMode, channelsIn, lengthsOf } from './messages.ts';
 import { Backups, stepsTo } from './restore.ts';
+import { SHARED_WEEKS, followCommand } from './shared.ts';
 import { device } from './testing.ts';
 import { EMPTY, type House } from './tree.ts';
 import { HOUSE, type Value, ZONE } from './values.ts';
-import { BLANK, decodeWeek, sameWeek } from './week.ts';
+import { BLANK, type Week, decodeWeek, painted, sameWeek, withLevel } from './week.ts';
 
 const SHARED = readFileSync(new URL('../../../tools/heatbus/tests/data/house.toml', import.meta.url), 'utf8');
+
+const LEVELS = ['level_1', 'level_2', 'level_3', 'level_4', 'level_5', 'level_6', 'level_7'] as const;
 
 /** The page a certificate is read in. */
 const CA_PAGE = 480;
@@ -75,6 +78,10 @@ class Root {
     return {
       ...EMPTY,
       layout: this.held.groups,
+      weeks: Array.from({ length: SHARED_WEEKS }, (_, i) => {
+        const week = this.held.shared?.find(({ at }) => at === i);
+        return week ? { name: week.name, shape: 0, rooms: week.zones } : null;
+      }),
       boards: new Map([
         board('root', ports, this.held.minOpen),
         ...[...this.boards].map(([path, metres]) => board(path, [], metres)),
@@ -115,6 +122,10 @@ class Root {
         const zone = zones.find(({ number }) => number === command.zone);
         const week = zone?.week ?? BLANK;
         return { kind: 'done', cells: week.cells.join(''), levels: week.levels };
+      }
+      case 'read_shared_week': {
+        const week = this.held.shared?.find(({ at }) => at === command.week);
+        return week ? { kind: 'done', cells: week.cells.join('') } : { kind: 'refused', reason: 'invalid_payload' };
       }
       case 'read_zone': {
         const zone = zones.find(({ number }) => number >= command.zone);
@@ -174,6 +185,20 @@ class Root {
         zones: zones.filter((z) => writeBackup({ ...EMPTIED, zones: [z] }).includes('\n', 21)),
       };
     };
+    const follows = (number: number) => this.held.shared?.find(({ zones }) => zones.includes(number))?.at ?? null;
+    const shape = (at: number) => {
+      const week = this.held.shared?.find((week) => week.at === at);
+      assert.ok(week, `no shared week at ${at}`);
+      return week.cells;
+    };
+    const follow = (number: number, to: number | null) => {
+      const without = (zones: readonly number[]) => zones.filter((k) => k !== number);
+      const shared = (this.held.shared ?? []).map((week) => ({
+        ...week,
+        zones: [...without(week.zones), ...(week.at === to ? [number] : [])].sort((a, b) => a - b),
+      }));
+      this.held = { ...this.held, shared };
+    };
     const network = (change: Partial<Config['network']>) => {
       this.held = { ...this.held, network: { ...this.held.network, ...change } };
     };
@@ -201,19 +226,43 @@ class Root {
         });
         break;
       }
-      case 'week':
-        put(command.zone, {
-          week: decodeWeek(command.cells, [
-            command.level_1 ?? null,
-            command.level_2 ?? null,
-            command.level_3 ?? null,
-            command.level_4 ?? null,
-            command.level_5 ?? null,
-            command.level_6 ?? null,
-            command.level_7 ?? null,
-          ]),
-        });
+      case 'week': {
+        const week = decodeWeek(
+          command.cells,
+          LEVELS.map((level) => command[level] ?? null),
+        );
+        assert.ok(week);
+        put(command.zone, { week });
+        // Another than the shared one's: its own.
+        const at = follows(command.zone);
+        if (at !== null && command.cells !== shape(at).join('')) follow(command.zone, null);
         break;
+      }
+      case 'follow': {
+        const { week: at, zone: number } = command;
+        follow(number, at);
+        const own = zone(number).week;
+        const levels = LEVELS.map((level, i) =>
+          command[level] === undefined ? (own.levels[i] ?? null) : command[level],
+        );
+        const cells = at === null ? own.cells : shape(at);
+        put(number, { week: decodeWeek(cells.join(''), levels) });
+        break;
+      }
+      case 'shared_week': {
+        const { week: at, cells = '' } = command;
+        const name = text(command.name).replaceAll('\0', '');
+        const before = this.held.shared?.find((week) => week.at === at);
+        const zones = before?.zones ?? [];
+        const others = this.held.shared?.filter((week) => week.at !== at) ?? [];
+        const week = { at, name, cells: Array.from(cells, Number), zones };
+        this.held = {
+          ...this.held,
+          shared: (name === '' ? others : [...others, week]).sort((a, b) => a.at - b.at),
+        };
+        if (name !== '') for (const k of zones) put(k, { week: decodeWeek(cells, zone(k).week.levels) });
+        break;
+      }
       case 'layout':
         this.held = { ...this.held, groups: decodeLayout(command.layout) ?? [] };
         break;
@@ -358,6 +407,92 @@ test('only what differs is sent, and what is set but not in the file goes back t
       { type: 'board_settings', path: '2-1', name: none },
     ],
   );
+});
+
+/** `week` with its Monday morning on `level`. */
+function monday(week: Week, level: number): Week {
+  return painted(week, 0, 12, 16, level);
+}
+
+/** A house with the weeks "A", its Monday morning on level 1, and "B", on level 2, at places 0 and 3; zones 2 and 5
+ * follow A, zone 6 B, each with levels 1 and 2. */
+function sharing(): Config {
+  const own = withLevel(withLevel(BLANK, 1, 18), 2, 23);
+  const [a, b] = [monday(own, 1), monday(own, 2)];
+  return {
+    ...blank(),
+    shared: [
+      { at: 0, name: 'A', cells: a.cells, zones: [2, 5] },
+      { at: 3, name: 'B', cells: b.cells, zones: [6] },
+    ],
+    zones: [
+      { ...noZone(2), week: a },
+      { ...noZone(5), week: a },
+      { ...noZone(6), week: b },
+    ],
+  };
+}
+
+test('weeks that rooms share are restored with their rooms, whatever the root held', async () => {
+  const wanted = sharing();
+  const others: Config[] = [
+    { ...wanted, shared: [], zones: [] },
+    // The places the other way round, and the rooms on the other.
+    {
+      ...wanted,
+      shared: (wanted.shared ?? [])
+        .map((week) => ({ ...week, at: 3 - week.at, zones: week.at === 0 ? [6, 7] : [5] }))
+        .reverse(),
+      zones: [...wanted.zones.slice(1), { ...noZone(7), week: monday(withLevel(BLANK, 1, 19), 1) }],
+    },
+    wanted,
+  ];
+  for (const held of others) {
+    const root = new Root(held);
+    await root.choose(writeBackup(wanted));
+    await root.backups.restore();
+    assert.deepEqual(root.backups.state, { kind: 'restored', notes: [] }, root.failure);
+    assert.equal(writeBackup(root.held), writeBackup(wanted));
+    assert.equal((await root.choose(writeBackup(wanted))).changes, 0);
+  }
+});
+
+test('the same shared weeks keep their places, and only what a room has otherwise is sent', () => {
+  const held = sharing();
+  const wanted = config(writeBackup(held));
+  assert.deepEqual(
+    wanted.shared?.map(({ at }) => at),
+    [0, 1],
+    'a file has no places',
+  );
+  assert.deepEqual(stepsTo(held, wanted), []);
+  const zones = wanted.zones.map((zone) => (zone.number === 6 ? { ...zone, week: withLevel(zone.week, 2, 24) } : zone));
+  const all = [18, 24, null, null, null, null, null];
+  assert.deepEqual(
+    stepsTo(held, { ...wanted, zones }).map(({ command }) => command),
+    [followCommand(6, 3, new Map(all.map((value, i) => [i + 1, value])))],
+  );
+});
+
+test('a file from before rooms shared weeks takes none away, and gives each room its week as its own', async () => {
+  const held = sharing();
+  const root = new Root(held);
+  const preview = await root.choose(writeBackup({ ...held, shared: null }));
+  assert.match(preview.notes.join('\n'), /from before rooms could share a week/);
+  await root.backups.restore();
+  assert.deepEqual(
+    root.sent,
+    [2, 5, 6].map((zone) => followCommand(zone, null)),
+  );
+  assert.deepEqual(
+    root.held.shared,
+    held.shared?.map((week) => ({ ...week, zones: [] })),
+  );
+  // One that says there are none takes them away.
+  await root.choose(writeBackup({ ...held, shared: [] }));
+  await root.backups.restore();
+  assert.deepEqual(root.held.shared, []);
+  assert.deepEqual(root.held.zones, held.zones);
 });
 
 test('a port the file does not name keeps its mode', () => {

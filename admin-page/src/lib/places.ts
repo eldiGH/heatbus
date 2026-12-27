@@ -1,5 +1,5 @@
 // How far down each view stood when it was left, so that going back from a room's page does not lose one's place
-// among the rooms. A room's or a device's own page always opens at its top.
+// among the rooms. A room's, a device's or a shared week's own page always opens at its top.
 
 import { type Route, href } from './route.ts';
 
@@ -14,7 +14,7 @@ export class Places {
 
   /** Where `route` is to stand as it is shown: a list where it was left, anything else at its top. */
   arrive(route: Route): number {
-    if (route.view === 'room' || route.view === 'device') return 0;
+    if (route.view === 'room' || route.view === 'device' || route.view === 'week') return 0;
     return this.#tops.get(href(route)) ?? 0;
   }
 }

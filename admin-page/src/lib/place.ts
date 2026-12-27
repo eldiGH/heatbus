@@ -8,6 +8,7 @@ import { onDuty, pathWords, zoneName } from './format.ts';
 import { encodeLayout, only } from './layout.ts';
 import type { Zone } from './messages.ts';
 import { type ZoneSettings, zoneSettings } from './settings.ts';
+import { followCommand, followed } from './shared.ts';
 import { type House, ordered, zonesInOrder } from './tree.ts';
 import { BLANK, weekCommand } from './week.ts';
 
@@ -145,7 +146,9 @@ function outOfUse(zone: Zone): ZoneSettings {
  * one of the others fails the room is still there, without its week or its group, to be removed again.
  */
 export function removal(house: House, zone: Zone): Command[] {
-  const commands: Command[] = [weekCommand(zone.zone, BLANK)];
+  // Out of the shared week it follows, first: that would shape the next room of its number.
+  const follows = followed(house.weeks, zone.zone) !== null;
+  const commands = [...(follows ? [followCommand(zone.zone, null)] : []), weekCommand(zone.zone, BLANK)];
   if (house.layout?.some((group) => group.zones.includes(zone.zone))) {
     const known = new Set([...house.zones.keys()].filter((number) => number !== zone.zone));
     commands.push({ type: 'layout', layout: encodeLayout(only(house.layout, known)) });

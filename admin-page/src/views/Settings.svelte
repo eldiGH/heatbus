@@ -1,4 +1,4 @@
-<!-- The settings: the rooms' groups (`Groups.svelte`), what the room units' glass shows (`Glass.svelte`), its actuators' type (`Actuators.svelte`), the time zone (`Clock.svelte`), the root's network (`Network.svelte`), its MQTT
+<!-- The settings: the rooms' groups (`Groups.svelte`), the weeks that rooms share (`SharedWeeks.svelte`), what the room units' glass shows (`Glass.svelte`), its actuators' type (`Actuators.svelte`), the time zone (`Clock.svelte`), the root's network (`Network.svelte`), its MQTT
      broker (`Mqtt.svelte`), the page's certificate (`Certificate.svelte`), backups (`Backup.svelte`), the page's password
      (`Password.svelte`), this browser's session and how it ends (docs/notes/admin-page.md). -->
 <script lang="ts">
@@ -20,6 +20,7 @@
   import Mqtt from './Mqtt.svelte';
   import Network from './Network.svelte';
   import Password from './Password.svelte';
+  import SharedWeeks from './SharedWeeks.svelte';
   import { fold } from './moves.ts';
 
   let {
@@ -88,6 +89,7 @@
 <h1 class="page-title">Settings</h1>
 
 <Groups {house} {live} {drafts} />
+<SharedWeeks {house} {live} {ask} />
 <Glass {live} {drafts} />
 <Actuators {house} {live} {drafts} />
 <Clock {live} {drafts} />

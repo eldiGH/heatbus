@@ -26,6 +26,7 @@ import type {
   Update,
   Zone,
 } from './messages.ts';
+import type { SharedWeeks } from './shared.ts';
 
 /** How long a zone's temperatures are kept, ms. */
 export const HISTORY_MS = 30 * 60_000;
@@ -61,6 +62,8 @@ export interface House {
   certificate: Certificate | null;
   /** Away in every room (`lib/absence.ts`); `null` before it was told. */
   away: Away | null;
+  /** The weeks that rooms share (`lib/shared.ts`); `null` before they were told. */
+  weeks: SharedWeeks | null;
   /** When each device now trying a release began to, on the page's clock, by its path (`lib/updates.ts`). */
   trials: ReadonlyMap<string, number>;
   /** Each zone's temperatures, oldest first. */
@@ -86,6 +89,7 @@ export const EMPTY: House = {
   mqtt: null,
   certificate: null,
   away: null,
+  weeks: null,
   trials: new Map(),
   history: new Map(),
   marks: new Map(),
@@ -217,6 +221,8 @@ export function apply(house: House, message: Message, at: number): House {
       return { ...house, certificate: message };
     case 'away':
       return { ...house, away: message };
+    case 'weeks':
+      return { ...house, weeks: message.weeks };
     case 'result':
     case 'unknown':
       return house;

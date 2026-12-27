@@ -5,6 +5,7 @@
   import { arrival } from '../lib/drafts.ts';
   import { degrees, zoneName } from '../lib/format.ts';
   import type { Zone } from '../lib/messages.ts';
+  import { followed } from '../lib/shared.ts';
   import type { House } from '../lib/tree.ts';
   import { type Week, levelColour, levelValue, levelsInUse, sameWeek, weekCommand } from '../lib/week.ts';
   import { type Copy, type Temperatures, WeekCopy, copyOf, copyTargets, hasPeriods } from '../lib/weekcopy.ts';
@@ -86,6 +87,9 @@
     const after = copyOf(week, zone.normal, copy.own, temperatures, room);
     const levels = levelsInUse(after).map((level) => ({ level, value: levelValue(after, level) }));
     if (sameWeek(after, copy.own)) return { levels, note: 'It has this week already.' };
+    const at = followed(house.weeks, room.zone);
+    const follows = at === null ? null : (house.weeks?.[at] ?? null);
+    if (follows) return { levels, note: `It follows “${follows.name}” no more.` };
     return { levels, note: hasPeriods(copy.own) ? 'Replaces the week it has.' : null };
   }
 

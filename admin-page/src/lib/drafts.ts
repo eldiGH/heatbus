@@ -16,9 +16,10 @@ import { type PlaceForm, placeForm, placeSettings } from './place.ts';
 import { type Route, href } from './route.ts';
 import type { Arrival, SignEffects } from './said.ts';
 import { type RoomForm, roomForm, roomTaken, zoneSettings } from './settings.ts';
+import { type SharedShape, changedLevels, followCommand, followed, sameShape, saveShared, shapeOf } from './shared.ts';
 import { type House, hops, zoneOf } from './tree.ts';
 import { unitSettings } from './unit.ts';
-import { WeekEditor, weekCommand } from './week.ts';
+import { ROOM_WEEK, WeekEditor, weekCommand } from './week.ts';
 
 /** What the drafts do in the world. */
 export interface DraftsEffects {
@@ -154,12 +155,22 @@ export class Drafts {
   /** The week of room `zone`. */
   week(zone: number): WeekEditor {
     return this.#keep(`week-${zone}`, { view: 'room', zone }, () => {
-      const editor = new WeekEditor({
-        after: this.#effects.after,
-        read: () => this.#effects.ask({ type: 'read_week', zone }),
-        write: (week) => this.#effects.ask(weekCommand(zone, week)),
-        ...this.#arrive(zone),
-      });
+      const editor = new WeekEditor(
+        {
+          after: this.#effects.after,
+          read: () => this.#effects.ask({ type: 'read_week', zone }),
+          write: (week, saved) => {
+            // A room that follows a shared week goes on following it where its temperatures alone were changed.
+            const at = followed(this.#house?.weeks ?? null, zone);
+            const shaped = at !== null && week.cells.join('') === saved.cells.join('');
+            return this.#effects.ask(
+              shaped ? followCommand(zone, at, changedLevels(saved, week)) : weekCommand(zone, week),
+            );
+          },
+          ...this.#arrive(zone),
+        },
+        ROOM_WEEK,
+      );
       return {
         editor,
         // Only what is new: a week whose reading failed is not read again at every message.
@@ -167,6 +178,48 @@ export class Drafts {
           ({ zones }, live) => [zones.get(zone)?.week ?? null, live] satisfies [number | null, boolean],
           (week, live) => {
             editor.feed(week, live);
+          },
+        ),
+        state: ({ draft, busy }) => ({ changed: draft !== null, saving: busy === 'saving' }),
+      };
+    });
+  }
+
+  /** The week that rooms share at place `at`. A room that follows it and has no temperature for a new level of it is
+   * given one with the save (`saveShared`). */
+  sharedWeek(at: number): WeekEditor<SharedShape> {
+    const arrive = this.#arrive(null);
+    return this.#keep(`shared-week-${at}`, { view: 'week', week: at }, () => {
+      const editor = new WeekEditor<SharedShape>(
+        {
+          after: this.#effects.after,
+          read: () => this.#effects.ask({ type: 'read_shared_week', week: at }),
+          write: (week) => {
+            const rooms = this.#house?.weeks?.[at]?.rooms.flatMap((zone) => this.#house?.zones.get(zone) ?? []);
+            return saveShared((command) => this.#effects.ask(command), at, week, rooms ?? []);
+          },
+          ...arrive,
+          // With no room on it, it goes nowhere.
+          arrive: async () => {
+            const rooms = this.#house?.weeks?.[at]?.rooms.length ?? 0;
+            return (rooms > 0 ? await arrive.arrive?.() : undefined) ?? { kind: 'there' };
+          },
+        },
+        {
+          of: (outcome) => shapeOf(outcome, this.#house?.weeks?.[at]?.name ?? ''),
+          same: sameShape,
+        },
+      );
+      return {
+        editor,
+        feed: changes(
+          ({ weeks }, live) => {
+            const week = weeks?.[at] ?? null;
+            // Its name is told and not read, and is as much a part of it.
+            return [week && `${week.shape} ${week.name}`, live] satisfies [string | null, boolean];
+          },
+          (version, live) => {
+            editor.feed(version, live);
           },
         ),
         state: ({ draft, busy }) => ({ changed: draft !== null, saving: busy === 'saving' }),
@@ -446,6 +499,7 @@ function changes<P extends unknown[]>(
 /** Whether the house still has what `route` is the page of. */
 function shown(house: House, route: Route): boolean {
   if (route.view === 'room') return house.zones.has(route.zone);
+  if (route.view === 'week') return house.weeks === null || (house.weeks[route.week] ?? null) !== null;
   return route.view !== 'device' || house.devices.has(route.path);
 }
 
@@ -459,5 +513,6 @@ export function pageName(house: House, route: Route): string {
     const device = house.devices.get(route.path);
     return device ? deviceName(device, zoneOf(house.zones, route.path)) : route.path;
   }
+  if (route.view === 'week') return house.weeks?.[route.week]?.name ?? 'A shared week';
   return 'Settings';
 }

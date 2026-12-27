@@ -9,6 +9,7 @@ import {
   LEVELS,
   NORMAL,
   NO_CHANGES,
+  ROOM_WEEK,
   type Week,
   WeekEditor,
   type WeekState,
@@ -200,24 +201,27 @@ class World {
   readOutcome: Outcome | null = null;
   timers: { at: number; f: () => void; live: boolean }[] = [];
   state!: WeekState;
-  editor = new WeekEditor({
-    read: () => {
-      this.reads += 1;
-      return this.#answer(this.readOutcome ?? answer(this.week));
+  editor = new WeekEditor<Week>(
+    {
+      read: () => {
+        this.reads += 1;
+        return this.#answer(this.readOutcome ?? answer(this.week));
+      },
+      write: (week) => {
+        this.written.push(week);
+        if (this.outcome.kind === 'done') this.week = week;
+        return this.#answer(this.outcome);
+      },
+      after: (ms, f) => {
+        const timer = { at: this.now + ms, f, live: true };
+        this.timers.push(timer);
+        return () => {
+          timer.live = false;
+        };
+      },
     },
-    write: (week) => {
-      this.written.push(week);
-      if (this.outcome.kind === 'done') this.week = week;
-      return this.#answer(this.outcome);
-    },
-    after: (ms, f) => {
-      const timer = { at: this.now + ms, f, live: true };
-      this.timers.push(timer);
-      return () => {
-        timer.live = false;
-      };
-    },
-  });
+    ROOM_WEEK,
+  );
 
   constructor() {
     this.editor.subscribe((state) => {
@@ -438,4 +442,20 @@ test('what a week applies at a time is its level’s temperature there, by this 
   assert.equal(valueAt(week, 20, at(28, 6, 0)), 20);
   assert.equal(valueAt(week, 20, at(27, 23, 30)), levelValue(week, 2));
   assert.equal(valueAt(week, 20, at(27, 23, 29)), 20);
+});
+
+test('a level the week names and has no temperature for is told, as a shared week may leave one', async () => {
+  const b = new World();
+  b.readOutcome = {
+    kind: 'done',
+    cells: '13'.repeat(4) + '0'.repeat(CELLS - 8),
+    levels: [18, null, 20, null, null, null, null],
+  };
+  b.editor.feed(1, true);
+  await b.settle();
+  assert.deepEqual(b.state.bare, []);
+  b.readOutcome = { ...b.readOutcome, levels: [18, null, null, null, null, null, null] };
+  b.editor.feed(2, true);
+  await b.settle();
+  assert.deepEqual(b.state.bare, [3]);
 });

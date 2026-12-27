@@ -153,7 +153,7 @@ cargo run -p heatbus -- zones                           # the zones in use: norm
 cargo run -p heatbus -- name 0 "Living room"            # then `zone living` finds it by the start of its name
 cargo run -p heatbus -- zone living min=16 max=24 hold=2h setpoint=21.5
 cargo run -p heatbus -- set living 21.5                 # as HA does; also `hold living 23 2h` (or `3d`), `resume living`
-cargo run -p heatbus -- schedule living week.txt        # the week, as modbus-cli writes it
+cargo run -p heatbus -- schedule living week.txt        # the week, as modbus-cli writes it; from then on the room's own, following no shared week
 cargo run -p heatbus -- house language=english accent=blue utc-offset=+01:00
 cargo run -p heatbus -- ports [COORD] [--set PORT=MODE] # what each port does, its zone, what is on it; `ports 2` for the coordinator on port 2
 cargo run -p heatbus -- map UNIT ZONE                   # put the room unit at UNIT (1, or 2,1 below) in a zone: `map 1 living`, `map 2,1 none`

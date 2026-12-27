@@ -1,5 +1,5 @@
 <!-- The page with a session: the header with the navigation and the link's state, and the view the address names
-     (`lib/route.ts`): the rooms, the devices, the settings, or one room's or device's own page. On a
+     (`lib/route.ts`): the rooms, the devices, the settings, or one room's, device's or shared week's own page. On a
      narrow screen the navigation is a bar along the bottom, under the thumb. -->
 <script lang="ts">
   import { onMount, tick } from 'svelte';
@@ -22,6 +22,7 @@
   import Room from './Room.svelte';
   import Rooms from './Rooms.svelte';
   import Settings from './Settings.svelte';
+  import SharedWeek from './SharedWeek.svelte';
   import Status from './Status.svelte';
   import Tabs from './Tabs.svelte';
   import type { Renewed } from '../lib/renew.ts';
@@ -187,6 +188,8 @@
           <Devices house={view.house} {now} {live} {ask} {upload} />
         {:else if route.view === 'device'}
           <Device path={route.path} {view} {now} {live} {ask} {drafts} />
+        {:else if route.view === 'week'}
+          <SharedWeek at={route.week} house={view.house} {live} {ask} {drafts} />
         {:else}
           <Settings
             hello={view.hello}

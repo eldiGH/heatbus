@@ -3,7 +3,8 @@
 //! as a TOML file a person can read and edit: the house's settings, each
 //! zone's settings, name, room unit, actuators and week, the
 //! coordinator's ports' modes and its minimum open pipe length, the rooms'
-//! groups on the admin page, and the root's network without the Wi-Fi's and
+//! groups on the admin page, the weeks that rooms share with the rooms that
+//! follow each, and the root's network without the Wi-Fi's and
 //! the MQTT broker's passwords, which a restore leaves as they are (a file
 //! is no place for them).
 //!
@@ -25,6 +26,13 @@
 //! keeps its own, and one that does not answer is told
 //! ([`Taken::untold`], [`restore`]) rather than ending the backup.
 //!
+//! The weeks that rooms share are in every backup, also those the firmware
+//! brought, and an empty list where there are none: so one that was taken
+//! away stays away. A file without them is from before there were any
+//! (27.12.2026): the coordinator keeps those it has, and each room has the
+//! file's week as its own. A room that follows one has its shape, whatever
+//! the room's own `week` in the file says.
+//!
 //! The root's admin page writes and reads the same file
 //! (`admin-page/src/lib/backup.ts`): `tests/data/house.toml` is one that
 //! both are tested on.
@@ -38,6 +46,7 @@ use heatbus_node::config::{Actuators, ZONES};
 use heatbus_node::layout::{GROUPS, Layout};
 use heatbus_node::name::{NAME_BYTES, Name};
 use heatbus_node::network;
+use heatbus_node::shared_weeks::{SharedWeek, WEEKS};
 use heatbus_protocol::path::Path;
 use heatbus_registers::bits::{error_flags, network_set};
 use heatbus_registers::coordinator as co;
@@ -45,7 +54,7 @@ use heatbus_registers::enums::{DeviceType, PortMode};
 use serde::{Deserialize, Serialize};
 
 use crate::cert;
-use crate::net::{Network, ZonePage};
+use crate::net::{Network, SharedWeeksPage, ZonePage};
 use crate::setting::{self, Setting};
 
 /// A backup file.
@@ -71,6 +80,9 @@ pub struct Backup {
     /// The rooms' groups on the admin page, in the order it shows them.
     #[serde(default, rename = "group", skip_serializing_if = "Vec::is_empty")]
     pub groups: Vec<GroupBackup>,
+    /// The weeks that rooms share (§8.7); `None` in a file from before them.
+    #[serde(default, rename = "shared_week", skip_serializing_if = "Option::is_none")]
+    pub shared_weeks: Option<Vec<SharedWeekBackup>>,
     /// The coordinators below, each with what is its own.
     #[serde(default, rename = "board", skip_serializing_if = "Vec::is_empty")]
     pub boards: Vec<BoardBackup>,
@@ -224,6 +236,66 @@ fn checked_groups(groups: &[GroupBackup]) -> Result<Layout> {
             .with_context(what)?;
     }
     Ok(layout)
+}
+
+/// A week that rooms share, in a backup.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SharedWeekBackup {
+    /// Its name.
+    pub name: String,
+    /// Which level applies when, as a zone's week without the levels'
+    /// lines; empty for Normal all week.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub week: String,
+    /// The numbers of the zones that follow it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub zones: Vec<usize>,
+}
+
+/// The weeks of `page`, as a backup lists them.
+fn shared_weeks_of(page: &SharedWeeksPage) -> Vec<SharedWeekBackup> {
+    let there = page.weeks.iter().enumerate().filter_map(|(i, week)| Some((i, week.as_ref()?)));
+    there
+        .map(|(i, week)| SharedWeekBackup {
+            name: week.name.as_str().to_owned(),
+            week: week::format_shape(&week.week),
+            zones: (0..ZONES).filter(|&k| page.follows[k] == Some(i)).collect(),
+        })
+        .collect()
+}
+
+/// The weeks a backup lists, checked: each in the place of its number in
+/// the list.
+fn checked_shared_weeks(weeks: &[SharedWeekBackup]) -> Result<SharedWeeksPage> {
+    anyhow::ensure!(weeks.len() <= WEEKS, "[[shared_week]]: at most {WEEKS} weeks that rooms share");
+    let mut page = SharedWeeksPage { weeks: [None; WEEKS], follows: [None; ZONES] };
+    for (i, (week, place)) in weeks.iter().zip(&mut page.weeks).enumerate() {
+        let what = || format!("shared week {:?}", week.name);
+        let name = Name::of(&week.name)
+            .filter(|name| !name.is_empty())
+            .with_context(|| format!("its name: 1 to {NAME_BYTES} bytes, without control characters"))
+            .with_context(what)?;
+        *place = Some(SharedWeek { name, week: week::parse_shape(&week.week).with_context(what)? });
+        for &k in &week.zones {
+            let follows = page.follows.get_mut(k);
+            let follows = follows.with_context(|| format!("the zones are 0 to {}", ZONES - 1)).with_context(what)?;
+            anyhow::ensure!(follows.is_none(), "{}: zone {k} follows another already", what());
+            *follows = Some(i);
+        }
+    }
+    Ok(page)
+}
+
+/// `wanted`, a backup's weeks, as they are to stand on a coordinator that
+/// holds `held`: in the places they have, where it holds the same ones in
+/// the same order.
+fn placed(wanted: SharedWeeksPage, held: &SharedWeeksPage) -> SharedWeeksPage {
+    let places: Vec<usize> = (0..WEEKS).filter(|&i| held.weeks[i].is_some()).collect();
+    if !held.weeks.iter().flatten().eq(wanted.weeks.iter().flatten()) {
+        return wanted;
+    }
+    SharedWeeksPage { weeks: held.weeks, follows: wanted.follows.map(|follows| follows.map(|i| places[i])) }
 }
 
 /// A port in a backup.
@@ -425,6 +497,7 @@ pub fn take(net: &mut Network, progress: impl FnMut(usize)) -> Result<Taken> {
         backup.network = Some(wanted);
     }
     backup.groups = net.layout()?.as_ref().map(groups_of).unwrap_or_default();
+    backup.shared_weeks = net.shared_weeks()?.as_ref().map(shared_weeks_of);
     for page in net.all_zones(progress)? {
         let (others, week) = net.week(page.number)?;
         let week = week::format(&others, &week);
@@ -570,6 +643,17 @@ pub fn restore(
         laid_out.is_some() || backup.groups.is_empty(),
         "[[group]]: this coordinator's firmware has no groups of rooms: update it first"
     );
+    let shared = backup.shared_weeks.as_deref().map(checked_shared_weeks).transpose()?;
+    let held = net.shared_weeks()?;
+    anyhow::ensure!(
+        held.is_some() || backup.shared_weeks.as_ref().is_none_or(Vec::is_empty),
+        "[[shared_week]]: this coordinator's firmware has no weeks that rooms share: update it first"
+    );
+    // A file from before them: those it has stay, and nobody follows one.
+    let shared = held.as_ref().map(|held| match shared {
+        Some(wanted) => placed(wanted, held),
+        None => SharedWeeksPage { weeks: held.weeks, follows: [None; ZONES] },
+    });
     let named = !name.is_empty() || boards.iter().any(|(_, name, _)| !name.is_empty());
     anyhow::ensure!(
         !named || net.board_name(Path::HERE)?.is_some(),
@@ -578,9 +662,22 @@ pub fn restore(
 
     net.set_house(house).context(STOPPED)?;
     restore_network(net, &network, &ca).context(STOPPED)?;
+    if let Some((wanted, held)) = shared.as_ref().zip(held) {
+        restore_shared_weeks(net, wanted, &held).context(STOPPED)?;
+    }
     for page in net.all_zones(|_| {}).context(STOPPED)? {
-        restore_zone(net, &page, zones.get(&page.number)).context(STOPPED)?;
+        let shape = shared.as_ref().and_then(|shared| shared.weeks[shared.follows[usize::from(page.number)]?]);
+        restore_zone(net, &page, zones.get(&page.number), shape.map(|shared| shared.week)).context(STOPPED)?;
         progress(usize::from(page.number));
+    }
+    // After the zones' own weeks: one written ends a zone's following.
+    if let Some(wanted) = &shared {
+        let now = net.shared_weeks().context(STOPPED)?.context("the weeks that rooms share are gone")?;
+        for ((k, wanted), now) in (0u16..).zip(wanted.follows).zip(now.follows) {
+            if wanted != now {
+                net.follow_week(k, wanted).context(STOPPED)?;
+            }
+        }
     }
     if laid_out.is_some_and(|held| groups_of(&held) != groups_of(&layout)) {
         net.set_layout(&layout).context(STOPPED)?;
@@ -609,6 +706,23 @@ pub fn restore(
     Ok(missed)
 }
 
+/// Make the weeks that rooms share `wanted`'s where the coordinator holds
+/// `held`, the zones that are to follow none let go first: a week that
+/// changes changes theirs no more.
+fn restore_shared_weeks(net: &mut Network, wanted: &SharedWeeksPage, held: &SharedWeeksPage) -> Result<()> {
+    for ((k, wanted), held) in (0u16..).zip(wanted.follows).zip(held.follows) {
+        if wanted.is_none() && held.is_some() {
+            net.follow_week(k, None)?;
+        }
+    }
+    for (i, (wanted, held)) in wanted.weeks.iter().zip(&held.weeks).enumerate() {
+        if wanted != held {
+            net.set_shared_week(i, wanted.as_ref().unwrap_or(&SharedWeek::NONE))?;
+        }
+    }
+    Ok(())
+}
+
 /// Call the coordinator at `path` `name`, unless it is. Where no name is
 /// kept for that place ([`Network::board_name`]) and the file has none
 /// for it, there is nothing to do.
@@ -631,8 +745,14 @@ fn restore_board(net: &mut Network, path: Path, length: u16) -> Result<()> {
 const STOPPED: &str = "the restore stopped part way: some settings are the file's, others not yet; run it again";
 
 /// Make the zone that `page` shows hold what the file says of it, or
-/// nothing where it says nothing.
-fn restore_zone(net: &mut Network, page: &ZonePage, from_file: Option<&Checked<'_>>) -> Result<()> {
+/// nothing where it says nothing; its week `shape` where it follows one
+/// that rooms share.
+fn restore_zone(
+    net: &mut Network,
+    page: &ZonePage,
+    from_file: Option<&Checked<'_>>,
+    shape: Option<Week>,
+) -> Result<()> {
     let k = page.number;
     let empty = BTreeMap::new();
     let changes = wanted(&setting::ZONE, from_file.map_or(&empty, |z| &z.zone.settings), page.set)?;
@@ -654,7 +774,8 @@ fn restore_zone(net: &mut Network, page: &ZonePage, from_file: Option<&Checked<'
         None if page.actuators_given() => net.reset_actuators(k)?,
         _ => {}
     }
-    let week = from_file.map_or(([None; LEVELS - 1], Week::NORMAL), |z| z.week);
+    let (others, week) = from_file.map_or(([None; LEVELS - 1], Week::NORMAL), |z| z.week);
+    let week = (others, shape.unwrap_or(week));
     if net.week(k)? != week {
         net.set_week(k, &week)?;
     }

@@ -33,6 +33,28 @@ const DAYS: [&str; 7] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
 
 /// The levels beside Normal and the week that `text` describes.
 pub fn parse(text: &str) -> Result<(Others, Week)> {
+    let (others, week) = lines(text)?;
+    for level in Level::all().skip(1) {
+        let unused = others[usize::from(level.number()) - 1].is_some() || !week.uses(level);
+        ensure!(unused, "level {} has no temperature: add a line \"level {0} TEMPERATURE\"", level.number());
+    }
+    Ok((others, week))
+}
+
+/// The week that `text` describes with no temperature in it: which level
+/// applies when, as rooms share one (§8.7).
+pub fn parse_shape(text: &str) -> Result<Week> {
+    let (others, week) = lines(text)?;
+    ensure!(
+        others == [None; LEVELS - 1],
+        "a week that rooms share names levels alone: the temperatures are each room's"
+    );
+    Ok(week)
+}
+
+/// What the lines of `text` say, whether every level they name has a
+/// temperature or not.
+fn lines(text: &str) -> Result<(Others, Week)> {
     let mut others: Others = [None; LEVELS - 1];
     let mut week = Week::NORMAL;
     for (n, line) in text.lines().enumerate() {
@@ -71,10 +93,6 @@ pub fn parse(text: &str) -> Result<(Others, Week)> {
         };
         parse_line().with_context(|| format!("line {}: {line}", n + 1))?;
     }
-    for level in Level::all().skip(1) {
-        let unused = others[usize::from(level.number()) - 1].is_some() || !week.uses(level);
-        ensure!(unused, "level {} has no temperature: add a line \"level {0} TEMPERATURE\"", level.number());
-    }
     Ok((others, week))
 }
 
@@ -103,13 +121,20 @@ pub fn format(others: &Others, week: &Week) -> String {
             writeln!(out, "level {number} {}", celsius(*value)).expect("writing to a String does not fail");
         }
     }
+    // A half hour of a level not in use is Normal's, as it applies.
+    let mut applies = *week;
+    for (level, _) in Level::all().skip(1).zip(others).filter(|(_, value)| value.is_none()) {
+        applies.clear(level);
+    }
+    out + &format_shape(&applies)
+}
+
+/// `week` as [`parse_shape`] reads it: a line per day with ranges, whatever
+/// has a temperature.
+pub fn format_shape(week: &Week) -> String {
+    let mut out = String::new();
     for (day, name) in DAYS.iter().enumerate() {
-        // A half hour of a level not in use is Normal's, as it applies.
-        let level = |half_hour: usize| {
-            let level = week.level(day * HALF_HOURS_PER_DAY + half_hour);
-            let in_use = level == Level::NORMAL || others[usize::from(level.number()) - 1].is_some();
-            if in_use { level } else { Level::NORMAL }
-        };
+        let level = |half_hour: usize| week.level(day * HALF_HOURS_PER_DAY + half_hour);
         let mut ranges = Vec::new();
         let mut start = 0;
         while start < HALF_HOURS_PER_DAY {
@@ -200,6 +225,17 @@ mod tests {
         let printed = format(&others, &week);
         assert_eq!(printed, "level 1 21.0\nmon 06:00-07:00 1\n");
         assert!(parse(&printed).is_ok());
+    }
+
+    #[test]
+    fn a_week_that_rooms_share_has_levels_and_no_temperatures() {
+        let week = parse_shape("mon-tue 22:00-06:00 1\nwed 12:00-13:00 7\n").unwrap();
+        let printed = format_shape(&week);
+        assert_eq!(printed, "mon 22:00-24:00 1\ntue 00:00-06:00 1  22:00-24:00 1\nwed 00:00-06:00 1  12:00-13:00 7\n");
+        assert_eq!(parse_shape(&printed).unwrap(), week);
+        assert_eq!(parse_shape("").unwrap(), Week::NORMAL);
+        assert!(parse_shape("level 1 18.0\nmon 22:00-24:00 1").is_err());
+        assert!(parse_shape("mon 22:00-24:00 18.0").is_err());
     }
 
     #[test]

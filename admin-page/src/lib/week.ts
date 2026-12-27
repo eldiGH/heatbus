@@ -8,7 +8,7 @@
 //
 // The page edits a week as periods, a stretch of one day on one level, and by painting cells; both change the same
 // cells. A level has a colour, fixed for its number, and a temperature, which changes every half hour it has. A
-// `WeekEditor` is one zone's week being edited: read from the root when the room's page opens and again whenever
+// `WeekEditor` is one week being edited, a zone's or one that rooms share (`lib/shared.ts`): read from the root when the room's page opens and again whenever
 // the zone's message says it changed, edited as a draft, and sent whole when saved. Plain TypeScript with its
 // effects passed in, and a Svelte store: `$editor` is its `WeekState`.
 
@@ -31,10 +31,14 @@ export const NORMAL = 0;
 const LOWEST = 5;
 const HIGHEST = 30;
 
-/** A week with its levels. */
-export interface Week {
+/** Which level applies when. */
+export interface Shape {
   /** The level of each of its `CELLS` half hours: 0, Normal, to 7. */
   readonly cells: readonly number[];
+}
+
+/** A week with its levels. */
+export interface Week extends Shape {
   /** The temperatures of levels 1 to 7 in °C, level 1's first; `null` for one not in use. */
   readonly levels: readonly (number | null)[];
 }
@@ -127,6 +131,14 @@ export function decodeWeek(cells: string, levels: unknown): Week | null {
   };
 }
 
+/** The levels that a week of `cells` and `levels`, as the root sends them, names but has no temperature for: Normal
+ * applies in their half hours. */
+function bareLevels(cells: string, levels: unknown): number[] {
+  const values: readonly unknown[] = Array.isArray(levels) ? levels : [];
+  const named = [...new Set(cells)].map(Number).sort((a, b) => a - b);
+  return named.filter((level) => level !== NORMAL && (values[level - 1] ?? null) === null);
+}
+
 /** The message that makes `week` zone `zone`'s. */
 export function weekCommand(zone: number, week: Week): Command {
   const levels = Object.fromEntries(levelsInUse(week).map((level) => [`level_${level}`, levelValue(week, level)]));
@@ -160,7 +172,7 @@ export interface Period {
 }
 
 /** The periods of `day` (0 is Monday), in their order: its stretches of cells on another level than Normal. */
-export function periods(week: Week, day: number): Period[] {
+export function periods(week: Shape, day: number): Period[] {
   const found: Period[] = [];
   for (let cell = 0; cell < DAY_CELLS; cell += 1) {
     const level = week.cells[day * DAY_CELLS + cell] ?? NORMAL;
@@ -195,19 +207,19 @@ export function keyed(before: readonly KeyedPeriod[], now: readonly Period[]): K
 }
 
 /** `week` with `day`'s cells from `from` up to `to` on `level`; Normal erases. */
-export function painted(week: Week, day: number, from: number, to: number, level: number): Week {
+export function painted<S extends Shape>(week: S, day: number, from: number, to: number, level: number): S {
   const first = day * DAY_CELLS + Math.max(0, from);
   const end = day * DAY_CELLS + Math.min(DAY_CELLS, to);
   return { ...week, cells: week.cells.map((cell, i) => (i >= first && i < end ? level : cell)) };
 }
 
 /** `week` with `day`'s period `was` become `now`: its old cells Normal, its new ones set, over what was there. */
-export function moved(week: Week, day: number, was: Period, now: Period): Week {
+export function moved<S extends Shape>(week: S, day: number, was: Period, now: Period): S {
   return painted(painted(week, day, was.from, was.to, NORMAL), day, now.from, now.to, now.level);
 }
 
 /** `week` with `day`'s cells copied to each of the days `to`. */
-export function copied(week: Week, day: number, to: readonly number[]): Week {
+export function copied<S extends Shape>(week: S, day: number, to: readonly number[]): S {
   const cells = week.cells.map((cell, i) =>
     to.includes(Math.floor(i / DAY_CELLS)) ? (week.cells[day * DAY_CELLS + (i % DAY_CELLS)] ?? NORMAL) : cell,
   );
@@ -248,7 +260,7 @@ const NIGHT_CELLS = 12;
  * Where a period added to `day` goes: the night in an empty day; else two hours after its last period, or where the
  * day ends there, at the start of its longest empty stretch. `null` where the day is full.
  */
-export function roomFor(week: Week, day: number): { from: number; to: number } | null {
+export function roomFor(week: Shape, day: number): { from: number; to: number } | null {
   const taken = periods(week, day);
   const last = taken.at(-1);
   if (!last) return { from: 0, to: NIGHT_CELLS };
@@ -276,13 +288,15 @@ export function newValue(week: Week, normal: number, min: number, max: number): 
 }
 
 /** What a week's editor shows. */
-export interface WeekState {
+export interface WeekState<W extends Shape = Week> {
   /** The week as the root holds it; `null` until it was read. */
-  saved: Week | null;
+  saved: W | null;
   /** Where each of its levels was last changed from, as read with it. */
   changed: LevelChanges;
+  /** The levels it names that have no temperature, as read with it: a shared week's that the room was not given. */
+  bare: readonly number[];
   /** The week as edited here, where that differs from the root's; else `null`. */
-  draft: Week | null;
+  draft: W | null;
   /** What it waits for the root to do. */
   busy: 'reading' | 'saving' | null;
   /** Why the last read or save failed, until the next. */
@@ -294,11 +308,19 @@ export interface WeekState {
 }
 
 /** What a week's editor does in the world. */
-export interface WeekEffects extends SignEffects {
-  /** Ask the root for the zone's week. */
+export interface WeekEffects<W extends Shape = Week> extends SignEffects {
+  /** Ask the root for the week. */
   read(): Promise<Outcome>;
-  /** Ask the root to take `week` as the zone's. */
-  write(week: Week): Promise<Outcome>;
+  /** Ask the root to take `week` in place of `saved`. */
+  write(week: W, saved: W): Promise<Outcome>;
+}
+
+/** What a week being edited is: a room's, or one that rooms share (`lib/shared.ts`). */
+export interface WeekKind<W extends Shape> {
+  /** The week a read was answered with; `null` where the answer held none. */
+  of(outcome: Outcome & { kind: 'done' }): W | null;
+  /** Whether two are the same. */
+  same(a: W, b: W): boolean;
 }
 
 /** The week a `read_week` was answered with; `null` where the answer held none. */
@@ -306,50 +328,56 @@ export function weekOf(outcome: Outcome & { kind: 'done' }): Week | null {
   return outcome.cells === undefined ? null : decodeWeek(outcome.cells, outcome.levels);
 }
 
-/** One zone's week being edited. */
-export class WeekEditor {
-  readonly #effects: WeekEffects;
-  #state: WeekState = {
+/** A room's week, with its levels. */
+export const ROOM_WEEK: WeekKind<Week> = { of: weekOf, same: sameWeek };
+
+/** One week being edited. */
+export class WeekEditor<W extends Shape = Week> {
+  readonly #effects: WeekEffects<W>;
+  readonly #kind: WeekKind<W>;
+  #state: WeekState<W> = {
     saved: null,
     changed: NO_CHANGES,
+    bare: [],
     draft: null,
     busy: null,
     error: null,
     said: null,
     overtaken: false,
   };
-  /** The zone's `week` number the saved week was read under; `null` for none. */
-  #version: number | null = null;
-  /** The number the feed last told. */
-  #told: number | null = null;
+  /** The version the saved week was read under, as a zone's `week` number is; `null` for none. */
+  #version: number | string | null = null;
+  /** The version the feed last told. */
+  #told: number | string | null = null;
   /** Whether the saved week was read while this feed has been live: a feed lost may have missed a change. */
   #fresh = false;
   /** Counts the reads: an answer counts only for the last. */
   #reads = 0;
-  /** The number a read under way was started for; `null` with none under way. */
-  #reading: number | null = null;
+  /** The version a read under way was started for; `null` with none under way. */
+  #reading: number | string | null = null;
   readonly #signs: Signs;
-  readonly #listeners = new Set<(state: WeekState) => void>();
+  readonly #listeners = new Set<(state: WeekState<W>) => void>();
 
-  constructor(effects: WeekEffects) {
+  constructor(effects: WeekEffects<W>, kind: WeekKind<W>) {
     this.#effects = effects;
+    this.#kind = kind;
     this.#signs = new Signs(effects, (said) => {
       this.#set({ said });
     });
   }
 
   /** Svelte's store contract: `run` now and at every change. */
-  subscribe(run: (state: WeekState) => void): () => void {
+  subscribe(run: (state: WeekState<W>) => void): () => void {
     this.#listeners.add(run);
     run(this.#state);
     return () => this.#listeners.delete(run);
   }
 
   /**
-   * What the feed says: the zone's `week` number (`null` with no zone), and whether the feed is live. The week is
-   * read when first told, whenever the number moves, and again once a lost feed is back.
+   * What the feed says: the week's version, as a zone's `week` number (`null` with no zone), and whether the feed is
+   * live. The week is read when first told, whenever the version moves, and again once a lost feed is back.
    */
-  feed(version: number | null, live: boolean): void {
+  feed(version: number | string | null, live: boolean): void {
     this.#told = version;
     if (!live) {
       this.#fresh = false;
@@ -369,10 +397,10 @@ export class WeekEditor {
   }
 
   /** The user changed the week to `week`. */
-  edit(week: Week): void {
+  edit(week: W): void {
     const { saved } = this.#state;
     if (saved === null) return;
-    const same = sameWeek(week, saved);
+    const same = this.#kind.same(week, saved);
     this.#signs.clear();
     this.#set({ draft: same ? null : week, error: null, overtaken: same ? false : this.#state.overtaken });
   }
@@ -384,10 +412,10 @@ export class WeekEditor {
 
   /** Send the draft to the root. */
   async save(): Promise<void> {
-    const sent = this.#state.draft;
-    if (sent === null || this.#state.busy === 'saving') return;
+    const { draft: sent, saved } = this.#state;
+    if (sent === null || saved === null || this.#state.busy === 'saving') return;
     this.#set({ busy: 'saving', error: null });
-    const outcome = await this.#effects.write(sent);
+    const outcome = await this.#effects.write(sent, saved);
     if (outcome.kind !== 'done') {
       this.#set({ busy: null, error: outcomeWords(outcome) });
       return;
@@ -396,14 +424,14 @@ export class WeekEditor {
     const draft = this.#state.draft;
     this.#set({
       saved: sent,
-      draft: draft !== null && !sameWeek(draft, sent) ? draft : null,
+      draft: draft !== null && !this.#kind.same(draft, sent) ? draft : null,
       busy: null,
       overtaken: false,
     });
     void this.#signs.taken();
   }
 
-  async #read(version: number): Promise<void> {
+  async #read(version: number | string): Promise<void> {
     this.#reads += 1;
     const read = this.#reads;
     this.#reading = version;
@@ -413,7 +441,7 @@ export class WeekEditor {
     if (read !== this.#reads) return;
     this.#reading = null;
     const busy = this.#state.busy === 'reading' ? null : this.#state.busy;
-    const week = outcome.kind === 'done' ? weekOf(outcome) : null;
+    const week = outcome.kind === 'done' ? this.#kind.of(outcome) : null;
     if (week === null) {
       const why = outcome.kind === 'done' ? 'The root’s answer held no week.' : outcomeWords(outcome);
       // A week shown and not read again is still the best there is: said only where there is none.
@@ -423,11 +451,12 @@ export class WeekEditor {
     this.#version = version;
     this.#fresh = true;
     const { saved, draft } = this.#state;
-    const changed = saved !== null && !sameWeek(saved, week);
-    const kept = draft !== null && !sameWeek(draft, week) ? draft : null;
+    const changed = saved !== null && !this.#kind.same(saved, week);
+    const kept = draft !== null && !this.#kind.same(draft, week) ? draft : null;
     this.#set({
       saved: week,
       changed: outcome.kind === 'done' ? decodeChanges(outcome.changed) : NO_CHANGES,
+      bare: outcome.kind === 'done' ? bareLevels(outcome.cells ?? '', outcome.levels) : [],
       draft: kept,
       busy,
       error: saved === null ? null : this.#state.error,
@@ -437,7 +466,7 @@ export class WeekEditor {
     if (this.#told !== null && this.#told !== version) void this.#read(this.#told);
   }
 
-  #set(change: Partial<WeekState>): void {
+  #set(change: Partial<WeekState<W>>): void {
     this.#state = { ...this.#state, ...change };
     for (const run of this.#listeners) run(this.#state);
   }

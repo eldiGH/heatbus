@@ -161,4 +161,7 @@ test('a room removed leaves nothing for the next room of its number', () => {
     ['week', 'zone_settings'],
     'in no group: the groups are left alone',
   );
+  // A zone's number would go on following a shared week, whoever has it next.
+  const weeks = [{ name: 'Nights', shape: 0, rooms: [STUDY.zone] }, ...Array.from({ length: 7 }, () => null)];
+  assert.deepEqual(removal({ ...HOUSE, weeks }, STUDY)[0], { type: 'follow', zone: STUDY.zone, week: null });
 });

@@ -363,8 +363,9 @@ const fn trial_failure(error: UpdateError) -> &'static str {
     }
 }
 
-/// A zone's page in full.
-pub fn zone(page: &ZonePage, state: Option<&ZoneEntry>, week: &str) -> String {
+/// A zone's page in full; `follows` is the name of the shared week whose
+/// shape its week is.
+pub fn zone(page: &ZonePage, state: Option<&ZoneEntry>, week: &str, follows: Option<&str>) -> String {
     let mut out = format!("zone {}: {}\n", page.number, if page.name.is_empty() { "(no name)" } else { &page.name });
     let learnt = if page.unit_set { "" } else { " (default: taken from below)" };
     let _ = writeln!(out, "  room unit         {}{learnt}", place(page));
@@ -378,7 +379,8 @@ pub fn zone(page: &ZonePage, state: Option<&ZoneEntry>, week: &str) -> String {
         let _ = writeln!(out, "  {:<17} {}", "lengths", lengths(&page.actuators));
     }
     let week = if week.is_empty() { "  (Normal alone, all week)\n".to_owned() } else { indent(week) };
-    let _ = write!(out, "  week:\n{week}");
+    let shared = follows.map(|name| format!(", the shared week {name:?}")).unwrap_or_default();
+    let _ = write!(out, "  week{shared}:\n{week}");
     out
 }
 

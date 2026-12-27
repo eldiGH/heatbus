@@ -34,6 +34,12 @@ export type Command =
   /** Set the zone's whole week to `cells`, and each level beside Normal that is in use to its temperature in °C
    * (`lib/week.ts`, `weekCommand`). */
   | ({ type: 'week'; zone: number; cells: string } & Partial<Record<LevelMember, number>>)
+  /** Have the zone follow the shared week at that place, or none, with the levels given (`lib/shared.ts`). */
+  | ({ type: 'follow'; zone: number; week: number | null } & Partial<Record<LevelMember, number | null>>)
+  /** The shared week at a place: the result carries its `cells`; and set it, its name in base64, or, with a name of
+   * none and no `cells`, take it away. */
+  | { type: 'read_shared_week'; week: number }
+  | { type: 'shared_week'; week: number; name: string; cells?: string }
   /** Hold the rollout of a release, or let it run (`lib/updates.ts`). */
   | { type: 'rollout_pause'; pause: boolean }
   /** Lift a halted rollout: the devices that failed the image are offered it again. */
@@ -70,12 +76,13 @@ export type Command =
   /** Read what was set, for a backup, and set what a restore needs beside the rest (`lib/restore.ts`). */
   | BackupCommand;
 
-/** The members of a `week` message that carry the levels beside Normal. */
+/** The members of a `week` and a `follow` message that carry the levels beside Normal. */
 export type LevelMember = 'level_1' | 'level_2' | 'level_3' | 'level_4' | 'level_5' | 'level_6' | 'level_7';
 
 /** How an ask ended. */
 export type Outcome =
-  /** The root took it; `cells`, `levels` and `changed` are the week a `read_week` asked for, `networks` those a
+  /** The root took it; `cells`, `levels` and `changed` are the week a `read_week` asked for (a
+   * `read_shared_week` has `cells` alone), `networks` those a
    * `wifi_nearby` did, `told` what a backup's reads did. */
   | {
       kind: 'done';

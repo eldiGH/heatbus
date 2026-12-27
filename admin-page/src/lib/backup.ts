@@ -5,6 +5,10 @@
 //
 // Only what was set is in a file, so that everything else stays at the firmware's defaults. No password is. A file with
 // anything unknown in it, or with nothing, is refused as none: restored, it would reset the house.
+//
+// The weeks that rooms share are in every file, those that the firmware brings too, and an empty list where there are
+// none, so that one taken away stays away. A file without them is from before there were any (27.12.2026). A room
+// that follows one has its shape, whatever the room's own week in the file says.
 
 import { TomlError, parse } from 'smol-toml';
 
@@ -13,9 +17,10 @@ import { GROUPS, type RoomGroup, nameError } from './layout.ts';
 import { type PortMode, channelsIn } from './messages.ts';
 import { certificate } from './mqtt.ts';
 import { nameFault } from './name.ts';
+import { SHARED_WEEKS, type SharedShape } from './shared.ts';
 import { Fault, HOUSE, type Values, ZONE, readAll, readMetres, showAll, showMetres } from './values.ts';
 import { BLANK, type Week, sameWeek } from './week.ts';
-import { readWeek, showWeek } from './weektext.ts';
+import { readShape, readWeek, showShape, showWeek } from './weektext.ts';
 
 /** Zones a house can have. */
 export const ZONES = 48;
@@ -64,6 +69,14 @@ export interface NetworkConfig {
   frame: string;
 }
 
+/** A week that rooms share (`lib/shared.ts`). */
+export interface SharedWeekConfig extends SharedShape {
+  /** Its place on the root, from 0: in a file, its place in the list. */
+  at: number;
+  /** The numbers of the zones that follow it. */
+  zones: readonly number[];
+}
+
 /** The house's configuration, what was set of it. */
 export interface Config {
   /** The house's settings, under their names in `house_settings`. */
@@ -76,6 +89,8 @@ export interface Config {
   minOpen: number;
   network: NetworkConfig;
   groups: readonly RoomGroup[];
+  /** The weeks that rooms share, in the order of their places; `null` in a file from before there were any. */
+  shared: readonly SharedWeekConfig[] | null;
   /** The coordinators below, by path as the feed has it, each with its least open length, m. */
   boards: ReadonlyMap<string, number>;
   /** What those of them with a name are called, by path. */
@@ -184,11 +199,13 @@ function table(head: string, members: readonly (readonly [key: string, value: un
 
 /** `config` as a file's text, in the tool's own order. */
 export function writeBackup(config: Config): string {
-  const { house, ports, name, minOpen, network, groups, boards, names, zones } = config;
+  const { house, ports, name, minOpen, network, groups, shared, boards, names, zones } = config;
   const tables: string[] = [];
   const own = table('', [
     ['name', name],
     ['min_open', minOpen === 0 ? null : showMetres(minOpen)],
+    // None said to be there: those the firmware brings were taken away.
+    ['shared_week', shared?.length === 0 ? shared : null],
   ]);
   if (own !== '') tables.push(own);
   const settings = showAll(HOUSE, house);
@@ -217,6 +234,15 @@ export function writeBackup(config: Config): string {
     tables.push(
       table('[[group]]', [
         ['name', name],
+        ['zones', zones.length === 0 ? null : zones],
+      ]),
+    );
+  }
+  for (const { name, cells, zones } of shared ?? []) {
+    tables.push(
+      table('[[shared_week]]', [
+        ['name', name],
+        ['week', showShape({ cells })],
         ['zones', zones.length === 0 ? null : zones],
       ]),
     );
@@ -310,6 +336,11 @@ class Table {
     throw new Fault(`${this.place(key)} has to be true or false.`);
   }
 
+  /** Whether there is a member `key`. */
+  has(key: string): boolean {
+    return this.#left.has(key);
+  }
+
   /** The tables of the array `key`, each called by `what`. */
   tables(key: string, what: (i: number) => string): Table[] {
     const value = this.take(key) ?? [];
@@ -380,6 +411,35 @@ function readNetwork(value: unknown): NetworkConfig {
   return network;
 }
 
+/** The zones of `t`'s list, none of which is in `seen`, where they are put: `twice` says what one there is. */
+function readZoneList(t: Table, seen: Set<number>, twice: string): number[] {
+  const zones = t.take('zones') ?? [];
+  if (!Array.isArray(zones)) throw new Fault(`${t.place('zones')} has to be a list, like [0, 3].`);
+  return zones.map((zone: unknown) => {
+    if (typeof zone !== 'number' || !Number.isInteger(zone) || zone < 0 || zone >= ZONES) {
+      throw new Fault(`${t.place('zones')} has to be numbers from 0 to ${ZONES - 1}.`);
+    }
+    if (seen.has(zone)) throw new Fault(`${t.place('zones')}: zone ${zone} ${twice}.`);
+    seen.add(zone);
+    return zone;
+  });
+}
+
+function readShared(tables: readonly Table[]): SharedWeekConfig[] {
+  if (tables.length > SHARED_WEEKS) {
+    throw new Fault(`There are ${tables.length} weeks that rooms share: at most ${SHARED_WEEKS}.`);
+  }
+  const seen = new Set<number>();
+  return tables.map((t, at) => {
+    const name = readName(t.place('name'), t.text('name'));
+    if (name === '') throw new Fault(`${t.place('name')}: A week that rooms share needs a name.`);
+    const { cells } = readShape(t.place('week'), t.text('week') ?? '');
+    const zones = readZoneList(t, seen, 'follows another already');
+    t.end();
+    return { at, name, cells, zones: zones.sort((a, b) => a - b) };
+  });
+}
+
 function readGroups(tables: readonly Table[]): RoomGroup[] {
   if (tables.length > GROUPS) throw new Fault(`There are ${tables.length} groups: at most ${GROUPS}.`);
   const seen = new Set<number>();
@@ -387,20 +447,9 @@ function readGroups(tables: readonly Table[]): RoomGroup[] {
     const name = (t.text('name') ?? '').trim();
     const fault = nameError(name);
     if (fault !== null) throw new Fault(`${t.place('name')}: ${fault}`);
-    const zones = t.take('zones') ?? [];
-    if (!Array.isArray(zones)) throw new Fault(`${t.place('zones')} has to be a list, like [0, 3].`);
+    const zones = readZoneList(t, seen, 'is in a group already');
     t.end();
-    return {
-      name,
-      zones: zones.map((zone: unknown) => {
-        if (typeof zone !== 'number' || !Number.isInteger(zone) || zone < 0 || zone >= ZONES) {
-          throw new Fault(`${t.place('zones')} has to be numbers from 0 to ${ZONES - 1}.`);
-        }
-        if (seen.has(zone)) throw new Fault(`${t.place('zones')}: zone ${zone} is in a group already.`);
-        seen.add(zone);
-        return zone;
-      }),
-    };
+    return { name, zones };
   });
 }
 
@@ -513,6 +562,7 @@ export function readBackup(text: string): { config: Config } | { error: string }
       minOpen: minOpen === undefined ? 0 : readMetres('min_open', minOpen),
       network: readNetwork(t.take('network')),
       groups: readGroups(t.tables('group', (i) => `Group ${i + 1}`)),
+      shared: t.has('shared_week') ? readShared(t.tables('shared_week', (i) => `Shared week ${i + 1}`)) : null,
       ...readBoards(t.tables('board', (i) => `Board ${i + 1}`)),
       zones: readZones(t.tables('zone', (i) => `The file’s zone ${i + 1}`)),
     };

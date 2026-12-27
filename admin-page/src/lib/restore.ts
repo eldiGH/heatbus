@@ -16,6 +16,7 @@ import {
   type Config,
   type Loops,
   type NetworkConfig,
+  type SharedWeekConfig,
   ZONES,
   type ZoneConfig,
   noZone,
@@ -29,6 +30,15 @@ import { encodeLayout } from './layout.ts';
 import { channelsIn, lengthsOf } from './messages.ts';
 import type { MqttSettings } from './mqtt.ts';
 import { nameBytes } from './name.ts';
+import {
+  SHARED_WEEKS,
+  changedLevels,
+  followCommand,
+  noSharedWeek,
+  sameShape,
+  shapeOf,
+  sharedWeekCommand,
+} from './shared.ts';
 import type { House } from './tree.ts';
 import { HOUSE, type Setting, type Value, type Values, ZONE } from './values.ts';
 import { BLANK, sameWeek, weekCommand, weekOf } from './week.ts';
@@ -216,6 +226,23 @@ function networkSteps(held: NetworkConfig, wanted: NetworkConfig): Step[] {
   return steps;
 }
 
+/**
+ * The weeks that rooms share as they are to stand once `wanted` is restored over `held`: in the places they have,
+ * where the root holds the same ones in the same order. A file from before them changes none, and no room follows one.
+ */
+function sharedOf(held: Config, wanted: Config): readonly SharedWeekConfig[] {
+  const has = held.shared ?? [];
+  if (wanted.shared === null) return has.map((week) => ({ ...week, zones: [] }));
+  const same =
+    has.length === wanted.shared.length && wanted.shared.every((week, i) => has[i] && sameShape(week, has[i]));
+  return same ? wanted.shared.map((week, i) => ({ ...week, at: has[i]?.at ?? i })) : wanted.shared;
+}
+
+/** The place of the one of `shared` that zone `number` follows; `null` for none. */
+function placeOf(shared: readonly SharedWeekConfig[], number: number): number | null {
+  return shared.find(({ zones }) => zones.includes(number))?.at ?? null;
+}
+
 /** The messages that make the house `held` the file's, `wanted`. */
 export function stepsTo(held: Config, wanted: Config): Step[] {
   const steps: Step[] = [];
@@ -224,14 +251,34 @@ export function stepsTo(held: Config, wanted: Config): Step[] {
     steps.push({ what: 'the house’s settings', command });
   }
   steps.push(...networkSteps(held.network, wanted.network));
+  const [had, shared] = [held.shared ?? [], sharedOf(held, wanted)];
+  const zoneIn = (config: Config, number: number) =>
+    config.zones.find((zone) => zone.number === number) ?? noZone(number);
+  const numbers = Array.from({ length: ZONES }, (_, number) => number);
+  // The rooms that are to follow none let go first: a shared week that changes changes theirs no more.
+  for (const number of numbers) {
+    if (placeOf(had, number) === null || placeOf(shared, number) !== null) continue;
+    steps.push({ what: `${called(zoneIn(held, number))}’s week`, command: followCommand(number, null) });
+  }
+  for (let at = 0; at < SHARED_WEEKS; at += 1) {
+    const [before, after] = [had, shared].map((weeks) => weeks.find((week) => week.at === at));
+    if (after === undefined ? before === undefined : before !== undefined && sameShape(before, after)) continue;
+    const command = after === undefined ? noSharedWeek(at) : sharedWeekCommand(at, after);
+    steps.push({ what: `the shared week “${(after ?? before)?.name ?? ''}”`, command });
+  }
   for (let number = 0; number < ZONES; number += 1) {
-    const is = (zone: ZoneConfig) => zone.number === number;
-    const [had, has] = [held.zones.find(is) ?? noZone(number), wanted.zones.find(is) ?? noZone(number)];
-    if (sameZone(had, has)) continue;
-    const what = called(has.name === '' ? had : has);
-    if (!sameZone({ ...had, week: BLANK }, { ...has, week: BLANK })) steps.push({ what, command: zoneCommand(has) });
-    if (!sameWeek(had.week, has.week)) {
-      steps.push({ what: `${what}’s week`, command: weekCommand(number, has.week) });
+    const [was, has] = [zoneIn(held, number), zoneIn(wanted, number)];
+    const what = called(has.name === '' ? was : has);
+    if (!sameZone({ ...was, week: BLANK }, { ...has, week: BLANK })) steps.push({ what, command: zoneCommand(has) });
+    const at = placeOf(shared, number);
+    if (at === null) {
+      if (!sameWeek(was.week, has.week)) {
+        steps.push({ what: `${what}’s week`, command: weekCommand(number, has.week) });
+      }
+    } else if (placeOf(had, number) !== at || changedLevels(was.week, has.week).size > 0) {
+      // Every level, whatever the room had: its shape is the shared one's.
+      const levels = new Map(has.week.levels.map((value, i) => [i + 1, value]));
+      steps.push({ what: `${what}’s week`, command: followCommand(number, at, levels) });
     }
   }
   const layout = encodeLayout(wanted.groups);
@@ -269,6 +316,9 @@ function notesOn(held: Config, wanted: Config): string[] {
   }
   if (wanted.network.mqtt !== '' && wanted.network.mqtt !== held.network.mqtt) {
     notes.push('The file’s MQTT broker is another: check its password under MQTT afterwards.');
+  }
+  if (wanted.shared === null && held.shared?.some(({ zones }) => zones.length > 0)) {
+    notes.push('The file is from before rooms could share a week: each room gets its week there as its own.');
   }
   return notes;
 }
@@ -417,9 +467,10 @@ export class Backups {
 
   /** The house as the root holds it, and what could not be told of it. */
   async #take(): Promise<{ config: Config; notes: string[] }> {
-    const { layout, boards, devices } = this.#effects.house();
+    const { layout, boards, devices, weeks } = this.#effects.house();
     const root = boards.get('root');
-    if (layout === null || root === undefined) throw new Failed('The root has not told its house yet. Try again.');
+    if (layout === null || weeks === null || root === undefined)
+      throw new Failed('The root has not told its house yet. Try again.');
     if (devices.get('root')?.errors.includes('safe_mode')) {
       throw new Failed('The root is in safe mode: it shows only defaults and takes no settings. Update it first.');
     }
@@ -431,6 +482,14 @@ export class Backups {
       const zone = zoneOf(told);
       if (zone === null) break;
       zones.push(told.week === true ? { ...zone, week: await this.#week(zone.number) } : zone);
+    }
+    const shared: SharedWeekConfig[] = [];
+    for (const [at, week] of weeks.entries()) {
+      if (week === null) continue;
+      const outcome = await this.#asked({ type: 'read_shared_week', week: at });
+      const shape = outcome.kind === 'done' ? shapeOf(outcome, week.name) : null;
+      if (shape === null) throw new Failed('The root did not tell a week that rooms share. Try again.');
+      shared.push({ ...shape, at, zones: week.rooms });
     }
     const ports = root.ports.flatMap((mode, i) =>
       mode === null || mode === 'unconfigured' ? [] : [[i + 1, mode] as const],
@@ -454,6 +513,7 @@ export class Backups {
         minOpen: root.minOpen ?? 0,
         network,
         groups: layout,
+        shared,
         boards: new Map(lengths),
         names: named(lengths.map(([path]) => path)),
         zones,

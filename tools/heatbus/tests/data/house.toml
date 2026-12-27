@@ -50,6 +50,17 @@ zones = [3, 0]
 [[group]]
 name = "Piętro"
 
+[[shared_week]]
+name = "Nights"
+week = """
+mon 22:00-24:00 1
+tue 00:00-06:00 1  22:00-24:00 2
+"""
+zones = [3, 47]
+
+[[shared_week]]
+name = 'All "Normal"'
+
 [[board]]
 path = "1"
 min_open = "0.0 m"

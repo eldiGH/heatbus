@@ -54,6 +54,13 @@ test('the shared file is read, and written back word for word', () => {
       ['2-1', 42.5],
     ],
   );
+  assert.deepEqual(
+    read.shared?.map(({ at, name, zones, cells }) => [at, name, zones, cells.filter((level) => level > 0).length]),
+    [
+      [0, 'Nights', [3, 47], 20],
+      [1, 'All "Normal"', [], 0],
+    ],
+  );
   const [living, third, attic] = read.zones;
   assert.deepEqual(living?.loops, {
     board: 'root',
@@ -89,6 +96,13 @@ test('ports beyond nine go in the tool’s order, and channel 31 is one', () => 
   const zone = config('[[zone]]\nnumber = 1\nactuators = { board = "2", channels = "31,0" }\n');
   assert.equal(zone.zones[0]?.loops?.channels, 0x8000_0001);
   assert.ok(writeBackup(zone).includes('channels = "0,31"'));
+});
+
+test('no week that rooms share is said as such, and a file from before them says nothing', () => {
+  const none = config('name = "Root"\nshared_week = []\n');
+  assert.deepEqual(none.shared, []);
+  assert.equal(writeBackup(none), 'name = "Root"\nshared_week = []\n');
+  assert.equal(config('name = "Root"\n').shared, null);
 });
 
 test('a file that is no backup is refused, with what is wrong', () => {
@@ -132,6 +146,12 @@ test('a file that is no backup is refused, with what is wrong', () => {
     ['[[group]]\nname = ""\n', /needs a name/],
     ['[[group]]\nname = "Up"\nzones = [48]\n', /0 to 47/],
     ['[[group]]\nname = "Up"\nzones = [1]\n[[group]]\nname = "Down"\nzones = [2, 1]\n', /zone 1 is in a group/],
+    ['[[shared_week]]\nweek = "mon 22:00-24:00 1"\n', /Shared week 1: name: .*needs a name/],
+    ['[[shared_week]]\nname = "A"\nweek = "mon 22:00-24:00 18.0"\n', /names levels alone/],
+    ['[[shared_week]]\nname = "A"\nweek = "level 1 18.0"\n', /names levels alone/],
+    ['[[shared_week]]\nname = "A"\nzones = [48]\n', /0 to 47/],
+    ['[[shared_week]]\nname = "A"\nzones = [1]\n[[shared_week]]\nname = "B"\nzones = [1]\n', /zone 1 follows another/],
+    ['[[shared_week]]\nname = "A"\n'.repeat(9), /at most 8/],
     ['[[board]]\npath = "1"\n', /length like/],
     ['[[board]]\npath = "1"\nmin_open = "1 m"\n[[board]]\npath = "1"\nmin_open = "2 m"\n', /twice/],
   ];
