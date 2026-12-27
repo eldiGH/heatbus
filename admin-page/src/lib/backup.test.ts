@@ -68,7 +68,7 @@ test('the shared file is read, and written back word for word', () => {
     [third?.unit, third?.name, third?.loops],
     [null, '', { board: '2-1', channels: 0, nc: 0, no: 0, lengths: new Map() }],
   );
-  assert.deepEqual(third?.settings, { wall_forever: 1, guard_max: 23, wall_hold: 0 });
+  assert.deepEqual(third?.settings, { guard_max: 23, wall_hold: 0, wall_max: 22, wall_min: 0 });
   assert.equal(attic?.name, 'Attic "north"');
   assert.equal('unit' in attic, false);
   assert.equal(writeBackup(read), SHARED);
@@ -163,6 +163,11 @@ test('a room that an older backup names as Manual keeps Normal all week, its lev
   assert.ok(!writeBackup(config(zone('mode = "manual"\n'))).includes('mode'), 'never written');
   const off = readBackup(zone('mode = "off"\n'));
   assert.match('error' in off ? off.error : '', /neither auto nor manual/);
+});
+
+test('an older backup’s say on ∞ at the wall is read past', () => {
+  const read = config('[[zone]]\nnumber = 3\nhold = "2h"\nforever = "on"\n');
+  assert.deepEqual(read.zones[0]?.settings, { wall_hold: 7200 });
 });
 
 test('port 0 is MQTT’s own, as it is on the bus', () => {

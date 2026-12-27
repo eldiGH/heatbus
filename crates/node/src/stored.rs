@@ -23,6 +23,12 @@ use heatbus_store::entries::{Entries, EntryError, Writer};
 pub const OWN: u16 = 0x0000;
 /// Room-unit registers as a coordinator keeps them on its units.
 pub const ROOM_UNIT: u16 = 0x1000;
+/// Retired, never to be used again: whether ∞ could be chosen at the wall
+/// where a change is held (`override_permanent`), u16, before every such
+/// change went back (§8.7; 27.12.2026). In [`OWN`] on a room unit, in
+/// [`ROOM_UNIT`] in a coordinator's zone region; both take it, so a save
+/// drops it.
+pub const RETIRED_OVERRIDE_PERMANENT: u16 = 0x0040;
 /// The first tag of the items with no register.
 pub const ITEMS: u16 = 0x2000;
 

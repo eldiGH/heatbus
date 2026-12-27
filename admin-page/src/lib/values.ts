@@ -11,6 +11,7 @@ export type Values = Readonly<Record<string, Value>>;
 /** How a setting reads in a file. */
 type Shape =
   | 'temperature'
+  | 'bound'
   | 'difference'
   | 'duration'
   | 'switch'
@@ -41,7 +42,8 @@ export const ZONE: readonly Setting[] = [
   { key: 'min', register: 'setpoint_min', member: 'min', shape: 'temperature' },
   { key: 'max', register: 'setpoint_max', member: 'max', shape: 'temperature' },
   { key: 'hold', register: 'override_duration', member: 'wall_hold', shape: 'duration' },
-  { key: 'forever', register: 'override_permanent', member: 'wall_forever', shape: 'switch' },
+  { key: 'wall-min', register: 'wall_min', member: 'wall_min', shape: 'bound' },
+  { key: 'wall-max', register: 'wall_max', member: 'wall_max', shape: 'bound' },
   { key: 'guard', register: 'condensation_guard', member: 'guard', shape: 'switch' },
   { key: 'margin', register: 'condensation_margin', member: 'guard_margin', shape: 'difference' },
   { key: 'setpoint', register: 'normal_setpoint', member: 'normal', shape: 'temperature' },
@@ -95,6 +97,8 @@ export function showMetres(metres: number): string {
 export function show(shape: Shape, value: Value): string {
   if (typeof value === 'string') return value;
   switch (shape) {
+    case 'bound':
+      return value === 0 ? 'none' : show('temperature', value);
     case 'temperature':
       return `${value.toFixed(1)} °C`;
     case 'difference':
@@ -146,6 +150,7 @@ function seconds(text: string): number | null {
 /** What `text` has to be, for a reader. */
 const FORMS: Readonly<Record<Shape, string>> = {
   temperature: 'a temperature like 21.5 °C',
+  bound: 'a temperature like 21.5 °C, or none',
   difference: 'a difference like 5.0 K',
   metres: 'a length like 42.5 m',
   percent: 'a share like 30 %',
@@ -161,6 +166,8 @@ const FORMS: Readonly<Record<Shape, string>> = {
 /** The value `text` means in `shape`; `null` where it is none. */
 function parse(shape: Shape, text: string): Value | null {
   switch (shape) {
+    case 'bound':
+      return text === 'none' ? 0 : parse('temperature', text);
     case 'temperature':
     case 'difference':
       return tenths(text.replace(/[CK° ]+$/, ''));

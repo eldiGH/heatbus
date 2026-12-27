@@ -30,9 +30,10 @@ use heatbus_store::entries::{EntryError, Settings, Writer, read};
 use super::{Appearance, Calibration, Persistent};
 use crate::stored::{self, OWN, Set};
 
-/// The policy's registers (§9.3, §9.4): the setpoint's limits and the
-/// hold rules.
-pub const POLICY: [&Reg; 4] = [&ru::SETPOINT_MIN, &ru::SETPOINT_MAX, &ru::OVERRIDE_DURATION, &ru::OVERRIDE_PERMANENT];
+/// The policy's registers (§9.3, §9.4, §8.7): the room's limits, whether a
+/// change at the wall goes back, and the wall's range.
+pub const POLICY: [&Reg; 5] =
+    [&ru::SETPOINT_MIN, &ru::SETPOINT_MAX, &ru::OVERRIDE_DURATION, &ru::WALL_MIN, &ru::WALL_MAX];
 
 /// The appearance's registers (§9.5): how the glass looks.
 pub const APPEARANCE: [&Reg; 5] = [&ru::LANGUAGE, &ru::CLOCK_SHOW, &ru::TIME_FORMAT, &ru::DATE_FORMAT, &ru::ACCENT];
@@ -40,11 +41,12 @@ pub const APPEARANCE: [&Reg; 5] = [&ru::LANGUAGE, &ru::CLOCK_SHOW, &ru::TIME_FOR
 /// The registers stored, in the order of [`Persistent`]'s words and of
 /// the bits of [`Persistent::set`]: the policy, the baseline, the
 /// calibration offsets, the appearance.
-pub const REGISTERS: [&Reg; 14] = [
+pub const REGISTERS: [&Reg; 15] = [
     &ru::SETPOINT_MIN,
     &ru::SETPOINT_MAX,
     &ru::OVERRIDE_DURATION,
-    &ru::OVERRIDE_PERMANENT,
+    &ru::WALL_MIN,
+    &ru::WALL_MAX,
     &ru::SETPOINT_BASELINE,
     &ru::CAL_TEMP_OFFSET,
     &ru::CAL_RH_OFFSET,
@@ -101,18 +103,39 @@ pub const fn index(addr: u16) -> Option<usize> {
 
 /// The words of [`POLICY`], as the wire has them.
 pub const fn policy_words(p: &Policy) -> [u16; POLICY.len()] {
-    [p.min.0.cast_unsigned(), p.max.0.cast_unsigned(), p.override_duration_s, p.override_permanent as u16]
+    [
+        p.min.0.cast_unsigned(),
+        p.max.0.cast_unsigned(),
+        p.override_duration_s,
+        wall_word(p.wall_min),
+        wall_word(p.wall_max),
+    ]
 }
 
 /// The policy of [`POLICY`]'s words, not checked as a whole.
 pub const fn policy_of(words: [u16; POLICY.len()]) -> Policy {
-    let [min, max, duration, permanent] = words;
+    let [min, max, duration, wall_min, wall_max] = words;
     Policy {
         min: DeciCelsius(min.cast_signed()),
         max: DeciCelsius(max.cast_signed()),
         override_duration_s: duration,
-        override_permanent: permanent != 0,
+        wall_min: wall_of(wall_min),
+        wall_max: wall_of(wall_max),
     }
+}
+
+/// An end of the wall's range as `wall_min` and `wall_max` have it: 0 where
+/// it is the room's own limit.
+pub const fn wall_word(end: Option<DeciCelsius>) -> u16 {
+    match end {
+        Some(v) => v.0.cast_unsigned(),
+        None => 0,
+    }
+}
+
+/// The end of the wall's range that [`wall_word`] gives as `word`.
+pub const fn wall_of(word: u16) -> Option<DeciCelsius> {
+    if word == 0 { None } else { Some(DeciCelsius(word.cast_signed())) }
 }
 
 impl Appearance {
@@ -139,14 +162,15 @@ impl Appearance {
 impl Persistent {
     /// The words of [`REGISTERS`], as the wire has them.
     const fn words(&self) -> [u16; REGISTERS.len()] {
-        let [min, max, duration, permanent] = policy_words(&self.policy);
+        let [min, max, duration, wall_min, wall_max] = policy_words(&self.policy);
         let [language, clock_show, time_format, date_format, accent] = self.appearance.words();
         let c = &self.cal;
         [
             min,
             max,
             duration,
-            permanent,
+            wall_min,
+            wall_max,
             self.baseline.0.cast_unsigned(),
             c.temp.cast_unsigned(),
             c.rh.cast_unsigned(),
@@ -162,9 +186,9 @@ impl Persistent {
 
     /// The settings of [`REGISTERS`]' words, which a write would take.
     fn from_words(words: [u16; REGISTERS.len()], set: Set) -> Persistent {
-        let [min, max, duration, permanent, baseline, temp, rh, co2, pressure, lang, show, time, date, accent] = words;
+        let [min, max, duration, wall_min, wall_max, baseline, temp, rh, co2, pressure, look @ ..] = words;
         Persistent {
-            policy: policy_of([min, max, duration, permanent]),
+            policy: policy_of([min, max, duration, wall_min, wall_max]),
             baseline: DeciCelsius(baseline.cast_signed()),
             cal: Calibration {
                 temp: temp.cast_signed(),
@@ -172,7 +196,7 @@ impl Persistent {
                 co2: co2.cast_signed(),
                 pressure: pressure.cast_signed(),
             },
-            appearance: Appearance::from_words([lang, show, time, date, accent]),
+            appearance: Appearance::from_words(look),
             set,
         }
     }
@@ -197,7 +221,7 @@ impl Settings for Persistent {
     }
 
     fn takes(tag: u16, value: &[u8]) -> bool {
-        stored::takes(OWN, &REGISTERS, tag, value)
+        tag == stored::RETIRED_OVERRIDE_PERMANENT || stored::takes(OWN, &REGISTERS, tag, value)
     }
 }
 
@@ -213,7 +237,8 @@ mod tests {
                 min: DeciCelsius(160),
                 max: DeciCelsius(255),
                 override_duration_s: 7_200,
-                override_permanent: true,
+                wall_min: Some(DeciCelsius(180)),
+                wall_max: Some(DeciCelsius(220)),
             },
             baseline: DeciCelsius(215),
             cal: Calibration { temp: -35, rh: 120, co2: -40, pressure: 300 },
@@ -328,6 +353,18 @@ mod tests {
         let saved = save(&green, &saved);
         assert_eq!(read(&saved).entries().unwrap().get(ru::ACCENT.addr), Some(&Accent::Green.raw().to_be_bytes()[..]));
         assert_eq!(tags(&saved).iter().filter(|&&t| t == ru::ACCENT.addr).count(), 1);
+    }
+
+    #[test]
+    fn an_older_firmwares_say_on_infinity_is_dropped() {
+        let mut buf = [0; 2 * BYTES];
+        let mut w = Writer::new(&mut buf).unwrap();
+        w.put(stored::RETIRED_OVERRIDE_PERMANENT, &[0, 1]).unwrap();
+        w.put(ru::OVERRIDE_DURATION.addr, &7_200u16.to_be_bytes()).unwrap();
+        let older = w.finish().to_vec();
+        let p = Persistent::from_payload(&older);
+        assert_eq!(p.policy, Policy { override_duration_s: 7_200, ..Policy::DEFAULT }, "it goes back, always");
+        assert_eq!(tags(&save(&p, &older)), [ru::OVERRIDE_DURATION.addr]);
     }
 
     #[test]

@@ -29,6 +29,8 @@
 //! each).
 
 use crate::network::Network;
+use core::ops::Range;
+
 use heatbus_control::condensation::Guard;
 use heatbus_control::grid::{self, Grid};
 use heatbus_control::levels::{self, LEVELS, Level, Levels, Others, WEEK_WORDS, Week};
@@ -546,6 +548,12 @@ const _: () = assert!(heatbus_registers::bits::zone_actuators_set::ACTUATORS == 
 
 /// How many settings a zone has.
 const ZONE_SETTINGS: usize = POLICY.len() + 4;
+/// The wall's range's places in [`Zone::SETTINGS`].
+pub(crate) const WALL: Range<usize> = 3..5;
+const _: () = assert!(
+    Zone::SETTINGS[WALL.start].addr == co::WALL_MIN.addr && Zone::SETTINGS[WALL.end - 1].addr == co::WALL_MAX.addr,
+    "the wall's range"
+);
 /// Normal's temperature's place in [`Zone::SETTINGS`].
 pub(crate) const NORMAL: usize = POLICY.len() + 2;
 /// The guard's limit's place in [`Zone::SETTINGS`].
@@ -745,7 +753,8 @@ impl Zone {
         &co::SETPOINT_MIN,
         &co::SETPOINT_MAX,
         &co::OVERRIDE_DURATION,
-        &co::OVERRIDE_PERMANENT,
+        &co::WALL_MIN,
+        &co::WALL_MAX,
         &co::CONDENSATION_GUARD,
         &co::CONDENSATION_MARGIN,
         &co::NORMAL_SETPOINT,
@@ -799,24 +808,20 @@ impl Zone {
 
     /// The settings' words, as [`Zone::SETTINGS`] show them.
     pub const fn words(&self) -> [u16; ZONE_SETTINGS] {
-        let [min, max, duration, permanent] = policy_words(&self.policy);
+        let [min, max, duration, wall_min, wall_max] = policy_words(&self.policy);
         let guard = self.condensation_guard as u16;
         let (margin, normal) = (self.condensation_margin.0.cast_unsigned(), self.normal.0.cast_unsigned());
         let guard_max = self.condensation_max.0.cast_unsigned();
-        [min, max, duration, permanent, guard, margin, normal, guard_max]
+        [min, max, duration, wall_min, wall_max, guard, margin, normal, guard_max]
     }
 
-    /// The zone of its settings' words, its levels beside Normal, its week
-    /// and `name`, if its policy is valid as a whole. Each word is one its
-    /// register takes.
-    pub fn from_words(
-        words: [u16; ZONE_SETTINGS],
-        set: Set,
-        (others, week): (Others, Week),
-        name: Name,
-    ) -> Option<Zone> {
-        let [min, max, duration, permanent, guard, margin, normal, guard_max] = words;
-        let policy = policy_of([min, max, duration, permanent]);
+    /// The zone with its settings those of `words`, and `set` what was set of
+    /// the whole zone; the rest of it as it is. `None` if the policy is not
+    /// valid as a whole. Each word is one its register takes.
+    #[must_use]
+    pub fn with_settings(&self, words: [u16; ZONE_SETTINGS], set: Set) -> Option<Zone> {
+        let [min, max, duration, wall_min, wall_max, guard, margin, normal, guard_max] = words;
+        let policy = policy_of([min, max, duration, wall_min, wall_max]);
         policy.validate().ok()?;
         Some(Zone {
             policy,
@@ -824,16 +829,8 @@ impl Zone {
             condensation_margin: DeciCelsius(margin.cast_signed()),
             condensation_max: DeciCelsius(guard_max.cast_signed()),
             normal: DeciCelsius(normal.cast_signed()),
-            others,
-            week,
-            name,
-            unit: Path::HERE,
-            actuators: Actuators::NONE,
-            control: Zone::DEFAULT.control,
-            duty_pct: Zone::DEFAULT.duty_pct,
-            hold: None,
-            changed: Changes::NONE,
             set,
+            ..*self
         })
     }
 
@@ -1027,14 +1024,15 @@ impl Settings for Zone {
         // (§8.7). Its levels keep their temperatures, for a week painted
         // later.
         let manual = entries.get(stored::RETIRED_ZONE_MODE).is_some_and(|value| value == WAS_MANUAL.to_be_bytes());
-        let week = (others, if manual { Week::NORMAL } else { week });
+        let week = if manual { Week::NORMAL } else { week };
         let name = entries.get(stored::NAME).and_then(Name::from_bytes).unwrap_or(Name::EMPTY);
         let unit = entries.get(stored::ZONE_UNIT).and_then(unit);
-        let mut zone = Zone::from_words(words, set, week, name).unwrap_or_else(|| {
+        let bare = Zone { others, week, name, ..Zone::DEFAULT };
+        let mut zone = bare.with_settings(words, set).unwrap_or_else(|| {
             // A policy not valid as a whole: the default's, unset.
             words[..POLICY.len()].copy_from_slice(&policy_words(&Zone::DEFAULT.policy));
             let set = set.without(Set::first(POLICY.len()));
-            Zone::from_words(words, set, week, name).expect("the default policy is valid")
+            bare.with_settings(words, set).expect("the default policy is valid")
         });
         let (mut drive, mut drive_set) = (Zone::DEFAULT.drive_words(), Set::NONE);
         for (i, tag) in Zone::DRIVE_TAGS.into_iter().enumerate() {
@@ -1063,8 +1061,9 @@ impl Settings for Zone {
         stored::takes(ROOM_UNIT, &POLICY, tag, value)
             || Zone::ITEMS.iter().any(|&(i, t)| t == tag && item(Zone::SETTINGS[i], value).is_some())
             || Zone::DRIVE.iter().zip(Zone::DRIVE_TAGS).any(|(reg, t)| t == tag && item(reg, value).is_some())
-            // Taken, so a save drops it.
+            // Taken, so a save drops them.
             || tag == stored::RETIRED_ZONE_MODE
+            || tag == ROOM_UNIT + stored::RETIRED_OVERRIDE_PERMANENT
             // Taken, so a save drops it: the levels and the week take its place.
             || (tag == stored::GRID && grid(value).is_some())
             || (tag == stored::ZONE_LEVELS && others(value).is_some())
@@ -1198,9 +1197,9 @@ mod tests {
 
     fn narrow() -> Zone {
         Zone {
-            policy: Policy { override_permanent: true, ..Policy::DEFAULT },
+            policy: Policy { wall_max: Some(DeciCelsius(230)), ..Policy::DEFAULT },
             condensation_margin: DeciCelsius(30),
-            set: bits(&POLICY, &[&ru::OVERRIDE_PERMANENT]).with(MARGIN),
+            set: bits(&POLICY, &[&ru::WALL_MAX]).with(MARGIN),
             ..Zone::DEFAULT
         }
     }
@@ -1372,7 +1371,7 @@ mod tests {
     #[test]
     fn what_is_kept_on_the_units_is_stored_as_their_registers_where_it_was_set() {
         assert_eq!(tags(&payload(|w| english().encode(w))), [0x1043, 0x1047]);
-        assert_eq!(tags(&payload(|w| narrow().encode(w))), [0x1040, CONDENSATION_MARGIN]);
+        assert_eq!(tags(&payload(|w| narrow().encode(w))), [0x104A, CONDENSATION_MARGIN]);
         assert_eq!(narrow().guard(), Some(Guard { margin: DeciCelsius(30), cap: DeciCelsius(220) }));
         assert_eq!(
             (payload(|w| House::DEFAULT.encode(w)), payload(|w| Zone::DEFAULT.encode(w))),
@@ -1393,7 +1392,7 @@ mod tests {
         // The house's own registers whose 0 is in range: the offset, the
         // saving, the two times and the actuators' type.
         let time_zone = [0x0045, 0x0046, 0x0048, 0x004A, 0x004B];
-        let policy = [0x1007, 0x1008, 0x100C, 0x1040];
+        let policy = [0x1007, 0x1008, 0x100C, 0x1049, 0x104A];
         // Each register at its default, anything else at 0.
         let valid = |tag| {
             let reg = ru::REGISTERS.iter().find(|r| r.addr + ROOM_UNIT == tag);
@@ -1409,6 +1408,7 @@ mod tests {
                 CONDENSATION_GUARD,
                 CONDENSATION_MARGIN,
                 stored::RETIRED_ZONE_MODE,
+                ROOM_UNIT + stored::RETIRED_OVERRIDE_PERMANENT,
                 stored::ZONE_CONTROL,
                 stored::ZONE_DUTY,
                 stored::RETIRED_ZONE_LOOP_LENGTH,
@@ -1571,16 +1571,17 @@ mod tests {
         for (settings, on_the_unit, mask) in lists {
             let Kind::Bits(bits) = mask.kind else { panic!("{} is a bitfield", mask.name) };
             for (i, reg) in settings.iter().enumerate() {
-                // Normal stands after the gap `zone_mode` left (27.12.2026).
-                if ![co::CONDENSATION_MAX.name, co::NORMAL_SETPOINT.name].contains(&reg.name) {
-                    assert_eq!(reg.addr, settings[0].addr + u16::try_from(i).unwrap(), "{} is next", reg.name);
-                }
                 let bit = bits.bits.iter().find(|b| b.name == reg.name).map(|b| usize::from(b.bit));
                 assert_eq!(bit, Some(i), "{}'s bit in {}", reg.name, mask.name);
                 assert!(on_the_unit.get(i).is_none_or(|unit| unit.name == reg.name), "{} as on the unit", reg.name);
             }
             assert!(mask.addr > settings[settings.len() - 1].addr, "{} after the values", mask.name);
             assert!(settings.len() <= 16, "{} has a bit for each", mask.name);
+        }
+        // What a parent writes in one run stands together on the page.
+        for run in [0..WALL.start, WALL, WALL.end..NORMAL] {
+            let first = Zone::SETTINGS[run.start].addr;
+            assert!((first..).zip(&Zone::SETTINGS[run]).all(|(addr, reg)| reg.addr == addr), "from 0x{first:04X}");
         }
         assert_eq!(
             (Zone::SETTINGS[GUARD].name, Zone::SETTINGS[MARGIN].name),

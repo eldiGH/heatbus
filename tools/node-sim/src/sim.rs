@@ -273,6 +273,8 @@ impl Sim {
             &ru::HOLD_REMAINING,
             &ru::SETPOINT_MIN,
             &ru::SETPOINT_MAX,
+            &ru::WALL_MIN,
+            &ru::WALL_MAX,
             &ru::OVERRIDE_DURATION,
             &ru::MODE,
             &ru::TEMP_AIR,

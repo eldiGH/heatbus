@@ -32,9 +32,9 @@
 //! - `zone_settings`: any of the zone's settings, as the watcher's `zone`
 //!   message tells them: `min` and `max`, its limits in °C, `guard`,
 //!   whether its condensation guard runs (§10.5), `guard_margin` in K and
-//!   `guard_max` in °C, what a change at its wall does (§9.4): `wall_hold`,
-//!   for how many seconds it is held, 0 for good, and `wall_forever`,
-//!   whether it may be kept for good where it is held; what opens and
+//!   `guard_max` in °C, what a change at its wall does (§8.7): `wall_hold`,
+//!   after how many seconds it goes back, 0 where it stays, and the wall's
+//!   range in °C, `wall_min` and `wall_max`, 0 for the zone's own limit; what opens and
 //!   closes its loops, `control` (`"room_unit"` or `"duty_cycle"`), and the
 //!   `share` of the time they are open without a unit, in %; its `name`, its 24 bytes, padded with 0 bytes,
 //!   in base64 ([`NAME_CHARS`] characters), as a name may hold what this
@@ -236,14 +236,15 @@ type Setting = (&'static str, &'static Reg);
 
 /// A zone's, in `zone_settings`; the others, which are no plain number, are
 /// [`places_in`]'s.
-const ZONE_SETTINGS: [Setting; 13] = [
+const ZONE_SETTINGS: [Setting; 14] = [
     ("min", &co::SETPOINT_MIN),
     ("max", &co::SETPOINT_MAX),
     ("guard", &co::CONDENSATION_GUARD),
     ("guard_margin", &co::CONDENSATION_MARGIN),
     ("guard_max", &co::CONDENSATION_MAX),
     ("wall_hold", &co::OVERRIDE_DURATION),
-    ("wall_forever", &co::OVERRIDE_PERMANENT),
+    ("wall_min", &co::WALL_MIN),
+    ("wall_max", &co::WALL_MAX),
     ("normal", &co::NORMAL_SETPOINT),
     ("control", &co::ZONE_CONTROL),
     ("share", &co::ZONE_DUTY),
@@ -1531,13 +1532,13 @@ mod tests {
         let zone = c.config().zones[2];
         assert_eq!((zone.condensation_margin, zone.condensation_max), (DeciCelsius(35), DeciCelsius(210)));
         assert_eq!((zone.condensation_guard, zone.policy.max), (true, DeciCelsius(235)));
-        let done = answer(&mut c, r#""zone":2,"wall_hold":7200,"wall_forever":true"#);
+        let done = answer(&mut c, r#""zone":2,"wall_hold":7200,"wall_min":18,"wall_max":0"#);
         assert_eq!(done["error"], serde_json::Value::Null);
         let done = answer(&mut c, r#""zone":2,"control":"duty_cycle","share":45,"unit":null"#);
         assert_eq!(done["error"], serde_json::Value::Null);
         assert_eq!(c.config().zones[2].duty_cycle(), Some(45));
         let zone = c.config().zones[2];
-        assert_eq!((zone.policy.override_duration_s, zone.policy.override_permanent), (7200, true));
+        assert_eq!((zone.policy.override_duration_s, zone.policy.wall()), (7200, (DeciCelsius(180), DeciCelsius(235))));
         // One wrong member, and none is taken.
         let _ = c.take_changes();
         for bad in [
@@ -1550,7 +1551,8 @@ mod tests {
             r#""guard":2"#,
             r#""wall_hold":65535"#,
             r#""wall_hold":-1"#,
-            r#""wall_forever":2"#,
+            r#""wall_min":4.5"#,
+            r#""wall_max":17.5"#,
             r#""control":"clock""#,
             r#""share":101"#,
             r#""name":"Kuchnia""#,

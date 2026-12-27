@@ -34,12 +34,12 @@ What stands in for what the board lacks:
 | Missing | Stand-in |
 |---|---|
 | The sensors not wired | Each sensor wired to the board's I²C measures (see the wiring below). The others read not available on the 1.75" board, which has a link, so its coordinator sees them missing; on the 1.43" board, or after the console's `s` on either, they are simulated as the full variant's (§7.5): the room 21.0 °C at start, humidity 45 %, CO₂ 840 ppm, VOC 102, NOx 1, 1013 hPa, and the console moves the room and CO₂. |
-| The bus, on the 1.43" board | None (the 1.75" board has the link). The console's `h` and `k` write `override_duration` and `override_permanent` through the model, as Home Assistant would over Modbus; `@YYYYMMDDHHMMSS` and the appearance keys write `local_time` and the appearance registers as the coordinator would. `ui_console.py` sends the PC's date and time, to the second, when it starts and as every hour starts. |
+| The bus, on the 1.43" board | None (the 1.75" board has the link). The console's `h` writes `override_duration`, and `k` the wall's range, `wall_min` and `wall_max`, through the model, as Home Assistant would over Modbus; `@YYYYMMDDHHMMSS` and the appearance keys write `local_time` and the appearance registers as the coordinator would. `ui_console.py` sends the PC's date and time, to the second, when it starts and as every hour starts. |
 | The coordinator, on the 1.43" board | A stand-in in the firmware that "polls" once a second (`RoomUnit::heard`); `c` silences it, and again starts it. |
 
 The glass taps (a press, or the hold button where ADJUST shows it, in the bottom quarter), holds still for 2 s (a long press), and swipes across (a page: right to left for the next one). The words on it are Polish by default; `g` switches to English.
 
-With the spec's defaults, a tap in ADJUST keeps the change for good (during a hold, it changes the hold), and the hold button, a clock, leads to DURATION, which starts at 2h. `h` makes the zone's default a 2 h hold, as a child's room might have it, and `k` then offers ∞ there.
+With the spec's defaults, a tap in ADJUST keeps the change for good (during a hold, it changes the hold), and the hold button, a clock, leads to DURATION, which starts at 2h. `h` makes a change go back after 2 h, as a child's room might have it, with no hold button then; `k` narrows what the ring can set to 18 to 22 °C.
 
 ## The 1.75" board
 
@@ -163,8 +163,8 @@ python3 ../tools/bench/ui_console.py /dev/serial/by-id/usb-heatbus_heatbus_room_
 | `s` | simulated readings for the sensors not wired, or not available (the 1.75" board starts with none, the 1.43" with them) |
 | `]`, `[` | the simulated room 0.1 °C warmer, cooler |
 | `}`, `{` | the simulated CO₂ 100 ppm higher, lower |
-| `h` | the zone's default, a 2 h hold or for good: writes `override_duration` |
-| `k` | ∞ offered where the default is a hold, or not: writes `override_permanent` |
+| `h` | a change goes back after 2 h, or stays: writes `override_duration` |
+| `k` | the wall's range 18 to 22 °C, or the room's limits: writes `wall_min` and `wall_max` |
 | `@YYYYMMDDHHMMSS` | the date and time, to the second: writes `local_time` (the script sends it at start and every hour; `--no-clock` does not) |
 | `g` | the next language (Polish, English): writes `language` |
 | `d` | date and time, time only, neither: writes `clock_show` |
@@ -201,9 +201,9 @@ INFO  die: 26.31 °C, core 0 woke 152 times in 10 s
 | 5 | Tap above the button, or `p` | The value becomes the setpoint for good, back to home; 2 s later the log says "settings saved". |
 | 6 | `+` three times, then wait 3 s; then `+` once and wait | Back to home with 21,0° applied, as a tap would have (for good, or held after `h`, or the running hold's value until its end). The first detent alone only showed the setpoint: waiting then changes nothing. |
 | 7 | Adjust, then tap the clock, or `t`, and turn | DURATION: the value small at the top, 2h large, steps of 30 min from 30 min to 12h. Below the length, when the hold would end by the clock and what returns then: at 21:47, 8h shows "◷ DO 05:47" and, dimmer, "POTEM 20,0°". A tap starts the hold, and home shows the same two lines under the setpoint, reading on from it ("18,0°, until 05:47, then 20,0°"); without a clock (`--no-clock`), the time left, "◷ 8h", and "POTEM 20,0°". Untouched for 4 s, it holds for the length shown. No "would store": a hold is not kept over a restart. |
-| 8 | Tap on home | TIMER: the hold's time left, counting down, and below it the same end time. Turning changes the time left and the end time with it, down to KONIEC; a tap applies it, KONIEC ends the hold; so does waiting 4 s after turning. ZAKOŃCZ at the bottom, or `t`, ends the hold however it was turned (but ∞ never by the wait where the default is a hold). Untouched, or a tap before turning, changes nothing. |
-| 9 | `h`, then adjust | NA 2h above the candidate: a tap now holds for 2 h. The clock opens DURATION at 2h; turning up stops at 12h. |
-| 10 | `k`, then as 9 | DURATION past 12h reaches ∞, and TIMER does too; waiting 3 s on ∞ holds for the default 2 h instead. |
+| 8 | Tap on home | TIMER: the hold's time left, counting down, and below it the same end time. Turning changes the time left and the end time with it, down to KONIEC; a tap applies it, KONIEC ends the hold; so does waiting 4 s after turning. ZAKOŃCZ at the bottom, or `t`, ends the hold however it was turned. Untouched, or a tap before turning, changes nothing. |
+| 9 | `h`, then adjust | NA 2h above the candidate and no clock at the bottom: a tap now holds for 2 h, and a tap where the clock was does the same. On home a tap opens TIMER, which turns only to KONIEC and back. |
+| 10 | `k`, then adjust | The ring runs from 18,0 at its start to 22,0 at its end, with MIN and MAKS there. `k` again: from 5,0 to 30,0. |
 | 11 | Hold a finger still for 2 s, or `l` | A running hold ends; the setpoint goes back to the baseline. |
 | 12 | Watch the clock; type `@2359` | It turns over with the PC's minute; `@2359` sets 23:59, and a minute later it shows 00:00. |
 | 13 | Look | Edges smooth, no pixels left over from the screen before, text readable at arm's length, the fades smooth. |

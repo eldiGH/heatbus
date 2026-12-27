@@ -2,8 +2,8 @@
 //! the ring and the glass, so the interface can be driven from the PC, by a
 //! person or a script, without a hand at the board. More keys turn on
 //! and move simulated readings for the sensors not wired, set
-//! the zone's policy as Home Assistant would (where DURATION starts, and
-//! whether ∞ is offered where it starts at a hold), set the clock, the date
+//! the zone's policy as the coordinator would (whether a change goes back,
+//! and the wall's range), set the clock, the date
 //! and the glass's appearance as the coordinator would (`ui_console.py`
 //! sends the PC's time and date), write the condensation guard's floor as
 //! the coordinator would, and silence the bench's stand-in for the
@@ -20,8 +20,8 @@
 //! | `s`          | simulated readings for the sensors not wired, or none |
 //! | `]`, `[`     | the room 0.1 °C warmer, cooler |
 //! | `}`, `{`     | CO₂ 100 ppm higher, lower |
-//! | `h`          | the zone's default, a 2 h hold or for good: writes `override_duration` |
-//! | `k`          | ∞ offered where the default is a hold, or not: writes `override_permanent` |
+//! | `h`          | a change goes back after 2 h, or stays: writes `override_duration` |
+//! | `k`          | the wall's range 18 to 22 °C, or the room's limits: writes `wall_min` and `wall_max` |
 //! | `@YYYYMMDDHHMMSS` | the date and time: writes `local_time` |
 //! | `g`          | the next language: writes `language` |
 //! | `d`          | date and time, time only, neither: writes `clock_show` |
@@ -54,11 +54,12 @@ pub enum Key {
     Room(i16),
     /// The simulated CO₂ moves by this many ppm.
     Co2(i16),
-    /// Toggle the zone's default between for good (`override_duration` 0)
-    /// and a hold of [`crate::HOLD_S`].
+    /// Toggle whether a change stays (`override_duration` 0) or goes back
+    /// after [`crate::HOLD_S`].
     Holds,
-    /// Toggle whether the hold lengths end in ∞ where the default is a hold.
-    Permanent,
+    /// Toggle the wall's range between [`crate::WALL`] and the room's
+    /// limits.
+    Wall,
     /// The clock set to this many seconds since 2000-01-01 00:00, local
     /// time.
     Clock(u32),
@@ -91,7 +92,7 @@ impl Key {
             b'}' => Some(Key::Co2(100)),
             b'{' => Some(Key::Co2(-100)),
             b'h' => Some(Key::Holds),
-            b'k' => Some(Key::Permanent),
+            b'k' => Some(Key::Wall),
             b'g' => Some(Key::Language),
             b'd' => Some(Key::ClockShow),
             b'f' => Some(Key::DateFormat),

@@ -3726,13 +3726,15 @@ pub(crate) mod tests {
         let normal_on = |k: &mut Coordinator| k.config().zones[0].normal.0.cast_unsigned();
         // Normal's temperature set on K2 before K1 knew it: the regulating
         // coordinator's wins.
-        write(&mut k2.bank(&[], 0), co::ZONE.addr, &[0, 160, 260, 120, 0, 1, 50]).unwrap();
+        write(&mut k2.bank(&[], 0), co::ZONE.addr, &[0, 160, 260, 120]).unwrap();
+        write(&mut k2.bank(&[], 0), co::CONDENSATION_GUARD.addr, &[1, 50]).unwrap();
         write(&mut k2.bank(&[], 0), co::NORMAL_SETPOINT.addr, &[205]).unwrap();
-        let across = write(&mut k2.bank(&[], 0), co::ZONE.addr, &[0, 160, 260, 120, 0, 1, 50, 0, 205]);
-        assert_eq!(exception(across), Exception::IllegalDataAddress, "0x0107, where the mode was, is a gap");
+        let across = write(&mut k2.bank(&[], 0), co::ZONE.addr, &[0, 160, 260, 120, 0, 1, 50]);
+        assert_eq!(exception(across), Exception::IllegalDataAddress, "0x0104, where ∞'s switch was, is a gap");
         let mut k1 = Coordinator::new(&BOARD, Config::DEFAULT);
         let mut bank = k1.bank(&[], 0);
         write(&mut bank, co::ZONE.addr, &[0, 170, 240]).unwrap();
+        write(&mut bank, co::WALL_MIN.addr, &[190, 220]).unwrap();
         let salon = Name::of("Salon").unwrap();
         write(&mut bank, NAME, &core::array::from_fn::<u16, NAME_REGISTERS, _>(|n| salon.word(n))).unwrap();
         // Level 1 at 21.0 °C, on Monday 10:00–10:30.
@@ -4626,6 +4628,20 @@ pub(crate) mod tests {
             let set = write(&mut c.bank(ports, 8_000), co::COMMAND_ZONE.addr, &[5, SetpointCommand::Set.raw(), 225]);
             assert_eq!(exception(set), Exception::GatewayPathUnavailable);
         });
+    }
+
+    #[test]
+    fn a_setting_written_leaves_where_a_level_was_changed_from() {
+        let (mut c, mut b) = scheduled();
+        with_port(&mut b, |ports| {
+            write(&mut c.bank(ports, 4_000), co::COMMAND_ZONE.addr, &[0, SetpointCommand::Set.raw(), 225]).unwrap();
+            c.advance(4_000, ports);
+        });
+        let noted = c.config().zones[0].changed;
+        assert_eq!(noted.of(Level::NORMAL).by, By::Bus);
+        write(&mut c.bank(&[], 7_000), co::ZONE.addr, &[0, 160]).unwrap();
+        assert_eq!(c.config().zones[0].policy.min, DeciCelsius(160));
+        assert_eq!(c.config().zones[0].changed, noted);
     }
 
     #[test]

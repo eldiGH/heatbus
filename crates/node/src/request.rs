@@ -83,12 +83,12 @@ mod tests {
     #[test]
     fn each_register_comes_with_its_bits_and_the_first_error_ends_them() {
         assert_eq!(
-            all(ru::OVERRIDE_PERMANENT.addr, &[1, 0x0102, 0x0304, 1]),
-            Ok(vec![("override_permanent", 1), ("local_time", 0x0102_0304), ("language", 1)])
+            all(ru::HOLD_VALUE.addr, &[200, 0x0102, 0x0304]),
+            Ok(vec![("hold_value", 200), ("hold_remaining", 0x0102_0304)])
         );
         assert_eq!(all(ru::LOCAL_TIME.addr + 1, &[0]), Err(Exception::IllegalDataAddress), "half a register");
         assert_eq!(all(ru::LOCAL_TIME.addr, &[0]), Err(Exception::IllegalDataAddress), "cut off");
-        assert_eq!(all(ru::OVERRIDE_PERMANENT.addr, &[2]), Err(Exception::IllegalDataValue), "out of range");
+        assert_eq!(all(ru::LANGUAGE.addr, &[99]), Err(Exception::IllegalDataValue), "out of range");
         assert_eq!(all(ru::TEMP_AIR.addr, &[0]), Err(Exception::IllegalDataAddress), "read only");
         assert_eq!(all(u16::MAX, &[0, 0]), Err(Exception::IllegalDataAddress), "past the end");
         assert_eq!(low(0x0102_0304), 0x0304);

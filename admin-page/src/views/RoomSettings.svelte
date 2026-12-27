@@ -4,7 +4,7 @@
   import type { Drafts } from '../lib/drafts.ts';
   import { onDuty } from '../lib/format.ts';
   import type { Zone } from '../lib/messages.ts';
-  import { roomNameError, wallChoices } from '../lib/settings.ts';
+  import { roomNameError, wallChoices, type RoomForm, wallEnd, wallRange } from '../lib/settings.ts';
   import DraftBar from './DraftBar.svelte';
   import Said from './Said.svelte';
   import Stepper from './Stepper.svelte';
@@ -32,16 +32,17 @@
 
   let form = $derived($draft.shown);
   let locked = $derived(!live || $draft.saving);
+  let wall = $derived(form ? wallRange(form) : null);
   let wrong = $derived(form ? roomNameError(form.name, zone) : null);
 </script>
 
 {#snippet temperature(
   named: string,
   label: string,
-  key: 'min' | 'max' | 'guardMargin' | 'guardMax',
   value: number,
   min: number,
   max: number,
+  change: (to: number) => Partial<RoomForm>,
 )}
   <div class="setting">
     <span>{named}</span>
@@ -53,13 +54,13 @@
       {max}
       disabled={locked}
       onchange={(to: number) => {
-        draft.edit({ [key]: to });
+        draft.edit(change(to));
       }}
     />
   </div>
 {/snippet}
 
-{#if form}
+{#if form && wall}
   <section class="card">
     <div class="card-top">
       <div class="label">Room settings</div>
@@ -88,9 +89,9 @@
     {#if !onDuty(zone)}
       <div class="group" role="group" aria-labelledby="limits-{zone.zone}">
         <div class="group-name" id="limits-{zone.zone}">Temperature limits</div>
-        <p class="hint">How low and how high the room can be set.</p>
-        {@render temperature('Lowest', 'Lowest setpoint', 'min', form.min, LOWEST, form.max)}
-        {@render temperature('Highest', 'Highest setpoint', 'max', form.max, form.min, HIGHEST)}
+        <p class="hint">How low and how high the room can be set, here, by its week or at the wall.</p>
+        {@render temperature('Lowest', 'Lowest setpoint', form.min, LOWEST, form.max, (min) => ({ min }))}
+        {@render temperature('Highest', 'Highest setpoint', form.max, form.min, HIGHEST, (max) => ({ max }))}
       </div>
 
       <div class="group" role="group" aria-labelledby="wall-{zone.zone}">
@@ -112,22 +113,14 @@
           </select>
         </label>
         {#if form.wallHold > 0}
-          <label class="setting" transition:fold>
-            <span>
-              Can also be kept for good
-              <span class="hint">Offers ∞ after the longest hold.</span>
-            </span>
-            <input
-              type="checkbox"
-              role="switch"
-              disabled={locked}
-              checked={form.wallForever}
-              onchange={(event) => {
-                draft.edit({ wallForever: event.currentTarget.checked });
-              }}
-            />
-          </label>
+          <p class="hint" transition:fold>Or at the week’s next change, where that comes sooner.</p>
         {/if}
+        {@render temperature('Can set from', 'Lowest set at the wall', wall[0], form.min, wall[1], (to) =>
+          wallEnd(form, 'wallMin', to),
+        )}
+        {@render temperature('To', 'Highest set at the wall', wall[1], wall[0], form.max, (to) =>
+          wallEnd(form, 'wallMax', to),
+        )}
       </div>
 
       <div class="group">
@@ -151,18 +144,18 @@
             {@render temperature(
               'Keeps it above the dew point by',
               'Keeps it above the dew point by',
-              'guardMargin',
               form.guardMargin,
               0,
               MOST_MARGIN,
+              (guardMargin) => ({ guardMargin }),
             )}
             {@render temperature(
               'But heats no higher than',
               'But heats no higher than',
-              'guardMax',
               form.guardMax,
               LOWEST,
               HIGHEST,
+              (guardMax) => ({ guardMax }),
             )}
             {#if form.guardMax > form.max}
               <p class="hint" transition:fold>Never above the highest setpoint, {form.max.toFixed(1)}°.</p>

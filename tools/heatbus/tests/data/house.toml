@@ -85,9 +85,10 @@ lengths = "0: 42.5 m, 2: 20.0 m"
 [[zone]]
 number = 3
 unit = "none"
-forever = "on"
 guard-max = "23.0 °C"
 hold = "forever"
+wall-max = "22.0 °C"
+wall-min = "none"
 
 [zone.actuators]
 board = "2,1"

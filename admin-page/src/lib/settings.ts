@@ -15,19 +15,34 @@ export interface RoomForm {
   guard: boolean;
   guardMargin: number;
   guardMax: number;
-  /** For how long a change at its wall is held, s, 0 for good; and whether it may be kept for good all the same. */
+  /** After how long a change at its wall goes back at the latest, s, 0 where it stays; and the ends of what the wall
+   * can set, °C, `null` for the room's own limit (`wallRange`). */
   wallHold: number;
-  wallForever: boolean;
+  wallMin: number | null;
+  wallMax: number | null;
 }
 
 /** `zone`'s settings. */
-export function roomForm({ name, min, max, guard, guardMargin, guardMax, wallHold, wallForever }: Zone): RoomForm {
-  return { name: name ?? '', min, max, guard, guardMargin, guardMax, wallHold, wallForever };
+export function roomForm({ name, min, max, guard, guardMargin, guardMax, wallHold, wallMin, wallMax }: Zone): RoomForm {
+  return { name: name ?? '', min, max, guard, guardMargin, guardMax, wallHold, wallMin, wallMax };
 }
 
 /** The room's form as the root holds it once it took it. */
 export function roomTaken(form: RoomForm): RoomForm {
   return { ...form, name: form.name.trim() };
+}
+
+/** What the wall can set, °C, lowest and highest: what `form` says, inside the room's limits, and those where it says
+ * nothing, as the room unit has it (`Policy::wall`). */
+export function wallRange(form: Pick<RoomForm, 'min' | 'max' | 'wallMin' | 'wallMax'>): [low: number, high: number] {
+  const inside = (value: number) => Math.min(Math.max(value, form.min), form.max);
+  return [inside(form.wallMin ?? form.min), inside(form.wallMax ?? form.max)];
+}
+
+/** The change that makes `to` the end `end` of what the wall can set in `form`: as far as the room's own limit, no
+ * range of the wall's own, so it follows that limit when it moves. */
+export function wallEnd(form: RoomForm, end: 'wallMin' | 'wallMax', to: number): Partial<RoomForm> {
+  return { [end]: to === (end === 'wallMin' ? form.min : form.max) ? null : to };
 }
 
 /** Why the root would not take `name` for `zone`; `null` where it would. A zone is in use while it has a unit or a
@@ -52,7 +67,8 @@ export interface ZoneSettings {
   guard_margin?: number | Default;
   guard_max?: number | Default;
   wall_hold?: number | Default;
-  wall_forever?: boolean | Default;
+  wall_min?: number | Default;
+  wall_max?: number | Default;
   /** Its normal temperature, which a room's everyday control sets (`lib/control.ts`): here only taken back. */
   normal?: Default;
   /** What opens and closes its loops without a unit, and the share of the time they are open then, % (`lib/place.ts`). */
@@ -70,7 +86,7 @@ export interface ZoneSettings {
 
 /** The message that sets the fields of `change` for the zone numbered `zone`. */
 export function zoneSettings(zone: number, change: Partial<RoomForm>): ZoneSettings {
-  const { name, guardMargin, guardMax, wallHold, wallForever, ...same } = change;
+  const { name, guardMargin, guardMax, wallHold, wallMin, wallMax, ...same } = change;
   return {
     type: 'zone_settings',
     zone,
@@ -79,11 +95,12 @@ export function zoneSettings(zone: number, change: Partial<RoomForm>): ZoneSetti
     ...(guardMargin === undefined ? {} : { guard_margin: guardMargin }),
     ...(guardMax === undefined ? {} : { guard_max: guardMax }),
     ...(wallHold === undefined ? {} : { wall_hold: wallHold }),
-    ...(wallForever === undefined ? {} : { wall_forever: wallForever }),
+    ...(wallMin === undefined ? {} : { wall_min: wallMin ?? 'default' }),
+    ...(wallMax === undefined ? {} : { wall_max: wallMax ?? 'default' }),
   };
 }
 
-/** The lengths offered for a change at the wall, h: some of those the wall itself offers (30 min to 12 h). */
+/** The lengths offered after which a change at the wall goes back, h. */
 const WALL_HOURS = [0.5, 1, 2, 3, 4, 6, 8, 12];
 
 /** `s` seconds as a length: "2 h", "1 h 30 min", "45 s". */
@@ -96,12 +113,13 @@ function length(s: number): string {
   return parts.flatMap(([n, unit]) => (n > 0 ? [`${n} ${unit}`] : [])).join(' ');
 }
 
-/** The choices of what a change at the wall does, in seconds, 0 for good: `current` among them, whatever it is. */
+/** The choices of what a change at the wall does: after how many seconds it goes back, 0 where it stays; `current` among
+ * them, whatever it is. */
 export function wallChoices(current: number): (readonly [seconds: number, words: string])[] {
   const lengths = new Set([...WALL_HOURS.map((h) => h * 3600), current]);
   lengths.delete(0);
   const sorted = [...lengths].sort((a, b) => a - b);
-  return [[0, 'Is kept for good'], ...sorted.map((s) => [s, `Is held for ${length(s)}`] as const)];
+  return [[0, 'Stays'], ...sorted.map((s) => [s, `Goes back after ${length(s)}`] as const)];
 }
 
 /** A setting's choices: each value's name in the register map, and its words. */

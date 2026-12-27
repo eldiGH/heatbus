@@ -46,9 +46,11 @@ export interface Zone {
   guard: boolean;
   guardMargin: number;
   guardMax: number;
-  /** For how long a change at its wall is held, s, 0 for good (§9.4); and whether it may be kept for good all the same. */
+  /** After how long a change at its wall goes back at the latest, s, 0 where it stays (§8.7); and what the wall can
+   * set, °C, `null` where that is as low or as high as the room itself. */
   wallHold: number;
-  wallForever: boolean;
+  wallMin: number | null;
+  wallMax: number | null;
   /** What opens and closes its loops where it has no unit (`onDuty` in `lib/format.ts`): nothing yet, or the clock
    * alone; and the share of the time they are open then, %. */
   control: 'room_unit' | 'duty_cycle';
@@ -481,8 +483,9 @@ function zone(m: Record<string, unknown>, k: number): Zone | null {
   if (typeof week !== 'number') return null;
   const { guard, guard_margin: guardMargin, guard_max: guardMax } = m;
   if (typeof guard !== 'boolean' || typeof guardMargin !== 'number' || typeof guardMax !== 'number') return null;
-  const { wall_hold: wallHold, wall_forever: wallForever } = m;
-  if (typeof wallHold !== 'number' || typeof wallForever !== 'boolean') return null;
+  const wallHold = m.wall_hold;
+  const [wallMin, wallMax] = [numberOrNull(m.wall_min), numberOrNull(m.wall_max)];
+  if (typeof wallHold !== 'number' || wallMin === undefined || wallMax === undefined) return null;
   const { control, share } = m;
   const switchAt = m.switch_at === null ? null : time(m.switch_at);
   if (control !== 'room_unit' && control !== 'duty_cycle') return null;
@@ -521,7 +524,8 @@ function zone(m: Record<string, unknown>, k: number): Zone | null {
     guardMargin,
     guardMax,
     wallHold,
-    wallForever,
+    wallMin,
+    wallMax,
     control,
     share,
     switchAt,

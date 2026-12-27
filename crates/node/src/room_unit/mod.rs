@@ -19,10 +19,12 @@
 //! - writes are atomic and idempotent: rewriting the current value changes
 //!   nothing on the bus and bumps no counter, though a stored register
 //!   counts as set once written ([`Persistent::set`], [`nvm`]);
-//! - `setpoint_override` written alone takes the knob's path (§12.3): with
-//!   `override_duration` 0 it becomes the baseline, otherwise a hold of
-//!   `override_duration`; written together with `override_remaining`, the
-//!   hold lasts that long;
+//! - `setpoint_override` written alone takes the knob's path (§12.3), inside
+//!   the wall's range (`wall_min`, `wall_max`): with `override_duration` 0
+//!   it becomes the baseline, otherwise it goes back after that long, or at
+//!   the week's next change where that is sooner; written together with
+//!   `override_remaining`, it is a hold that long, and only the room's
+//!   limits bound it, as they do the baseline (§8.7);
 //! - `override_remaining` written alone sets the time left of an active hold
 //!   (0 cancels it); with no hold active, a non-zero value gets exception 03,
 //!   because there is nothing to extend;
@@ -216,7 +218,8 @@ impl Persistent {
             min: DeciCelsius(default_i16(ru::SETPOINT_MIN)),
             max: DeciCelsius(default_i16(ru::SETPOINT_MAX)),
             override_duration_s: default_u16(ru::OVERRIDE_DURATION),
-            override_permanent: default_of(ru::OVERRIDE_PERMANENT) != 0,
+            wall_min: nvm::wall_of(default_u16(ru::WALL_MIN)),
+            wall_max: nvm::wall_of(default_u16(ru::WALL_MAX)),
         },
         baseline: DeciCelsius(default_i16(ru::SETPOINT_BASELINE)),
         cal: Calibration { temp: 0, rh: 0, co2: 0, pressure: 0 },
@@ -391,6 +394,18 @@ impl RoomUnit {
         ahead.next(now)
     }
 
+    /// In how many seconds the week next changes, if known.
+    fn next_change_s(&self) -> Option<u32> {
+        self.next_change().map(|(in_s, _)| in_s)
+    }
+
+    /// How long a change at the wall lasts now, in seconds, where it goes
+    /// back (§8.7): `override_duration`, or until the week's next change
+    /// where that is sooner; `None` where it stays.
+    pub fn goes_back_s(&self) -> Option<u32> {
+        self.setpoint.policy().goes_back_s(self.next_change_s())
+    }
+
     /// The zone's base `seconds` from now: what returns when a hold that
     /// long ends, the baseline or a scheduled change before then (§8.6: the
     /// glass tells the truth). `None` where the schedule ahead cannot say.
@@ -448,33 +463,35 @@ impl RoomUnit {
         }
     }
 
-    /// The knob (§12.3): clamped; a hold if holds are enabled, else the baseline.
+    /// The knob (§12.3), inside the wall's range (§8.7): the baseline, or
+    /// where a change goes back, a hold of `override_duration`, until the
+    /// week's next change where that is sooner.
     pub fn apply_local(&mut self, requested: DeciCelsius) -> Applied {
         let before = self.setpoint;
-        let applied = self.setpoint.apply_local(requested);
+        let applied = self.setpoint.apply_local(requested, self.next_change_s());
         self.local_change(before);
         applied
     }
 
     /// The knob confirming a hold of a chosen length (§9.5, DURATION):
-    /// `requested`, clamped, held for `seconds` instead of the policy's
-    /// `override_duration`. With `seconds` 0 the value is stored and nothing
-    /// is held.
+    /// `requested`, inside the wall's range, held for `seconds`; the setpoint
+    /// as it stands may be held outside it. With `seconds` 0 the value is
+    /// stored and nothing is held.
     pub fn apply_local_hold(&mut self, requested: DeciCelsius, seconds: u32) -> Applied {
         let before = self.setpoint;
-        let limit = self.setpoint.set_hold(requested, seconds);
+        let applied = self.setpoint.hold_local(requested, seconds);
         self.local_change(before);
-        Applied { value: self.setpoint.hold(), limit, hold: seconds != 0 }
+        applied
     }
 
-    /// ∞ chosen at the wall (§9.5): `requested`, clamped, becomes the
-    /// baseline and a hold ends. The caller offers ∞ only where the policy
-    /// allows it ([`Policy::override_permanent`]).
+    /// ∞ chosen at the wall (§9.5): `requested`, inside the wall's range,
+    /// becomes the baseline and a hold ends. The caller offers ∞ only where
+    /// a change stays.
     pub fn keep_local(&mut self, requested: DeciCelsius) -> Applied {
         let before = self.setpoint;
-        let limit = self.setpoint.keep(requested);
+        let applied = self.setpoint.keep_local(requested);
         self.local_change(before);
-        Applied { value: self.setpoint.baseline(), limit, hold: false }
+        applied
     }
 
     /// The 2-second long press (§9.5): ends an active hold, so the baseline
@@ -603,7 +620,6 @@ impl RoomUnit {
             hold_value: sp.hold().0,
             hold_remaining: sp.remaining_s(),
             override_duration: p.override_duration_s,
-            override_permanent: u16::from(p.override_permanent),
             local_time: self.local_s().unwrap_or(na::U32),
             language: self.appearance.language.raw(),
             clock_show: self.appearance.clock_show.raw(),
@@ -611,6 +627,8 @@ impl RoomUnit {
             date_format: self.appearance.date_format.raw(),
             accent: self.appearance.accent.raw(),
             condensation_floor: self.condensation_floor.map_or(na::I16, |f| f.0),
+            wall_min: p.wall_min.map_or(0, |v| v.0),
+            wall_max: p.wall_max.map_or(0, |v| v.0),
             ahead_1_time: self.ahead[0],
             ahead_1_value: self.ahead[1].cast_signed(),
             ahead_2_time: self.ahead[2],
@@ -672,7 +690,9 @@ struct Staged {
     hold: Option<i16>,
     remaining: Option<u32>,
     duration: Option<u16>,
-    permanent: Option<bool>,
+    /// `wall_min` and `wall_max`: `Some(None)` for the room's limit.
+    wall_min: Option<Option<DeciCelsius>>,
+    wall_max: Option<Option<DeciCelsius>>,
     mode: Option<Mode>,
     /// `local_time`: `Some(None)` clears the clock.
     clock: Option<Option<u32>>,
@@ -728,7 +748,8 @@ impl RoomUnit {
                     staged.remaining = Some(bits);
                 }
                 a if a == ru::OVERRIDE_DURATION.addr => staged.duration = Some(v),
-                a if a == ru::OVERRIDE_PERMANENT.addr => staged.permanent = Some(v != 0),
+                a if a == ru::WALL_MIN.addr => staged.wall_min = Some(nvm::wall_of(v)),
+                a if a == ru::WALL_MAX.addr => staged.wall_max = Some(nvm::wall_of(v)),
                 a if a == ru::MODE.addr => staged.mode = Mode::from_raw(v),
                 a if a == ru::LOCAL_TIME.addr => staged.clock = Some((bits != na::U32).then_some(bits)),
                 a if a == ru::LANGUAGE.addr => staged.language = Language::from_raw(v),
@@ -766,14 +787,15 @@ impl RoomUnit {
         policy.min = staged.min.map_or(policy.min, DeciCelsius);
         policy.max = staged.max.map_or(policy.max, DeciCelsius);
         policy.override_duration_s = staged.duration.unwrap_or(policy.override_duration_s);
-        policy.override_permanent = staged.permanent.unwrap_or(policy.override_permanent);
+        policy.wall_min = staged.wall_min.unwrap_or(policy.wall_min);
+        policy.wall_max = staged.wall_max.unwrap_or(policy.wall_max);
         sp.set_policy(policy).map_err(|_| Exception::IllegalDataValue)?;
         if let Some(v) = staged.baseline {
             sp.set_baseline(DeciCelsius(v));
         }
         match (staged.hold, staged.remaining) {
             (Some(v), Some(s)) => _ = sp.set_hold(DeciCelsius(v), s),
-            (Some(v), None) => _ = sp.apply_local(DeciCelsius(v)),
+            (Some(v), None) => _ = sp.apply_local(DeciCelsius(v), self.next_change_s()),
             (None, Some(s)) if s != 0 && !sp.hold_active() => return Err(Exception::IllegalDataValue),
             (None, Some(s)) => sp.set_remaining(s),
             (None, None) => {}
@@ -1107,16 +1129,27 @@ mod tests {
     }
 
     #[test]
-    fn permanent_is_policy() {
+    fn the_walls_range_is_policy_and_bounds_only_the_wall() {
         let mut ru = unit();
         let pv = ru.image().policy_version;
-        assert_eq!(read(&mut ru, ru::OVERRIDE_PERMANENT.addr, 1).unwrap(), [0], "off by default");
-        assert_eq!(exception(write(&mut ru, ru::OVERRIDE_PERMANENT.addr, &[2])), Exception::IllegalDataValue);
-        write(&mut ru, ru::OVERRIDE_PERMANENT.addr, &[1]).unwrap();
-        assert_eq!(read(&mut ru, ru::OVERRIDE_PERMANENT.addr, 1).unwrap(), [1]);
+        assert_eq!(read(&mut ru, ru::WALL_MIN.addr, 2).unwrap(), [0, 0], "the room's limits by default");
+        assert_eq!(exception(write(&mut ru, ru::WALL_MIN.addr, &[49])), Exception::IllegalDataValue);
+        assert_eq!(exception(write(&mut ru, ru::WALL_MIN.addr, &[220, 180])), Exception::IllegalDataValue);
+        write(&mut ru, ru::WALL_MIN.addr, &[180, 220]).unwrap();
+        assert_eq!(read(&mut ru, ru::WALL_MIN.addr, 2).unwrap(), [180, 220]);
         assert_eq!(ru.image().policy_version, pv.wrapping_add(1));
         assert!(ru.take_persist_request());
-        assert!(ru.persistent().policy.override_permanent);
+        assert_eq!(ru.persistent().policy.wall(), (DeciCelsius(180), DeciCelsius(220)));
+
+        assert_eq!(ru.apply_local(DeciCelsius(240)).value, DeciCelsius(220));
+        write(&mut ru, ru::SETPOINT_OVERRIDE.addr, &[240]).unwrap();
+        assert_eq!(ru.image().setpoint_effective, 220, "the knob's path");
+        write(&mut ru, ru::SETPOINT_BASELINE.addr, &[160]).unwrap();
+        assert_eq!(ru.image().setpoint_effective, 160, "a level's");
+        write(&mut ru, ru::HOLD_VALUE.addr, &[120, 0, 3_600]).unwrap();
+        assert_eq!((ru.image().setpoint_effective, ru.image().hold_remaining), (120, 3_600), "a hold's");
+        write(&mut ru, ru::WALL_MIN.addr, &[0, 0]).unwrap();
+        assert_eq!(ru.persistent().policy.wall(), (DeciCelsius(50), DeciCelsius(300)), "back to the limits");
     }
 
     #[test]
@@ -1177,12 +1210,12 @@ mod tests {
             "low word"
         );
         assert_eq!(
-            exception(write(&mut ru, ru::OVERRIDE_PERMANENT.addr, &[0, hi])),
+            exception(write(&mut ru, ru::HOLD_VALUE.addr, &[230, 0])),
             Exception::IllegalDataAddress,
             "cut off by the end of a request"
         );
         assert_eq!(ru.local_s(), None, "nothing written");
-        write(&mut ru, ru::OVERRIDE_PERMANENT.addr, &[0, hi, lo, Language::English.raw()]).unwrap();
+        write(&mut ru, ru::LOCAL_TIME.addr, &[hi, lo, Language::English.raw()]).unwrap();
         assert_eq!((ru.local_s(), ru.appearance().language), (Some(9_840 * 86_400 + 600), Language::English));
     }
 
@@ -1335,12 +1368,7 @@ mod tests {
     #[test]
     fn corrupt_nvm_policy_falls_back_to_defaults() {
         let stored = Persistent {
-            policy: Policy {
-                min: DeciCelsius(250),
-                max: DeciCelsius(200),
-                override_duration_s: 0,
-                override_permanent: false,
-            },
+            policy: Policy { min: DeciCelsius(250), max: DeciCelsius(200), ..Policy::DEFAULT },
             ..Persistent::DEFAULT
         };
         let ru = RoomUnit::new(CFG, stored);

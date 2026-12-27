@@ -213,6 +213,13 @@ fn wait_for_rollout(net: &mut Network) -> Result<()> {
     }
 }
 
+/// The setpoint `text` asks for: its word, and how it reads.
+fn temperature_of(text: &str) -> Result<(u16, String)> {
+    let setpoint = setting::find(&setting::ZONE, "setpoint")?;
+    let value = setpoint.parse(text)?;
+    Ok((value, setpoint.show(value)))
+}
+
 fn main() -> Result<()> {
     let args = Args::parse();
     let port = Port::serial(&args.device, args.baud).with_context(|| format!("opening {}", args.device))?;
@@ -238,20 +245,20 @@ fn main() -> Result<()> {
         Command::Coordinator { coordinator, name } => coordinator_name(&mut net, coordinator, name.as_deref()),
         Command::Set { zone, temperature } => {
             let page = net.find_zone(&zone)?;
-            let value = setting::find(&setting::ZONE, "setpoint")?.parse(&temperature)?;
+            let (value, shown) = temperature_of(&temperature)?;
             net.command(page.number, SetpointCommand::Set, Some(value), None)?;
             wait_down(&mut net)?;
-            println!("{}: set to {}", page.label(), setting::ZONE[7].show(value));
+            println!("{}: set to {}", page.label(), shown);
             Ok(())
         }
         Command::Hold { zone, temperature, length } => {
             let page = net.find_zone(&zone)?;
-            let value = setting::find(&setting::ZONE, "setpoint")?.parse(&temperature)?;
+            let (value, shown) = temperature_of(&temperature)?;
             let seconds = setting::seconds(&length)?;
             ensure!(seconds >= 1, "a hold lasts 1s at least");
             net.command(page.number, SetpointCommand::Hold, Some(value), Some(seconds))?;
             wait_down(&mut net)?;
-            println!("{}: held at {} for {length}", page.label(), setting::ZONE[7].show(value));
+            println!("{}: held at {} for {length}", page.label(), shown);
             Ok(())
         }
         Command::Resume { zone } => {

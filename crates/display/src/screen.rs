@@ -15,7 +15,7 @@
 //!   (§8.6: the glass tells the truth), left out where the schedule ahead
 //!   cannot say. Outside a hold, the next scheduled change within 12 h, as
 //!   one dim line in the same place: "18,0° OD 22:00" (from).
-//!   A ring of the policy's range runs
+//!   A ring of the wall's range (§8.7) runs
 //!   round the edge, with a white dot at the room's temperature and a
 //!   smaller amber one at the setpoint, which shows inside the white one
 //!   where they meet (owner, 2026-12-10). Below the clock,
@@ -31,10 +31,11 @@
 //!   there is more than one.
 //! - **ADJUST:** the candidate large in amber, the ring filled up to it;
 //!   above it `MAKS` or `MIN` when it stands at a limit (§9.6), or else
-//!   "NA 2h" where a press holds for the zone's default, or during a hold
+//!   "NA 2h" where a press goes back after that long, or during a hold
 //!   its end as on home (a press keeps it), or `KONIEC` where a press ends
-//!   it, or where a press holds until the next scheduled change, its end as
-//!   on home; and the hold button at the bottom, a clock, where a tap is
+//!   it, or where a press goes back at the next scheduled change, its end as
+//!   on home; and where a change stays, the hold button at the bottom, a
+//!   clock, where a tap is
 //!   the button (`gesture`). At the baseline, which is held only past a
 //!   scheduled change, the button is grey where none falls within its
 //!   hold, and "NA 2h" gone. Once the candidate differs from the setpoint
@@ -78,7 +79,7 @@ use core::fmt::Write;
 
 use heatbus_control::setpoint::Limit;
 use heatbus_node::room_unit::gesture;
-use heatbus_node::room_unit::interaction::{self, DURATIONS_S, Interaction, Page, Screen, Span};
+use heatbus_node::room_unit::interaction::{self, DURATIONS_S, HoldButton, Interaction, Page, Screen, Span};
 use heatbus_node::room_unit::{Appearance, RoomUnit};
 use heatbus_protocol::units::{CentiCelsius, DeciCelsius};
 use heatbus_registers::enums::ClockShow;
@@ -291,16 +292,15 @@ pub struct View {
     /// ([`RoomUnit::base_after`]); `None` where it cannot be known, or no
     /// hold is shown.
     pub then: Option<DeciCelsius>,
-    /// In ADJUST outside a hold, when the hold a press starts ends, where
-    /// it lasts until the next scheduled change (§8.6), in minutes since
-    /// local midnight.
+    /// In ADJUST outside a hold, when what a press sets goes back, where
+    /// that is at the next scheduled change (§8.7), in minutes since local
+    /// midnight.
     pub press_ends_min: Option<u16>,
     /// The next scheduled change outside a hold, within [`NEXT_SHOWN_S`]:
     /// when, in minutes since local midnight, and to what.
     pub next: Option<(u16, DeciCelsius)>,
-    /// Whether ADJUST's hold button leads anywhere
-    /// ([`interaction::hold_button`]).
-    pub hold_button: bool,
+    /// ADJUST's hold button ([`interaction::hold_button`]).
+    pub hold_button: HoldButton,
     /// A hold's time left in whole minutes, rounded up as the screen shows
     /// it, so a view changes once a minute during a hold; 0 without one.
     pub hold_remaining_min: u32,
@@ -325,12 +325,15 @@ pub struct View {
     /// `None` without one, and while the coordinator is silent: it cannot
     /// read the air then, and its guard is off.
     pub floor: Option<DeciCelsius>,
-    /// What a press in ADJUST applies, the zone's default: 0 keeps the
-    /// value for good, else holds it this many minutes (`override_duration`).
+    /// What becomes of a press in ADJUST: 0 where it stays, else after how
+    /// many minutes it goes back at the longest (`override_duration`).
     pub default_hold_min: u16,
-    /// The policy's minimum, where the ring's scale starts.
+    /// The lowest setpoint the wall may set ([`Policy::wall`]), where the
+    /// ring's scale starts.
+    ///
+    /// [`Policy::wall`]: heatbus_control::setpoint::Policy::wall
     pub min: DeciCelsius,
-    /// The policy's maximum, where the ring's scale ends.
+    /// The highest, where the ring's scale ends.
     pub max: DeciCelsius,
     /// `sensor_flags`: which pages there are.
     pub sensors: u16,
@@ -357,6 +360,7 @@ impl View {
         let screen = ui.screen();
         let shown_s = interaction::hold_shown_s(screen, unit);
         let held = img.hold_remaining > 0;
+        let (min, max) = unit.setpoint().policy().wall();
         View {
             screen,
             temp_air: (img.temp_air != na::I16).then_some(CentiCelsius(img.temp_air)),
@@ -372,7 +376,10 @@ impl View {
                 .filter(|&(s, _)| s <= NEXT_SHOWN_S && !held)
                 .zip(now_s)
                 .map(|((s, value), now)| (minutes(now + s), value)),
-            hold_button: matches!(screen, Screen::Adjust { candidate, .. } if interaction::hold_button(unit, candidate)),
+            hold_button: match screen {
+                Screen::Adjust { candidate, .. } => interaction::hold_button(unit, candidate),
+                _ => HoldButton::Absent,
+            },
             hold_remaining_min: img.hold_remaining.div_ceil(60),
             // The clock and the countdown run off the same uptime, so the
             // end stays put while the hold runs.
@@ -385,8 +392,8 @@ impl View {
             link_lost,
             floor: unit.condensation_floor().filter(|&f| f > DeciCelsius(img.setpoint_min) && !link_lost),
             default_hold_min: img.override_duration.div_ceil(60),
-            min: DeciCelsius(img.setpoint_min),
-            max: DeciCelsius(img.setpoint_max),
+            min,
+            max,
             sensors: img.sensor_flags,
             humidity: some(img.humidity),
             co2: some(img.co2),
@@ -926,9 +933,14 @@ fn end_button(s: &mut Scene, words: &Words) {
 
 /// ADJUST's hold button: a clock at the bottom of the glass, in the ring's
 /// gap, inside the zone where a tap is the button (a picture, not a word:
-/// owner, 2026-12-10); grey where it does nothing.
-fn hold_button(s: &mut Scene, active: bool) {
-    let ink = if active { Ink::ACCENT } else { Ink::white(3) };
+/// owner, 2026-12-10); grey where it does nothing, and not there where a
+/// change goes back by itself.
+fn hold_button(s: &mut Scene, button: HoldButton) {
+    let ink = match button {
+        HoldButton::Absent => return,
+        HoldButton::Idle => Ink::white(3),
+        HoldButton::Active => Ink::ACCENT,
+    };
     clock(s, middle(BUTTON_Y), BUTTON_RADIUS_PX * SUB, BUTTON_STROKE_PX * SUB, ink);
 }
 
@@ -954,8 +966,12 @@ fn water_drop(s: &mut Scene, centre: Point, height: i32, stroke: i32, ink: Ink) 
     s.line(tip, round.at(radius, 330), stroke, ink);
 }
 
-/// The condensation guard's floor on the ring: a short line across it.
+/// The condensation guard's floor on the ring: a short line across it,
+/// where the wall can set less.
 fn floor_mark(s: &mut Scene, floor: DeciCelsius, view: &View) {
+    if floor <= view.min {
+        return;
+    }
     let at = ring_angle(floor, view);
     let (inner, outer) = (RING_RADIUS - FLOOR_MARK_IN_PX * SUB, RING_RADIUS + FLOOR_MARK_OUT_PX * SUB);
     s.line(CENTRE.at(inner, at), CENTRE.at(outer, at), FLOOR_MARK_PX * SUB, Ink::ACCENT);
@@ -1001,8 +1017,8 @@ fn ring_fill(s: &mut Scene, to: i32) {
     s.arc(CENTRE, RING_RADIUS, RING_FROM, to.max(RING_FROM + 1), FILL_PX * SUB, Ink::ACCENT);
 }
 
-/// Where `v` falls on the ring, whose scale is the policy's range, in
-/// degrees.
+/// Where `v` falls on the ring, whose scale is the wall's range, in
+/// degrees; what lies outside it, at its nearer end.
 fn ring_angle(v: DeciCelsius, view: &View) -> i32 {
     on_ring(i32::from(v.0), i32::from(view.min.0), i32::from(view.max.0))
 }
@@ -1134,7 +1150,7 @@ mod tests {
         let accent = |v: &View| (lit_in(v, 360..404).1, lit_in(v, 104..132).1);
         // At the baseline, with no scheduled change within its hold, the
         // button leads nowhere (`interaction::hold_button`).
-        let (at, off) = (View { hold_button: false, ..adjust(200) }, adjust(215));
+        let (at, off) = (View { hold_button: HoldButton::Idle, ..adjust(200) }, adjust(215));
         assert_eq!(at.baseline, DeciCelsius(200));
         let (button, label) = accent(&off);
         assert!(button > 200 && label > 100, "amber, NA 2h: {button}, {label}");
@@ -1514,7 +1530,7 @@ mod tests {
             then: Some(DeciCelsius(200)),
             press_ends_min: None,
             next: None,
-            hold_button: true,
+            hold_button: HoldButton::Active,
             hold_remaining_min: 0,
             hold_end_min: None,
             clock_min: Some(21 * 60 + 47),
@@ -1643,6 +1659,34 @@ mod tests {
                 assert!(g.from <= a && a < z && z <= g.to);
             }
         }
+    }
+
+    #[test]
+    fn where_a_change_goes_back_no_hold_button_shows_and_the_ring_spans_the_walls_range() {
+        use heatbus_node::room_unit::Config;
+        use heatbus_node::room_unit::interaction::Input;
+        let mut unit = RoomUnit::new(
+            Config { fw_version: 0x0100, commands: &[], board: heatbus_registers::enums::Board::Pico2 },
+            Persistent::DEFAULT,
+        );
+        unit.write(ru::OVERRIDE_DURATION.addr, &[3 * 3_600]).unwrap();
+        unit.write(ru::WALL_MIN.addr, &[190, 220]).unwrap();
+        // A level below the wall's range, and the guard's floor between.
+        unit.write(ru::SETPOINT_BASELINE.addr, &[160]).unwrap();
+        unit.write(ru::CONDENSATION_FLOOR.addr, &[180]).unwrap();
+        unit.heard();
+        let mut ui = Interaction::new();
+        ui.input(Input::Rotate(1), 0, &mut unit);
+        let v = View::of(&ui, &unit);
+        assert_eq!(v.screen, Screen::Adjust { candidate: DeciCelsius(160), limit: Some(Limit::Min) }, "as it is");
+        assert_eq!((v.min, v.max, v.default_hold_min), (DeciCelsius(190), DeciCelsius(220), 180));
+        assert_eq!(
+            (v.hold_button, tint(&v)),
+            (HoldButton::Absent, Tint::Alert),
+            "the guard heats to 18.0 all the same"
+        );
+        assert_eq!(lit_in(&v, 398..404), (0, 0), "no button");
+        assert_eq!(ring_angle(DeciCelsius(160), &v), RING_FROM);
     }
 
     #[test]

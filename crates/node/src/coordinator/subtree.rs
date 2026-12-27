@@ -71,6 +71,8 @@
 //! [`child::KEEP_RETRY_MS`] (owner, 15.12.2026), as the house's settings
 //! are. Both are events.
 
+use core::ops::Range;
+
 use heatbus_control::levels::{self, LEVELS};
 use heatbus_control::setpoint::{ABS_MAX, ABS_MIN};
 use heatbus_protocol::path::Path;
@@ -81,11 +83,17 @@ use heatbus_store::crc32::checksum;
 
 use super::{LEVEL_1, NAME, WEEK_LEN, week_words};
 use crate::changed::{By, Changed};
-use crate::config::{Actuators, CHANNELS, DRIVE, GUARD_MAX, NORMAL, UNIT, ZONES, Zone};
+use crate::config::{Actuators, CHANNELS, DRIVE, GUARD_MAX, NORMAL, UNIT, WALL, ZONES, Zone};
 use crate::name::NAME_REGISTERS;
 use crate::poll::Event;
 use crate::poll::child::{self, ChildPoller, Job, Kept, PAGE_FIRST, PAGE_LEN, ZoneSync};
 use crate::stored::Set;
+
+const _: () = assert!(
+    Zone::SETTINGS.len() + 2 + NAME_REGISTERS + WEEK_LEN as usize + 6 + CHANNELS + 2 + Zone::DRIVE.len()
+        <= child::JOB_WORDS,
+    "a zone's page whole fits a job"
+);
 
 /// A step for `child`, on port `port`, at `now_ms`, `utc_s` on the clock
 /// where it is set, `zones` being the parent's: the zones of which the
@@ -185,16 +193,10 @@ fn compare(
     let words = zone.words();
     let mut job = Job::new(k);
 
-    let differs = |i: usize| {
-        let set = zone.set.contains(i);
-        set != theirs.contains(i) || (set && word(Zone::SETTINGS[i]) != words[i])
-    };
-    if differs(GUARD_MAX) {
-        job.push(co::CONDENSATION_MAX.addr, &[setting(zone, GUARD_MAX, words[GUARD_MAX])]);
-    }
-    if (0..NORMAL).any(differs) {
-        let values: [u16; NORMAL] = core::array::from_fn(|i| setting(zone, i, words[i]));
-        job.push(PAGE_FIRST, &values);
+    // The settings but Normal's temperature, a run at a time as they stand on
+    // the page; the wall's range goes last of all.
+    for places in [GUARD_MAX..GUARD_MAX + 1, 0..WALL.start, WALL.end..NORMAL] {
+        settings(zone, &mut job, page, places);
     }
 
     // The other levels first: Normal's ends what was known of a child's
@@ -266,6 +268,8 @@ fn compare(
             core::array::from_fn(|i| if is_set(i) { drive[i] } else { reset(Zone::DRIVE[i]).unwrap_or(drive[i]) });
         job.push(co::ZONE_CONTROL.addr, &values);
     }
+
+    settings(zone, &mut job, page, WALL);
 
     if job.is_empty() {
         // The child holds it all.
@@ -440,6 +444,26 @@ fn actuators(
         taken = true;
     }
     (taken, write)
+}
+
+/// Write the settings of `zone` at `places` of [`Zone::SETTINGS`], which
+/// follow each other on the page, where one of them is not as the child's
+/// `page` shows it.
+fn settings(zone: &Zone, job: &mut Job, page: &[u16; PAGE_LEN], places: Range<usize>) {
+    let word = |reg: &Reg| page[usize::from(reg.addr - PAGE_FIRST)];
+    let theirs = Set::from_bits(u32::from(word(&co::ZONE_SET)));
+    let words = zone.words();
+    let differs = |i: usize| {
+        let set = zone.set.contains(i);
+        set != theirs.contains(i) || (set && word(Zone::SETTINGS[i]) != words[i])
+    };
+    if places.clone().any(differs) {
+        let mut values = [0; Zone::SETTINGS.len()];
+        for (value, i) in values.iter_mut().zip(places.clone()) {
+            *value = setting(zone, i, words[i]);
+        }
+        job.push(Zone::SETTINGS[places.start].addr, &values[..places.len()]);
+    }
 }
 
 /// Setting `i`'s value to write: `word` where the parent set it, else its

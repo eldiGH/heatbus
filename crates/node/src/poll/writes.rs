@@ -48,7 +48,7 @@ use heatbus_registers::{Reg, na, room_unit as ru};
 use heatbus_registers::enums::{Accent, ClockShow, DateFormat, Language, TimeFormat};
 
 use super::{Event, FULL_EVERY_MS, Problem, Request, RoomUnitPoller, Step, bump, index, problem};
-use crate::room_unit::{Appearance, Persistent};
+use crate::room_unit::{Appearance, Persistent, nvm};
 
 const DAY_MS: u64 = 24 * 3_600_000;
 
@@ -64,9 +64,9 @@ pub const CLOCK_SLACK_S: u32 = 2;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum Group {
-    /// The setpoint limits and the hold rules (§9.3, §9.4):
-    /// `setpoint_min`, `setpoint_max`, `override_duration`,
-    /// `override_permanent`.
+    /// The room's limits, whether a change at the wall goes back, and the
+    /// wall's range (§9.3, §8.7): `setpoint_min`, `setpoint_max`,
+    /// `override_duration`, `wall_min`, `wall_max`.
     Policy,
     /// How the glass looks: `language`, `clock_show`, `time_format`,
     /// `date_format`, `accent`.
@@ -185,7 +185,7 @@ impl defmt::Format for Write {
 pub const WRITES: [Write; 7] = numbered([
     Write::new(Group::Policy, &ru::SETPOINT_MIN, &ru::SETPOINT_MAX),
     Write::new(Group::Policy, &ru::OVERRIDE_DURATION, &ru::OVERRIDE_DURATION),
-    Write::new(Group::Policy, &ru::OVERRIDE_PERMANENT, &ru::OVERRIDE_PERMANENT),
+    Write::new(Group::Policy, &ru::WALL_MIN, &ru::WALL_MAX),
     Write::new(Group::Appearance, &ru::LANGUAGE, &ru::ACCENT),
     Write::new(Group::Floor, &ru::CONDENSATION_FLOOR, &ru::CONDENSATION_FLOOR),
     Write::new(Group::Clock, &ru::LOCAL_TIME, &ru::LOCAL_TIME),
@@ -326,7 +326,8 @@ impl Wanted {
             a if a == ru::SETPOINT_MIN.addr => self.policy_mut().min = deci,
             a if a == ru::SETPOINT_MAX.addr => self.policy_mut().max = deci,
             a if a == ru::OVERRIDE_DURATION.addr => self.policy_mut().override_duration_s = raw,
-            a if a == ru::OVERRIDE_PERMANENT.addr => self.policy_mut().override_permanent = raw != 0,
+            a if a == ru::WALL_MIN.addr => self.policy_mut().wall_min = nvm::wall_of(raw),
+            a if a == ru::WALL_MAX.addr => self.policy_mut().wall_max = nvm::wall_of(raw),
             a if a == ru::LANGUAGE.addr => {
                 self.look_mut().language = Language::from_raw(raw).ok_or(SetError::Invalid)?;
             }
@@ -359,7 +360,8 @@ impl Wanted {
             a if a == ru::SETPOINT_MIN.addr => policy?.min.0.cast_unsigned(),
             a if a == ru::SETPOINT_MAX.addr => policy?.max.0.cast_unsigned(),
             a if a == ru::OVERRIDE_DURATION.addr => policy?.override_duration_s,
-            a if a == ru::OVERRIDE_PERMANENT.addr => u16::from(policy?.override_permanent),
+            a if a == ru::WALL_MIN.addr => nvm::wall_word(policy?.wall_min),
+            a if a == ru::WALL_MAX.addr => nvm::wall_word(policy?.wall_max),
             a if a == ru::LANGUAGE.addr => appearance?.language.raw(),
             a if a == ru::CLOCK_SHOW.addr => appearance?.clock_show.raw(),
             a if a == ru::TIME_FORMAT.addr => appearance?.time_format.raw(),
@@ -794,7 +796,7 @@ mod tests {
     fn a_register_set_by_name_is_written_as_it_was_given() {
         // Values that differ from the defaults, where the register allows.
         let sample = |reg: &Reg| match reg.addr {
-            a if a == ru::OVERRIDE_PERMANENT.addr => 1,
+            a if a == ru::WALL_MIN.addr || a == ru::WALL_MAX.addr => 200,
             a if a == ru::OVERRIDE_DURATION.addr => 7_200,
             a if a == ru::CONDENSATION_FLOOR.addr => 195,
             _ if reg.since_minor > 0 => 1,
@@ -902,7 +904,7 @@ mod tests {
         let policy = Policy::new(DeciCelsius(160), DeciCelsius(230), 7_200).unwrap();
         b.poller.want(Wanted { policy: Some(policy), ..Wanted::default() }).unwrap();
         b.run_until(500);
-        assert_eq!(writes(&b, 0), [LIMITS, DURATION], "override_permanent is already false");
+        assert_eq!(writes(&b, 0), [LIMITS, DURATION], "the wall's range is the limits already");
         assert_eq!(b.poller.word(ru::SETPOINT_EFFECTIVE.addr), Some(230));
         assert_eq!(b.poller.word(ru::OVERRIDE_DURATION.addr), Some(7_200));
         assert!(b.poller.pending(b.now).is_empty());
@@ -948,8 +950,10 @@ mod tests {
     #[test]
     fn a_unit_of_an_older_minor_gets_only_the_registers_it_has() {
         let mut b = Bench::new(Minor0(unit()), |d, s| d.0.advance(s));
-        let policy =
-            Policy { override_permanent: true, ..Policy::new(DeciCelsius(160), DeciCelsius(230), 7_200).unwrap() };
+        let policy = Policy {
+            wall_min: Some(DeciCelsius(180)),
+            ..Policy::new(DeciCelsius(160), DeciCelsius(230), 7_200).unwrap()
+        };
         let floor = Some(Floor::At(DeciCelsius(195)));
         b.poller.want(Wanted { policy: Some(policy), appearance: Some(ENGLISH), floor, ahead: None }).unwrap();
         b.poller.set_wall(0, Wall::new(DAY, 0));

@@ -14,7 +14,7 @@ use heatbus_control::setpoint::Limit;
 use heatbus_display::frame::{Frame, SIZE};
 use heatbus_display::palette::Palette;
 use heatbus_display::screen::{self, View};
-use heatbus_node::room_unit::interaction::{Page, Screen, Span};
+use heatbus_node::room_unit::interaction::{HoldButton, Page, Screen, Span};
 use heatbus_node::room_unit::{Appearance, Persistent};
 use heatbus_protocol::units::{CentiCelsius, DeciCelsius};
 use heatbus_registers::bits::sensor_flags as sensors;
@@ -56,7 +56,7 @@ fn views() -> impl IntoIterator<Item = (&'static str, View)> {
         then: None,
         press_ends_min: None,
         next: None,
-        hold_button: true,
+        hold_button: HoldButton::Active,
         hold_remaining_min: 0,
         hold_end_min: None,
         clock_min: Some(21 * 60 + 47),
@@ -93,7 +93,7 @@ fn views() -> impl IntoIterator<Item = (&'static str, View)> {
         hold_end_min: Some(37),
         ..base
     };
-    let child = View { default_hold_min: 120, ..child };
+    let child = View { default_hold_min: 180, hold_button: HoldButton::Absent, ..child };
     let page = |page| View { screen: Screen::Display { page }, ..base };
     let duration = |span| View { screen: Screen::Duration { value: DeciCelsius(180), span }, ..held };
     // A change during that hold: a press keeps its end.
@@ -143,15 +143,19 @@ fn views() -> impl IntoIterator<Item = (&'static str, View)> {
         // The first detent shows the baseline, which is never held.
         (
             "10-adjust-baseline",
-            View { screen: Screen::Adjust { candidate: DeciCelsius(215), limit: None }, hold_button: false, ..base },
+            View {
+                screen: Screen::Adjust { candidate: DeciCelsius(215), limit: None },
+                hold_button: HoldButton::Idle,
+                ..base
+            },
         ),
         ("11-adjust-hold", View { screen: Screen::Adjust { candidate: DeciCelsius(200), limit: None }, ..child }),
         (
             "11-adjust-hold-baseline",
-            View { screen: Screen::Adjust { candidate: DeciCelsius(215), limit: None }, hold_button: false, ..child },
+            View { screen: Screen::Adjust { candidate: DeciCelsius(215), limit: None }, ..child },
         ),
         ("11-adjust-in-hold", in_hold(240)),
-        ("11-adjust-in-hold-baseline", View { hold_button: false, ..in_hold(200) }),
+        ("11-adjust-in-hold-baseline", View { hold_button: HoldButton::Idle, ..in_hold(200) }),
         ("11-adjust-in-hold-no-clock", View { clock_min: None, hold_end_min: None, ..in_hold(240) }),
         (
             "12-adjust-max",
@@ -160,6 +164,15 @@ fn views() -> impl IntoIterator<Item = (&'static str, View)> {
         (
             "13-adjust-min",
             View { screen: Screen::Adjust { candidate: DeciCelsius(180), limit: Some(Limit::Min) }, ..child },
+        ),
+        // A trip's 12,0°, below what the wall may set: shown as it is.
+        (
+            "13-adjust-below-the-walls-range",
+            View {
+                screen: Screen::Adjust { candidate: DeciCelsius(120), limit: Some(Limit::Min) },
+                setpoint: DeciCelsius(120),
+                ..child
+            },
         ),
         ("14-duration", duration(Some(Span::For(7_200)))),
         ("14-duration-in-hold", duration(None)),
@@ -221,10 +234,16 @@ fn views() -> impl IntoIterator<Item = (&'static str, View)> {
         // The schedule ahead (§8.6): 18,0° from 22:00.
         ("28-home-next-change", scheduled),
         ("28-home-next-change-english", look(english, scheduled)),
-        // A press holds until the change, and what follows is the schedule's.
+        // A press goes back at the change, and what follows is the schedule's.
         (
             "28-adjust-until-next-change",
-            View { press_ends_min: Some(22 * 60), then: Some(DeciCelsius(180)), ..adjust_at(225) },
+            View {
+                press_ends_min: Some(22 * 60),
+                then: Some(DeciCelsius(180)),
+                default_hold_min: 180,
+                hold_button: HoldButton::Absent,
+                ..adjust_at(225)
+            },
         ),
         // The baseline, held past the change.
         ("28-adjust-baseline-past-next-change", adjust_at(215)),

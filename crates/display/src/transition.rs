@@ -295,7 +295,7 @@ mod tests {
     const RED: Palette = Palette::new(Tint::Alert);
     use crate::motion::Pose;
     use crate::screen::scene;
-    use heatbus_node::room_unit::interaction::Span;
+    use heatbus_node::room_unit::interaction::{HoldButton, Span};
     use heatbus_protocol::units::{CentiCelsius, DeciCelsius};
 
     fn view(screen: Screen) -> View {
@@ -307,7 +307,7 @@ mod tests {
             then: Some(DeciCelsius(200)),
             press_ends_min: None,
             next: None,
-            hold_button: true,
+            hold_button: HoldButton::Active,
             hold_remaining_min: 0,
             hold_end_min: None,
             clock_min: Some(21 * 60 + 47),

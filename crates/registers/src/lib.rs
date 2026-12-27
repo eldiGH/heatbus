@@ -624,7 +624,7 @@ mod tests {
 
     #[test]
     fn a_register_added_later_is_absent_on_an_older_device() {
-        let r = room_unit::OVERRIDE_PERMANENT;
+        let r = room_unit::WALL_MIN;
         assert_eq!(r.since_minor, 1);
         assert!(!r.present_on(0x0100));
         assert!(r.present_on(0x0101));

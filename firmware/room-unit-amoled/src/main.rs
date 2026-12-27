@@ -135,6 +135,8 @@ const SENSORS: u16 = sensor_flags::SHT4X_PRESENT
     | sensor_flags::BMP390_HEALTHY;
 /// The default hold the console's `h` sets, in seconds.
 const HOLD_S: u16 = 2 * 3600;
+/// The wall's range the console's `k` sets, `wall_min` and `wall_max`.
+const WALL: (u32, u32) = (180, 220);
 /// The condensation guard's floors the console's `w` steps through, as the
 /// coordinator would write them: none, one below the default setpoint (it
 /// shows on ADJUST), one above it (home warns too).
@@ -569,9 +571,12 @@ impl State {
                 let seconds = if self.unit.persistent().policy.override_duration_s == 0 { HOLD_S } else { 0 };
                 self.bus_write(ru::OVERRIDE_DURATION, u32::from(seconds));
             }
-            Key::Permanent => {
-                let allowed = !self.unit.persistent().policy.override_permanent;
-                self.bus_write(ru::OVERRIDE_PERMANENT, u32::from(allowed));
+            Key::Wall => {
+                let set = self.unit.persistent().policy.wall_max.is_some();
+                let (low, high) = if set { (0, 0) } else { WALL };
+                // Its ends in the order that never crosses.
+                self.bus_write(ru::WALL_MAX, high);
+                self.bus_write(ru::WALL_MIN, low);
             }
             Key::Clock(local_s) => self.bus_write(ru::LOCAL_TIME, local_s),
             Key::Language => {

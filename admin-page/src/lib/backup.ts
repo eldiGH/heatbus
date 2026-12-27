@@ -472,6 +472,8 @@ function readZones(tables: readonly Table[]): ZoneConfig[] {
     if (mode !== undefined && mode !== 'auto' && mode !== 'manual') {
       throw new Fault(`${what}: mode: “${mode}” is neither auto nor manual, and a room has no mode now.`);
     }
+    // One from before then may say whether ∞ was offered at the wall, which it is wherever a change stays now.
+    t.text('forever');
     const week = readWeek(what, t.text('week') ?? '');
     const zone: ZoneConfig = {
       number,

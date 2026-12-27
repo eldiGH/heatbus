@@ -2232,16 +2232,18 @@ pub mod bits {
         pub const SETPOINT_MAX: u16 = 0x0002; // bit 1
         /// `override_duration`.
         pub const OVERRIDE_DURATION: u16 = 0x0004; // bit 2
-        /// `override_permanent`.
-        pub const OVERRIDE_PERMANENT: u16 = 0x0008; // bit 3
+        /// `wall_min`. Until 27.12.2026 `override_permanent`'s bit.
+        pub const WALL_MIN: u16 = 0x0008; // bit 3
+        /// `wall_max`. The four after it stood one lower until 27.12.2026.
+        pub const WALL_MAX: u16 = 0x0010; // bit 4
         /// `condensation_guard`.
-        pub const CONDENSATION_GUARD: u16 = 0x0010; // bit 4
+        pub const CONDENSATION_GUARD: u16 = 0x0020; // bit 5
         /// `condensation_margin`.
-        pub const CONDENSATION_MARGIN: u16 = 0x0020; // bit 5
-        /// `normal_setpoint`. Until 27.12.2026 `zone_mode`'s bit, with the manual setpoint's at 7 and `condensation_max`'s at 8.
-        pub const NORMAL_SETPOINT: u16 = 0x0040; // bit 6
+        pub const CONDENSATION_MARGIN: u16 = 0x0040; // bit 6
+        /// `normal_setpoint`.
+        pub const NORMAL_SETPOINT: u16 = 0x0080; // bit 7
         /// `condensation_max`.
-        pub const CONDENSATION_MAX: u16 = 0x0080; // bit 7
+        pub const CONDENSATION_MAX: u16 = 0x0100; // bit 8
         /// `zone_unit`: where the zone's room unit is was set, none included; unset, a coordinator takes it from the child that holds it.
         pub const ZONE_UNIT: u16 = 0x0200; // bit 9
         /// `zone_control`.
@@ -2259,11 +2261,12 @@ pub mod bits {
                 crate::Bit { name: "setpoint_min", bit: 0, #[cfg(feature = "docs")] doc: "`setpoint_min`." },
                 crate::Bit { name: "setpoint_max", bit: 1, #[cfg(feature = "docs")] doc: "`setpoint_max`." },
                 crate::Bit { name: "override_duration", bit: 2, #[cfg(feature = "docs")] doc: "`override_duration`." },
-                crate::Bit { name: "override_permanent", bit: 3, #[cfg(feature = "docs")] doc: "`override_permanent`." },
-                crate::Bit { name: "condensation_guard", bit: 4, #[cfg(feature = "docs")] doc: "`condensation_guard`." },
-                crate::Bit { name: "condensation_margin", bit: 5, #[cfg(feature = "docs")] doc: "`condensation_margin`." },
-                crate::Bit { name: "normal_setpoint", bit: 6, #[cfg(feature = "docs")] doc: "`normal_setpoint`. Until 27.12.2026 `zone_mode`'s bit, with the manual setpoint's at 7 and `condensation_max`'s at 8." },
-                crate::Bit { name: "condensation_max", bit: 7, #[cfg(feature = "docs")] doc: "`condensation_max`." },
+                crate::Bit { name: "wall_min", bit: 3, #[cfg(feature = "docs")] doc: "`wall_min`. Until 27.12.2026 `override_permanent`'s bit." },
+                crate::Bit { name: "wall_max", bit: 4, #[cfg(feature = "docs")] doc: "`wall_max`. The four after it stood one lower until 27.12.2026." },
+                crate::Bit { name: "condensation_guard", bit: 5, #[cfg(feature = "docs")] doc: "`condensation_guard`." },
+                crate::Bit { name: "condensation_margin", bit: 6, #[cfg(feature = "docs")] doc: "`condensation_margin`." },
+                crate::Bit { name: "normal_setpoint", bit: 7, #[cfg(feature = "docs")] doc: "`normal_setpoint`." },
+                crate::Bit { name: "condensation_max", bit: 8, #[cfg(feature = "docs")] doc: "`condensation_max`." },
                 crate::Bit { name: "zone_unit", bit: 9, #[cfg(feature = "docs")] doc: "`zone_unit`: where the zone's room unit is was set, none included; unset, a coordinator takes it from the child that holds it." },
                 crate::Bit { name: "zone_control", bit: 12, #[cfg(feature = "docs")] doc: "`zone_control`." },
                 crate::Bit { name: "zone_duty", bit: 13, #[cfg(feature = "docs")] doc: "`zone_duty`." },
@@ -2469,7 +2472,7 @@ pub mod room_unit {
 
     /// `0x0007` `setpoint_min`: i16, R/W, 0.1 °C, NVM.
     ///
-    /// Policy: lowest setpoint the knob or the bus can set. Must stay ≤ `setpoint_max`.
+    /// The room's limits (§9.3, §8.7): the lowest setpoint anyone can set, at the knob or over the bus. Must stay ≤ `setpoint_max`. What the knob can set may be narrower: `wall_min`, `wall_max`.
     pub const SETPOINT_MIN: crate::Reg = crate::Reg {
         name: "setpoint_min",
         addr: 0x0007,
@@ -2486,12 +2489,12 @@ pub mod room_unit {
         since_minor: 0,
         provisional: false,
         #[cfg(feature = "docs")]
-        doc: "Policy: lowest setpoint the knob or the bus can set. Must stay ≤ `setpoint_max`.",
+        doc: "The room's limits (§9.3, §8.7): the lowest setpoint anyone can set, at the knob or over the bus. Must stay ≤ `setpoint_max`. What the knob can set may be narrower: `wall_min`, `wall_max`.",
     };
 
     /// `0x0008` `setpoint_max`: i16, R/W, 0.1 °C, NVM.
     ///
-    /// Policy: highest setpoint the knob or the bus can set.
+    /// The room's limits: the highest setpoint anyone can set, as `setpoint_min`.
     pub const SETPOINT_MAX: crate::Reg = crate::Reg {
         name: "setpoint_max",
         addr: 0x0008,
@@ -2508,7 +2511,7 @@ pub mod room_unit {
         since_minor: 0,
         provisional: false,
         #[cfg(feature = "docs")]
-        doc: "Policy: highest setpoint the knob or the bus can set.",
+        doc: "The room's limits: the highest setpoint anyone can set, as `setpoint_min`.",
     };
 
     /// `0x0009` `setpoint_baseline`: i16, R/W, 0.1 °C, NVM.
@@ -2535,7 +2538,7 @@ pub mod room_unit {
 
     /// `0x000a` `setpoint_override`: i16, R/W, 0.1 °C.
     ///
-    /// Hold value; equals the baseline after boot. Clamped to [min, max]. A write takes the knob's path (§12.3): with `override_duration` 0 it sets `setpoint_baseline`, otherwise it holds for `override_duration`. Written in one request with `override_remaining`, it holds for that long.
+    /// Hold value; equals the baseline after boot. Clamped to [min, max]. A write takes the knob's path (§12.3): inside the wall's range (`wall_min`, `wall_max`), with `override_duration` 0 it sets `setpoint_baseline`, otherwise it holds as `override_duration` says. Written in one request with `override_remaining`, it holds for that long.
     pub const SETPOINT_OVERRIDE: crate::Reg = crate::Reg {
         name: "setpoint_override",
         addr: 0x000a,
@@ -2552,7 +2555,7 @@ pub mod room_unit {
         since_minor: 0,
         provisional: false,
         #[cfg(feature = "docs")]
-        doc: "Hold value; equals the baseline after boot. Clamped to [min, max]. A write takes the knob's path (§12.3): with `override_duration` 0 it sets `setpoint_baseline`, otherwise it holds for `override_duration`. Written in one request with `override_remaining`, it holds for that long.",
+        doc: "Hold value; equals the baseline after boot. Clamped to [min, max]. A write takes the knob's path (§12.3): inside the wall's range (`wall_min`, `wall_max`), with `override_duration` 0 it sets `setpoint_baseline`, otherwise it holds as `override_duration` says. Written in one request with `override_remaining`, it holds for that long.",
     };
 
     /// `0x000b` `override_remaining`: u16, R/W, s.
@@ -2579,7 +2582,7 @@ pub mod room_unit {
 
     /// `0x000c` `override_duration`: u16, R/W, s, NVM.
     ///
-    /// What a change confirmed at the room unit does (§9.5, §12.3): 0, the default, keeps it for good; otherwise it is held this long. The room unit's hold button chooses another length, starting at this one (2 h where it is 0). Changes written over the bus follow it as `setpoint_override` says.
+    /// What a change confirmed at the room unit does (§8.7, §9.5, §12.3): 0, the default, it stays, and the hold button may give it an end; otherwise it goes back after this long, or at the week's next change (`ahead_1_time`) where that is sooner, and the wall can end it but not choose another end. A write of `setpoint_override` alone follows it.
     pub const OVERRIDE_DURATION: crate::Reg = crate::Reg {
         name: "override_duration",
         addr: 0x000c,
@@ -2596,7 +2599,7 @@ pub mod room_unit {
         since_minor: 0,
         provisional: false,
         #[cfg(feature = "docs")]
-        doc: "What a change confirmed at the room unit does (§9.5, §12.3): 0, the default, keeps it for good; otherwise it is held this long. The room unit's hold button chooses another length, starting at this one (2 h where it is 0). Changes written over the bus follow it as `setpoint_override` says.",
+        doc: "What a change confirmed at the room unit does (§8.7, §9.5, §12.3): 0, the default, it stays, and the hold button may give it an end; otherwise it goes back after this long, or at the week's next change (`ahead_1_time`) where that is sooner, and the wall can end it but not choose another end. A write of `setpoint_override` alone follows it.",
     };
 
     /// `0x000d` `mode`: u16, R/W.
@@ -2645,7 +2648,7 @@ pub mod room_unit {
 
     /// `0x000f` `policy_version`: u16, R.
     ///
-    /// Increments when `setpoint_min`, `setpoint_max`, `override_duration` or `override_permanent` changes, so the parent can detect drift.
+    /// Increments when `setpoint_min`, `setpoint_max`, `override_duration`, `wall_min` or `wall_max` changes, so the parent can detect drift.
     pub const POLICY_VERSION: crate::Reg = crate::Reg {
         name: "policy_version",
         addr: 0x000f,
@@ -2662,7 +2665,7 @@ pub mod room_unit {
         since_minor: 0,
         provisional: false,
         #[cfg(feature = "docs")]
-        doc: "Increments when `setpoint_min`, `setpoint_max`, `override_duration` or `override_permanent` changes, so the parent can detect drift.",
+        doc: "Increments when `setpoint_min`, `setpoint_max`, `override_duration`, `wall_min` or `wall_max` changes, so the parent can detect drift.",
     };
 
     /// `0x0010` `temp_air`: i16, R, 0.01 °C.
@@ -3061,28 +3064,6 @@ pub mod room_unit {
         doc: "Added to the raw pressure.",
     };
 
-    /// `0x0040` `override_permanent`: u16, R/W, NVM, since protocol 1.1, provisional.
-    ///
-    /// Policy: 1 lets the room unit keep a local change for good where `override_duration` > 0: its list of hold lengths ends in ∞, which makes the value the new baseline (§9.5). 0, the default: there a local change is always a hold, and the baseline comes from HA or the schedule (§9.4). Where `override_duration` is 0, a change is kept for good anyway, and the list ends in ∞ too.
-    pub const OVERRIDE_PERMANENT: crate::Reg = crate::Reg {
-        name: "override_permanent",
-        addr: 0x0040,
-        ty: crate::Type::U16,
-        access: crate::Access::ReadWrite,
-        unit: "",
-        decimals: 0,
-        nvm: true,
-        default: Some(0),
-        range: Some((0, 1)),
-        na: None,
-        kind: crate::Kind::Plain,
-        alias_of: None,
-        since_minor: 1,
-        provisional: true,
-        #[cfg(feature = "docs")]
-        doc: "Policy: 1 lets the room unit keep a local change for good where `override_duration` > 0: its list of hold lengths ends in ∞, which makes the value the new baseline (§9.5). 0, the default: there a local change is always a hold, and the baseline comes from HA or the schedule (§9.4). Where `override_duration` is 0, a change is kept for good anyway, and the list ends in ∞ too.",
-    };
-
     /// `0x0041` `local_time`: u32, R/W, s, since protocol 1.1, provisional.
     ///
     /// Local date and time in seconds since 2000-01-01 00:00 local time, for the room unit's clock, home's date and the end time of a hold (§8.1, §9.5). Both words in one request. The coordinator writes it when the unit shows no clock, and when a full read shows it more than 2 s off; the unit counts on by itself, past midnight too. Writing 0xFFFFFFFF, as a coordinator without valid time does (§8.1), hides the clock; so does a reboot. Not counted by `change_counter`. An older unit lacks it (a gap reads 0, which is midnight), so a coordinator checks `Reg::present_on` first.
@@ -3235,6 +3216,50 @@ pub mod room_unit {
         provisional: true,
         #[cfg(feature = "docs")]
         doc: "The lowest temperature the coordinator's condensation guard lets the zone reach (§10.5): the dew point of the unit's air plus the zone's margin, rounded up to 0.5 °C. The coordinator regulates to the higher of this and `setpoint_effective`, writes it when it first sees the unit and whenever it changes, and writes 0x8000 while its guard is off for the zone (switched off, or no humidity reading). The unit only shows it: ADJUST marks it on the ring and warns below it, home marks a setpoint below it. A reboot clears it; so does a silent coordinator, on the glass. Not stored, not counted by `change_counter`. An older unit lacks it, so a coordinator checks `Reg::present_on` first.",
+    };
+
+    /// `0x0049` `wall_min`: i16, R/W, 0.1 °C, NVM, since protocol 1.1, provisional.
+    ///
+    /// The wall's range (§8.7): the lowest setpoint a hand can set at the room unit; 0, the default, as low as `setpoint_min`. 5.0 °C at least where it is not 0, and ≤ `wall_max`, or the write gets exception 03. Where it lies outside `setpoint_min`…`setpoint_max`, the nearer of those counts. A setpoint from elsewhere may lie outside the wall's range: it is shown and held as it is, and the ring moves it only into the range.
+    pub const WALL_MIN: crate::Reg = crate::Reg {
+        name: "wall_min",
+        addr: 0x0049,
+        ty: crate::Type::I16,
+        access: crate::Access::ReadWrite,
+        unit: "°C",
+        decimals: 1,
+        nvm: true,
+        default: Some(0),
+        range: Some((0, 300)),
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        #[cfg(feature = "docs")]
+        doc: "The wall's range (§8.7): the lowest setpoint a hand can set at the room unit; 0, the default, as low as `setpoint_min`. 5.0 °C at least where it is not 0, and ≤ `wall_max`, or the write gets exception 03. Where it lies outside `setpoint_min`…`setpoint_max`, the nearer of those counts. A setpoint from elsewhere may lie outside the wall's range: it is shown and held as it is, and the ring moves it only into the range.",
+    };
+
+    /// `0x004a` `wall_max`: i16, R/W, 0.1 °C, NVM, since protocol 1.1, provisional.
+    ///
+    /// The wall's range: the highest setpoint a hand can set at the room unit, as `wall_min`; 0, the default, as high as `setpoint_max`.
+    pub const WALL_MAX: crate::Reg = crate::Reg {
+        name: "wall_max",
+        addr: 0x004a,
+        ty: crate::Type::I16,
+        access: crate::Access::ReadWrite,
+        unit: "°C",
+        decimals: 1,
+        nvm: true,
+        default: Some(0),
+        range: Some((0, 300)),
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        #[cfg(feature = "docs")]
+        doc: "The wall's range: the highest setpoint a hand can set at the room unit, as `wall_min`; 0, the default, as high as `setpoint_max`.",
     };
 
     /// `0x0050` `error_flags`: u16, R.
@@ -3844,7 +3869,6 @@ pub mod room_unit {
         CAL_RH_OFFSET,
         CAL_CO2_OFFSET,
         CAL_PRESSURE_OFFSET,
-        OVERRIDE_PERMANENT,
         LOCAL_TIME,
         LANGUAGE,
         CLOCK_SHOW,
@@ -3852,6 +3876,8 @@ pub mod room_unit {
         DATE_FORMAT,
         ACCENT,
         CONDENSATION_FLOOR,
+        WALL_MIN,
+        WALL_MAX,
         ERROR_FLAGS,
         ERROR_COUNT,
         LAST_ERROR_CODE,
@@ -3987,8 +4013,6 @@ pub mod room_unit {
         pub cal_co2_offset: i16,
         /// The raw value of [`CAL_PRESSURE_OFFSET`].
         pub cal_pressure_offset: i16,
-        /// The raw value of [`OVERRIDE_PERMANENT`].
-        pub override_permanent: u16,
         /// The raw value of [`LOCAL_TIME`].
         pub local_time: u32,
         /// The raw value of [`LANGUAGE`].
@@ -4003,6 +4027,10 @@ pub mod room_unit {
         pub accent: u16,
         /// The raw value of [`CONDENSATION_FLOOR`].
         pub condensation_floor: i16,
+        /// The raw value of [`WALL_MIN`].
+        pub wall_min: i16,
+        /// The raw value of [`WALL_MAX`].
+        pub wall_max: i16,
         /// The raw value of [`ERROR_FLAGS`].
         pub error_flags: u16,
         /// The raw value of [`ERROR_COUNT`].
@@ -4081,7 +4109,6 @@ pub mod room_unit {
                 0x0031 => Some(self.cal_rh_offset.cast_unsigned()),
                 0x0032 => Some(self.cal_co2_offset.cast_unsigned()),
                 0x0033 => Some(self.cal_pressure_offset.cast_unsigned()),
-                0x0040 => Some(self.override_permanent),
                 0x0041 => Some(crate::words_of(self.local_time)[0]),
                 0x0042 => Some(crate::words_of(self.local_time)[1]),
                 0x0043 => Some(self.language),
@@ -4090,6 +4117,8 @@ pub mod room_unit {
                 0x0046 => Some(self.date_format),
                 0x0047 => Some(self.accent),
                 0x0048 => Some(self.condensation_floor.cast_unsigned()),
+                0x0049 => Some(self.wall_min.cast_unsigned()),
+                0x004a => Some(self.wall_max.cast_unsigned()),
                 0x0050 | 0x0074 => Some(self.error_flags),
                 0x0051 => Some(self.error_count),
                 0x0052 => Some(self.last_error_code),
@@ -4154,7 +4183,6 @@ pub mod room_unit {
                 0x0031 => self.cal_rh_offset = word.cast_signed(),
                 0x0032 => self.cal_co2_offset = word.cast_signed(),
                 0x0033 => self.cal_pressure_offset = word.cast_signed(),
-                0x0040 => self.override_permanent = word,
                 0x0041 => self.local_time = (self.local_time & 0x0000_ffff) | (u32::from(word) << 16),
                 0x0042 => self.local_time = (self.local_time & 0xffff_0000) | u32::from(word),
                 0x0043 => self.language = word,
@@ -4163,6 +4191,8 @@ pub mod room_unit {
                 0x0046 => self.date_format = word,
                 0x0047 => self.accent = word,
                 0x0048 => self.condensation_floor = word.cast_signed(),
+                0x0049 => self.wall_min = word.cast_signed(),
+                0x004a => self.wall_max = word.cast_signed(),
                 0x0050 => self.error_flags = word,
                 0x0051 => self.error_count = word,
                 0x0052 => self.last_error_code = word,
@@ -6618,7 +6648,7 @@ pub mod coordinator {
 
     /// `0x0101` `setpoint_min`: i16, R/W, 0.1 °C, since protocol 1.1, provisional.
     ///
-    /// The selected zone's lowest setpoint (§9.3), which the coordinator keeps on its unit; unset, the room unit's default. The zone's limits must stay in order, or the write gets exception 03. Reads the value in effect; writing the "not available" value resets it to the firmware's default (§12.8).
+    /// The selected zone's lowest setpoint (§9.3), which bounds everything, from the wall or from elsewhere (§8.7; the wall's own range is `wall_min` and `wall_max`), and which the coordinator keeps on its unit; unset, the room unit's default. The zone's limits must stay in order, or the write gets exception 03. Reads the value in effect; writing the "not available" value resets it to the firmware's default (§12.8).
     pub const SETPOINT_MIN: crate::Reg = crate::Reg {
         name: "setpoint_min",
         addr: 0x0101,
@@ -6635,7 +6665,7 @@ pub mod coordinator {
         since_minor: 1,
         provisional: true,
         #[cfg(feature = "docs")]
-        doc: "The selected zone's lowest setpoint (§9.3), which the coordinator keeps on its unit; unset, the room unit's default. The zone's limits must stay in order, or the write gets exception 03. Reads the value in effect; writing the \"not available\" value resets it to the firmware's default (§12.8).",
+        doc: "The selected zone's lowest setpoint (§9.3), which bounds everything, from the wall or from elsewhere (§8.7; the wall's own range is `wall_min` and `wall_max`), and which the coordinator keeps on its unit; unset, the room unit's default. The zone's limits must stay in order, or the write gets exception 03. Reads the value in effect; writing the \"not available\" value resets it to the firmware's default (§12.8).",
     };
 
     /// `0x0102` `setpoint_max`: i16, R/W, 0.1 °C, since protocol 1.1, provisional.
@@ -6662,7 +6692,7 @@ pub mod coordinator {
 
     /// `0x0103` `override_duration`: u16, R/W, s, since protocol 1.1, provisional.
     ///
-    /// What a change at the selected zone's unit does (§9.4): 0 keeps it for good, otherwise it is held this long; kept on the unit. One second short of the unit's own range, so that 0xFFFF can reset it. Reads the value in effect; writing the "not available" value resets it to the firmware's default (§12.8).
+    /// What a change at the selected zone's unit does (§8.7, §9.4): 0, it stays; otherwise it goes back after this long, or at the week's next change where that is sooner; kept on the unit. One second short of the unit's own range, so that 0xFFFF can reset it. Reads the value in effect; writing the "not available" value resets it to the firmware's default (§12.8).
     pub const OVERRIDE_DURATION: crate::Reg = crate::Reg {
         name: "override_duration",
         addr: 0x0103,
@@ -6679,29 +6709,7 @@ pub mod coordinator {
         since_minor: 1,
         provisional: true,
         #[cfg(feature = "docs")]
-        doc: "What a change at the selected zone's unit does (§9.4): 0 keeps it for good, otherwise it is held this long; kept on the unit. One second short of the unit's own range, so that 0xFFFF can reset it. Reads the value in effect; writing the \"not available\" value resets it to the firmware's default (§12.8).",
-    };
-
-    /// `0x0104` `override_permanent`: u16, R/W, since protocol 1.1, provisional.
-    ///
-    /// Whether a change at the selected zone's unit may be kept for good where it is otherwise held (§9.5); kept on the unit. Reads the value in effect; writing the "not available" value resets it to the firmware's default (§12.8).
-    pub const OVERRIDE_PERMANENT: crate::Reg = crate::Reg {
-        name: "override_permanent",
-        addr: 0x0104,
-        ty: crate::Type::U16,
-        access: crate::Access::ReadWrite,
-        unit: "",
-        decimals: 0,
-        nvm: false,
-        default: None,
-        range: Some((0, 1)),
-        na: Some(0xffff),
-        kind: crate::Kind::Plain,
-        alias_of: None,
-        since_minor: 1,
-        provisional: true,
-        #[cfg(feature = "docs")]
-        doc: "Whether a change at the selected zone's unit may be kept for good where it is otherwise held (§9.5); kept on the unit. Reads the value in effect; writing the \"not available\" value resets it to the firmware's default (§12.8).",
+        doc: "What a change at the selected zone's unit does (§8.7, §9.4): 0, it stays; otherwise it goes back after this long, or at the week's next change where that is sooner; kept on the unit. One second short of the unit's own range, so that 0xFFFF can reset it. Reads the value in effect; writing the \"not available\" value resets it to the firmware's default (§12.8).",
     };
 
     /// `0x0105` `condensation_guard`: u16, R/W, since protocol 1.1, provisional.
@@ -6880,9 +6888,53 @@ pub mod coordinator {
         doc: "How much of the time the selected zone's loops are open on a duty cycle (`zone_control`): 0 closed, 100 always open, 30 by default, as the failsafe's (§10.4). A loop opens and closes for 6 min at least, so 1 to 4 run as 5, and 96 to 99 as 100. Kept while the zone goes by a unit. Reads the value in effect; writing the \"not available\" value resets it (§12.8).",
     };
 
+    /// `0x010f` `wall_min`: i16, R/W, 0.1 °C, since protocol 1.1, provisional.
+    ///
+    /// The wall's range (§8.7; owner, 26.12.2026): the lowest setpoint a hand can set at the selected zone's room unit, where that is narrower than the zone's limits; kept on the unit. 0, the default, as low as `setpoint_min`; else 5.0 °C at least, and ≤ `wall_max`, or the write gets exception 03. Where it lies outside the limits, the nearer of them counts. What is set from elsewhere, a level or a hold, goes by the limits alone. Writing the "not available" value resets it (§12.8).
+    pub const WALL_MIN: crate::Reg = crate::Reg {
+        name: "wall_min",
+        addr: 0x010f,
+        ty: crate::Type::I16,
+        access: crate::Access::ReadWrite,
+        unit: "°C",
+        decimals: 1,
+        nvm: false,
+        default: None,
+        range: Some((0, 300)),
+        na: Some(0x8000),
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        #[cfg(feature = "docs")]
+        doc: "The wall's range (§8.7; owner, 26.12.2026): the lowest setpoint a hand can set at the selected zone's room unit, where that is narrower than the zone's limits; kept on the unit. 0, the default, as low as `setpoint_min`; else 5.0 °C at least, and ≤ `wall_max`, or the write gets exception 03. Where it lies outside the limits, the nearer of them counts. What is set from elsewhere, a level or a hold, goes by the limits alone. Writing the \"not available\" value resets it (§12.8).",
+    };
+
+    /// `0x0110` `wall_max`: i16, R/W, 0.1 °C, since protocol 1.1, provisional.
+    ///
+    /// The wall's range: the highest setpoint a hand can set at the selected zone's room unit, as `wall_min`; 0, the default, as high as `setpoint_max`.
+    pub const WALL_MAX: crate::Reg = crate::Reg {
+        name: "wall_max",
+        addr: 0x0110,
+        ty: crate::Type::I16,
+        access: crate::Access::ReadWrite,
+        unit: "°C",
+        decimals: 1,
+        nvm: false,
+        default: None,
+        range: Some((0, 300)),
+        na: Some(0x8000),
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        #[cfg(feature = "docs")]
+        doc: "The wall's range: the highest setpoint a hand can set at the selected zone's room unit, as `wall_min`; 0, the default, as high as `setpoint_max`.",
+    };
+
     /// `0x011e` `zone_set`: u16, R, since protocol 1.1, provisional.
     ///
-    /// Which of the selected zone's settings 0x0101–0x0110 were set, bit n for 0x0101 + n; the others are at the firmware's defaults (§12.8). 0x011F is reserved for the bit of 0x0111. 0x010A–0x010B hold `zone_unit`, bit 9; 0x010F–0x0111 are reserved for settings to come (`preheat_lead`, deadbands, the TPI cycle) and read 0 meanwhile; 0x0112–0x011D hold the zone's name.
+    /// Which of the selected zone's settings 0x0101–0x0110 were set, a bit each as `ZoneSet` lists them; the others are at the firmware's defaults (§12.8). 0x010A–0x010B hold `zone_unit`, bit 9; 0x0111 is reserved for a setting to come and reads 0 meanwhile; 0x0112–0x011D hold the zone's name.
     pub const ZONE_SET: crate::Reg = crate::Reg {
         name: "zone_set",
         addr: 0x011e,
@@ -6899,7 +6951,7 @@ pub mod coordinator {
         since_minor: 1,
         provisional: true,
         #[cfg(feature = "docs")]
-        doc: "Which of the selected zone's settings 0x0101–0x0110 were set, bit n for 0x0101 + n; the others are at the firmware's defaults (§12.8). 0x011F is reserved for the bit of 0x0111. 0x010A–0x010B hold `zone_unit`, bit 9; 0x010F–0x0111 are reserved for settings to come (`preheat_lead`, deadbands, the TPI cycle) and read 0 meanwhile; 0x0112–0x011D hold the zone's name.",
+        doc: "Which of the selected zone's settings 0x0101–0x0110 were set, a bit each as `ZoneSet` lists them; the others are at the firmware's defaults (§12.8). 0x010A–0x010B hold `zone_unit`, bit 9; 0x0111 is reserved for a setting to come and reads 0 meanwhile; 0x0112–0x011D hold the zone's name.",
     };
 
     /// `0x0120` `zone_board`: u32, R/W, since protocol 1.1, provisional.
@@ -9129,7 +9181,6 @@ pub mod coordinator {
         SETPOINT_MIN,
         SETPOINT_MAX,
         OVERRIDE_DURATION,
-        OVERRIDE_PERMANENT,
         CONDENSATION_GUARD,
         CONDENSATION_MARGIN,
         NORMAL_SETPOINT,
@@ -9138,6 +9189,8 @@ pub mod coordinator {
         CONDENSATION_MAX,
         ZONE_CONTROL,
         ZONE_DUTY,
+        WALL_MIN,
+        WALL_MAX,
         ZONE_SET,
         ZONE_BOARD,
         ZONE_CHANNELS,

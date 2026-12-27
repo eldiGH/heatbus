@@ -219,17 +219,8 @@ impl Staged {
         }
         let held = config.zones.get(self.k).ok_or(Exception::ServerDeviceFailure)?;
         let mut zone = match self.zone {
-            Some((words, set)) => {
-                // `set` holds the settings' bits as staged, and the rest as held.
-                Zone {
-                    unit: held.unit,
-                    actuators: held.actuators,
-                    control: held.control,
-                    duty_pct: held.duty_pct,
-                    hold: held.hold,
-                    ..Zone::from_words(words, set, (held.others, held.week), held.name).ok_or(invalid)?
-                }
-            }
+            // `set` holds the settings' bits as staged, and the rest as held.
+            Some((words, set)) => held.with_settings(words, set).ok_or(invalid)?,
             None => *held,
         };
         if let Some((words, set)) = self.drive {

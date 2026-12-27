@@ -221,13 +221,13 @@ fn measure(unit: &mut RoomUnit, sensed: &sensors::Update, temp_mcu: Option<i16>)
     unit.set_condition(Condition::SensorFault, sensed.fault);
 }
 
-/// A press of the bench knob: the setpoint up by [`KNOB_STEP`], from
-/// `setpoint_max` back to `setpoint_min`.
+/// A press of the bench knob: the setpoint up by [`KNOB_STEP`], from the
+/// top of the wall's range back to its bottom, and into it from below.
 fn knob_pressed(unit: &mut RoomUnit) {
-    let img = unit.image();
-    let up = img.setpoint_effective + KNOB_STEP;
-    let next = if up > img.setpoint_max { img.setpoint_min } else { up };
-    let applied = unit.apply_local(DeciCelsius(next));
+    let setpoint = unit.setpoint();
+    let (low, high) = setpoint.policy().wall();
+    let up = DeciCelsius(setpoint.effective().0 + KNOB_STEP);
+    let applied = unit.apply_local(if up > high { low } else { up });
     info!(
         "bench knob: {} ({=str})",
         Display2Format(&ru::SETPOINT_EFFECTIVE.display(u32::from(applied.value.0.cast_unsigned()))),

@@ -45,8 +45,9 @@
 //!   none), its limits `min` and `max` in °C, which a setpoint is kept
 //!   within, its condensation guard (§10.5): `guard`, whether it runs,
 //!   `guard_margin` in K and `guard_max` in °C, what a change at the wall
-//!   does (§9.4): `wall_hold`, for how many seconds it is held, 0 for good,
-//!   and `wall_forever`, whether it may be kept for good all the same, where
+//!   does (§8.7): `wall_hold`, after how many seconds it goes back, 0 where
+//!   it stays, and the wall's range, `wall_min` and `wall_max` in °C, `null`
+//!   where it is the zone's own limit, where
 //!   its loops are (§10.2): the coordinator `board` (`"root"`, `"2"`), its
 //!   `channels`, 0 for none, and those of them `channels_nc` and
 //!   `channels_no` that are normally closed or open whatever the house's
@@ -352,7 +353,13 @@ impl Watcher {
         j.key("guard_margin").fixed(zone.condensation_margin.0.into(), 1);
         j.key("guard_max").fixed(zone.condensation_max.0.into(), 1);
         j.key("wall_hold").int(zone.policy.override_duration_s.into());
-        j.key("wall_forever").bool(zone.policy.override_permanent);
+        for (key, end) in [("wall_min", zone.policy.wall_min), ("wall_max", zone.policy.wall_max)] {
+            j.key(key);
+            match end {
+                Some(v) => j.fixed(v.0.into(), 1),
+                None => j.null(),
+            };
+        }
         j.key("control").string(zone.control.name()).key("share").int(zone.duty_pct.into());
         feed::actuators(&mut j, &zone.actuators)?;
         j.key("week").int(v.c.levels_version(k).into()).key("flat").bool(zone.flat());

@@ -176,7 +176,7 @@ mod tests {
     use heatbus_control::setpoint::Limit;
     use heatbus_node::room_unit::Appearance;
     use heatbus_node::room_unit::Persistent;
-    use heatbus_node::room_unit::interaction::{Page, Screen, Span};
+    use heatbus_node::room_unit::interaction::{HoldButton, Page, Screen, Span};
     use heatbus_protocol::units::{CentiCelsius, DeciCelsius};
     use heatbus_registers::enums::Language;
 
@@ -189,7 +189,7 @@ mod tests {
             then: Some(DeciCelsius(210)),
             press_ends_min: None,
             next: None,
-            hold_button: true,
+            hold_button: HoldButton::Active,
             hold_remaining_min: 0,
             hold_end_min: None,
             clock_min: Some(21 * 60 + 47),

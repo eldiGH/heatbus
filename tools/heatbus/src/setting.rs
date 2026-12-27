@@ -6,7 +6,7 @@
 use std::fmt::Write as _;
 
 use anyhow::{Result, anyhow, bail, ensure};
-use heatbus_node::config::CHANNELS;
+use heatbus_node::config::{CHANNELS, Zone};
 use heatbus_registers::{Kind, Reg, coordinator as co};
 
 /// How a setting's value reads and is written.
@@ -14,6 +14,9 @@ use heatbus_registers::{Kind, Reg, coordinator as co};
 pub enum Shape {
     /// A temperature, in the register's tenths: `21.5 °C`.
     Temperature,
+    /// A temperature that limits another only where it is set: `18.0 °C`;
+    /// 0 as `none`.
+    Bound,
     /// A temperature difference: `5.0 K`.
     Difference,
     /// Seconds, as `2h`, `1h30m`, `45m`; 0 as `forever`.
@@ -49,23 +52,39 @@ pub struct Setting {
     pub about: &'static str,
 }
 
-/// A zone's settings: in the order of its page (0x0101–0x0108), then the
-/// guard's limit (0x010C) and what opens and closes its loops
-/// (0x010D–0x010E).
-pub const ZONE: [Setting; 10] = [
-    Setting { key: "min", reg: &co::SETPOINT_MIN, shape: Shape::Temperature, about: "the lowest setpoint" },
-    Setting { key: "max", reg: &co::SETPOINT_MAX, shape: Shape::Temperature, about: "the highest setpoint" },
+/// A zone's settings, as `heatbus_node::config` has them: `Zone::SETTINGS`,
+/// then what opens and closes its loops, `Zone::DRIVE`.
+pub const ZONE: [Setting; 11] = [
+    Setting {
+        key: "min",
+        reg: &co::SETPOINT_MIN,
+        shape: Shape::Temperature,
+        about: "the lowest setpoint, from the wall or elsewhere",
+    },
+    Setting {
+        key: "max",
+        reg: &co::SETPOINT_MAX,
+        shape: Shape::Temperature,
+        about: "the highest setpoint, from the wall or elsewhere",
+    },
     Setting {
         key: "hold",
         reg: &co::OVERRIDE_DURATION,
         shape: Shape::Duration,
-        about: "what a change at the wall does: forever, or held this long",
+        about: "what a change at the wall does: it stays (forever), or goes back after this long, or at the \
+                week's next change where that is sooner",
     },
     Setting {
-        key: "forever",
-        reg: &co::OVERRIDE_PERMANENT,
-        shape: Shape::Switch,
-        about: "whether ∞ may be chosen at the wall where changes are held",
+        key: "wall-min",
+        reg: &co::WALL_MIN,
+        shape: Shape::Bound,
+        about: "the lowest setpoint the wall can set, where that is not `min`",
+    },
+    Setting {
+        key: "wall-max",
+        reg: &co::WALL_MAX,
+        shape: Shape::Bound,
+        about: "the highest setpoint the wall can set, where that is not `max`",
     },
     Setting {
         key: "guard",
@@ -161,10 +180,10 @@ pub const MIN_OPEN: Setting = Setting {
 #[expect(clippy::cast_possible_truncation, reason = "a page holds at most 16 settings")]
 const _: () = {
     let mut i = 0;
-    // Up to Normal, which stands after the gap the mode left; the guard's
-    // limit has a place of its own.
-    while i < 6 {
-        assert!(ZONE[i].reg.addr == co::SETPOINT_MIN.addr + i as u16, "the zone's settings in page order");
+    while i < ZONE.len() {
+        let there = Zone::SETTINGS.len();
+        let reg = if i < there { Zone::SETTINGS[i] } else { Zone::DRIVE[i - there] };
+        assert!(ZONE[i].reg.addr == reg.addr, "the zone's settings in the configuration's order");
         i += 1;
     }
     let mut i = 0;
@@ -229,6 +248,7 @@ impl Setting {
         let one = |line: &str| vec![line.to_owned()];
         match self.shape {
             Shape::Temperature => vec![range("°C")],
+            Shape::Bound => one("5.0 to 30.0 °C, or none"),
             Shape::Difference => vec![range("K")],
             Shape::Metres => vec![range("m")],
             Shape::Percent => one("0 (closed) to 100 (always open), %"),
@@ -262,7 +282,8 @@ impl Setting {
         }
         let raw = reg.ty.value(u32::from(word));
         match self.shape {
-            Shape::Temperature => format!("{} °C", tenths(raw)),
+            Shape::Bound if raw == 0 => "none".to_owned(),
+            Shape::Temperature | Shape::Bound => format!("{} °C", tenths(raw)),
             Shape::Difference => format!("{} K", tenths(raw)),
             Shape::Duration if raw == 0 => "forever".to_owned(),
             Shape::Duration => duration(raw),
@@ -293,7 +314,8 @@ impl Setting {
         let plain =
             |text: &str| -> Result<u16> { word(reg.parse(text).map_err(|e| anyhow!("{}: {text:?}: {e}", self.key))?) };
         match self.shape {
-            Shape::Temperature | Shape::Difference => {
+            Shape::Bound if text == "none" => Ok(0),
+            Shape::Temperature | Shape::Bound | Shape::Difference => {
                 let number = text.trim_end_matches(['C', 'K', '°', ' ']).replace(',', ".");
                 plain(&number)
             }
@@ -521,7 +543,9 @@ mod tests {
         round_trip(&ZONE, "guard-max", "24", "24.0 °C");
         round_trip(&ZONE, "hold", "90m", "1h30m");
         round_trip(&ZONE, "hold", "forever", "forever");
-        round_trip(&ZONE, "forever", "yes", "on");
+        round_trip(&ZONE, "wall-min", "18", "18.0 °C");
+        round_trip(&ZONE, "wall-max", "none", "none");
+        round_trip(&ZONE, "guard", "yes", "on");
         round_trip(&ZONE, "control", "duty-cycle", "duty_cycle");
         round_trip(&ZONE, "share", "30%", "30 %");
         round_trip(&HOUSE, "language", "english", "english");

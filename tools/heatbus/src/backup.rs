@@ -257,6 +257,11 @@ pub struct ZoneBackup {
     /// Never written.
     #[serde(default, skip_serializing)]
     pub mode: Option<String>,
+    /// Whether ∞ could be chosen at its wall where a change was held, in a
+    /// backup from before 27.12.2026: such a change always goes back now
+    /// (§8.7), so it says nothing. Never written.
+    #[serde(default, skip_serializing)]
+    pub forever: Option<String>,
     /// Its settings that were set, by friendly name.
     #[serde(flatten)]
     pub settings: BTreeMap<String, String>,
@@ -428,6 +433,7 @@ pub fn take(net: &mut Network, progress: impl FnMut(usize)) -> Result<Taken> {
             name: page.name,
             week,
             mode: None,
+            forever: None,
             settings: set_settings(&setting::ZONE, &page.words, page.set),
         });
     }
@@ -732,6 +738,7 @@ mod tests {
                 lengths_dm: core::array::from_fn(|ch| if ch == 2 { 425 } else { 0 }),
             })),
             mode: None,
+            forever: None,
             settings,
         });
         let text = toml::to_string(&backup).unwrap();
@@ -770,13 +777,21 @@ mod tests {
     }
 
     #[test]
+    fn an_older_backups_say_on_infinity_is_read_past() {
+        let backup = Backup::parse("[[zone]]\nnumber = 3\nhold = \"2h\"\nforever = \"on\"\n").unwrap();
+        assert!(Checked::of(&backup.zones[0]).is_ok());
+        assert_eq!(backup.zones[0].settings.keys().collect::<Vec<_>>(), ["hold"]);
+        assert!(!toml::to_string(&backup).unwrap().contains("forever"), "never written");
+    }
+
+    #[test]
     fn what_is_set_but_not_in_the_file_is_reset() {
         let mut values = BTreeMap::new();
         values.insert("setpoint".to_owned(), "20.5".to_owned());
-        // min (bit 0) and setpoint (bit 6) were set on the coordinator.
-        let out = wanted(&setting::ZONE, &values, 1 | 1 << 6).unwrap();
+        // min (bit 0) and setpoint (bit 7) were set on the coordinator.
+        let out = wanted(&setting::ZONE, &values, 1 | 1 << 7).unwrap();
         let reset = setting::ZONE[0].parse("default").unwrap();
-        assert_eq!(out, [(6, 205), (0, reset)]);
+        assert_eq!(out, [(7, 205), (0, reset)]);
         assert!(wanted(&setting::ZONE, &[("colour".to_owned(), "red".to_owned())].into(), 0).is_err());
     }
 }
