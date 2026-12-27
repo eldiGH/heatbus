@@ -4,7 +4,7 @@
 
 import type { Command } from './control.ts';
 import { degrees, onDuty, zoneName } from './format.ts';
-import type { Until } from './hold.ts';
+import { type Until, reheats } from './hold.ts';
 import type { Away, Zone } from './messages.ts';
 import { clockDay } from './time.ts';
 import type { House } from './tree.ts';
@@ -31,11 +31,14 @@ function each(rooms: readonly (readonly [Zone, number])[]): string {
   return rooms.map(([zone, value]) => `${zoneName(zone)} ${degrees(value)}`).join(', ');
 }
 
+/** What `zone` takes of `value`, by its own limits. */
+function within(zone: Zone, value: number): number {
+  return Math.min(zone.max, Math.max(zone.min, value));
+}
+
 /** The rooms whose limits keep them from `value`, each with what it takes instead. */
 function limited(zones: readonly Zone[], value: number): string[] {
-  const others = zones
-    .map((zone) => [zone, Math.min(zone.max, Math.max(zone.min, value))] as const)
-    .filter(([, own]) => own !== value);
+  const others = zones.map((zone) => [zone, within(zone, value)] as const).filter(([, own]) => own !== value);
   return others.length === 0 ? [] : [`By their own limits: ${each(others)}.`];
 }
 
@@ -47,10 +50,18 @@ function differing(zones: readonly Zone[], value: number): string[] {
   return others.length === 0 ? [] : [`At a temperature of their own: ${each(others)}.`];
 }
 
-/** What is said of the rooms before Away at `value` is set: those it does not mean, or not at that temperature. */
-export function awayPlan(house: Pick<House, 'zones'>, value: number): string[] {
+/**
+ * What is said before Away at `value` until `end` is set: of the rooms it does not mean, or not at that temperature,
+ * and that floors cooled for longer than a day take hours to warm again (by the rooms' normal temperatures: their
+ * weeks are not read here).
+ */
+export function awayPlan(house: Pick<House, 'zones'>, value: number, end: Until | null): string[] {
   const zones = zonesInOrder(house.zones);
+  const cold = zones.some((zone) => zone.unit !== null && reheats(end, within(zone, value), zone.normal));
   return [
+    ...(cold
+      ? ['Floors take hours to warm a house again: to come back to warm rooms, choose an end about half a day earlier.']
+      : []),
     ...limited(
       zones.filter((zone) => zone.unit !== null),
       value,

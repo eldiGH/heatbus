@@ -36,6 +36,7 @@
   import { placeSettings } from '../lib/place.ts';
   import Dial from './Dial.svelte';
   import Place from './Place.svelte';
+  import Reheat from './Reheat.svelte';
   import RemoveRoom from './RemoveRoom.svelte';
   import RoomSettings from './RoomSettings.svelte';
   import Said from './Said.svelte';
@@ -115,6 +116,11 @@
     setpoint.set(value);
   }
 
+  /** The normal temperature a hold at `value` asked for at `at` puts back; `null` where it leaves it as it is. */
+  function putBack(value: number, at: number): number | null {
+    return said?.main === 'normal' ? before.back(value, at) : null;
+  }
+
   /** A hold being started, by its minutes, or ended, 0, until the room shows it. */
   const holding = new Act<number>(after);
   $effect(() => {
@@ -135,7 +141,7 @@
   async function holdFor(minutes: number) {
     if (set === null) return;
     const value = set;
-    const back = said?.main === 'normal' ? before.back(value, Date.now()) : null;
+    const back = putBack(value, Date.now());
     notBack = null;
     // At the temperature the room has, the feed has nothing to show of it.
     const changed = $setpoint.wanted !== null || value !== zone?.setpoint;
@@ -446,6 +452,7 @@
                 <span class={{ sub: true, far: untilHour !== null && untilHour.kind !== 'ok' }} role="status">
                   {untilWords(untilHour, rootTime ?? now)}
                 </span>
+                <Reheat {zone} end={untilHour} value={set} normal={putBack(set, now) ?? zone.normal} {drafts} />
               </form>
             {/if}
             {#if failed}
@@ -562,7 +569,7 @@
       </div>
     </div>
 
-    <Week {zone} {live} {drafts} now={rootTime ?? now} />
+    <Week {zone} {house} {live} {ask} {drafts} now={rootTime ?? now} />
   {/if}
   <!-- What is set once: the room's own settings, and beside them which room unit it has and where its loops are. -->
   <div class="columns">
@@ -660,6 +667,10 @@
   }
   .until .sub {
     flex-basis: 100%;
+  }
+  .until :global(.hint) {
+    flex-basis: 100%;
+    margin: 0;
   }
   .until .far {
     color: var(--wait);

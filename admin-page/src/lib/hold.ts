@@ -2,6 +2,7 @@
 // calendar (docs/notes/admin-page.md, "A room's control, second pass"). The root takes whole minutes; a hold may last
 // days, as its coordinator keeps it for the room unit.
 
+import { degrees } from './format.ts';
 import { clockDay } from './time.ts';
 
 /** The lengths a hold is offered for, in minutes. */
@@ -77,4 +78,21 @@ export function untilWords(hold: Until | null, now: number): string {
   if (hold.kind === 'past') return 'That hour has passed.';
   if (hold.kind === 'far') return 'That is further off than a hold can last.';
   return `Until ${clockDay(hold.at, now)}, ${lengthWords(hold.minutes)} from now.`;
+}
+
+/** How long a change must last for a floor to cool through, in minutes: a longer one is worth a word on its end. */
+const COOLED_MIN = 1440;
+
+/** Whether a change that ends at `end` leaves a floor cooled through, where it was at `value` and `then` follows, °C. */
+export function reheats(end: Until | null, value: number, then: number): boolean {
+  return end?.kind === 'ok' && end.minutes > COOLED_MIN && value < then;
+}
+
+/**
+ * What is said before a room is held at `value` until `end` where `then` follows it, °C: that the floor takes hours
+ * to warm it again (§8.7, a hint alone: nothing begins to heat before the end). `null` where that is no matter.
+ */
+export function reheatWords(end: Until | null, value: number, then: number): string | null {
+  if (!reheats(end, value, then)) return null;
+  return `The floor takes hours to warm the room back to ${degrees(then)}: to find it warm by then, choose an end about half a day earlier.`;
 }

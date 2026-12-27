@@ -497,6 +497,33 @@ a {
   border-color: transparent;
 }
 
+/* A level's colour (`--level`, `lib/week.ts`): a button that chooses it, or, `still`, a sign beside its temperature. */
+
+.swatch {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  flex: none;
+  background: color-mix(in srgb, var(--level) 60%, var(--surface));
+  border: 1px solid color-mix(in srgb, var(--level) 70%, var(--text));
+  border-radius: 6px;
+  cursor: pointer;
+}
+.swatch.normal {
+  background: var(--surface-2);
+  border-color: var(--faint);
+}
+.swatch[aria-pressed='true'] {
+  outline: 2px solid var(--text);
+  outline-offset: 2px;
+}
+.swatch.still {
+  width: 14px;
+  height: 14px;
+  border-radius: 4px;
+  cursor: default;
+}
+
 /* A form of settings: its heading with "Saved" at the right, then a row a setting, its name and its control. */
 
 .card-top {

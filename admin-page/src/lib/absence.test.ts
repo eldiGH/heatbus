@@ -29,11 +29,21 @@ test('rooms are listed as in a sentence', () => {
 });
 
 test('before it is set, the rooms it is not that temperature in are named', () => {
-  assert.deepEqual(awayPlan(house(LIVING, BATH, HALL), 15), [
+  assert.deepEqual(awayPlan(house(LIVING, BATH, HALL), 15, null), [
     'By their own limits: Bath 18.0°.',
     'Hall has no room unit and keeps its duty cycle.',
   ]);
-  assert.deepEqual(awayPlan(house(LIVING, BATH), 18), []);
+  assert.deepEqual(awayPlan(house(LIVING, BATH), 18, null), []);
+});
+
+test('an end more than a day off is told that floors warm slowly, where a room would be colder than its normal', () => {
+  const end = (minutes: number) => ({ kind: 'ok', minutes, at: NOW + minutes * 60_000 }) as const;
+  assert.match(awayPlan(house(LIVING), 15, end(4320))[0] ?? '', /half a day earlier/);
+  assert.deepEqual(awayPlan(house(LIVING), 15, end(600)), []);
+  assert.deepEqual(awayPlan(house(LIVING), 21.5, end(4320)), []);
+  assert.deepEqual(awayPlan(house(zone({ ...LIVING, min: 21.5 })), 15, end(4320)), [
+    'By their own limits: Living room 21.5°.',
+  ]);
 });
 
 test('while it runs, its end and the rooms that differ are said, at what they heat to', () => {

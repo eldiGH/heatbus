@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { MOST_MIN, fieldsOf, lengthWords, until, untilWords } from './hold.ts';
+import { MOST_MIN, fieldsOf, lengthWords, reheatWords, reheats, until, untilWords } from './hold.ts';
 import { clock } from './time.ts';
 
 /** 25.12.2026 at `hour`:`minute`, by this computer's clock. */
@@ -78,4 +78,14 @@ test('an end is put back in its fields', () => {
   assert.deepEqual(fields, { hour: '07:05', day: '2027-01-03' });
   const read = until(fields.hour, fields.day, end - 3_600_000);
   assert.deepEqual(read, { kind: 'ok', minutes: 60, at: end });
+});
+
+test('a cold change of more than a day is told that the floor warms slowly, no other', () => {
+  const long = until('20:01', '2026-12-26', at(20, 0));
+  assert.match(reheatWords(long, 16, 21) ?? '', /warm the room back to 21\.0°/);
+  assert.equal(reheatWords(until('20:00', '2026-12-26', at(20, 0)), 16, 21), null, 'a day is not longer than a day');
+  assert.equal(reheatWords(long, 21, 21), null, 'as warm as what follows');
+  assert.equal(reheatWords(long, 24, 21), null, 'warmer');
+  assert.equal(reheats(null, 16, 21), false);
+  assert.equal(reheats({ kind: 'past' }, 16, 21), false);
 });

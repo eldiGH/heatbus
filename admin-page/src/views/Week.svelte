@@ -2,11 +2,13 @@
      day a bar of its 24 hours, blank where Normal applies and in a level's colour where that level does. A level is
      chosen to paint with; with a mouse, dragging across a day's bar paints it. A day opens to its periods, each with
      its times and its level, and can be copied to other days. Changes are a draft until saved, and the whole week
-     is then sent at once, its levels with it. -->
+     is then sent at once, its levels with it. A saved week can be copied to other rooms (`CopyWeek.svelte`). -->
 <script lang="ts">
+  import type { Command, Outcome } from '../lib/control.ts';
   import type { Drafts } from '../lib/drafts.ts';
   import { degrees } from '../lib/format.ts';
   import type { Zone } from '../lib/messages.ts';
+  import type { House } from '../lib/tree.ts';
   import {
     DAYS,
     DAY_CELLS,
@@ -20,6 +22,7 @@
     copied,
     freeLevel,
     keyed,
+    levelColour,
     levelValue,
     levelsInUse,
     moved,
@@ -30,6 +33,7 @@
     withLevel,
     withoutLevel,
   } from '../lib/week.ts';
+  import CopyWeek from './CopyWeek.svelte';
   import DraftBar from './DraftBar.svelte';
   import Said from './Said.svelte';
   import Stepper from './Stepper.svelte';
@@ -37,15 +41,20 @@
 
   let {
     zone,
+    house,
     live,
+    ask,
     drafts,
     now,
   }: {
     zone: Zone;
+    house: House;
     /** The time by the root's clock, else this browser's, in ms since the Unix epoch. */
     now: number;
     /** Whether the feed is open: nothing can be read or saved while it is not. */
     live: boolean;
+    /** Ask the root for a command. */
+    ask: (command: Command) => Promise<Outcome>;
     /** The page's drafts, kept above the views. */
     drafts: Drafts;
   } = $props();
@@ -197,11 +206,6 @@
     return `${(cell / DAY_CELLS) * 100}%`;
   }
 
-  /** The colour of `level`, fixed for its number (`app.css`). */
-  function colour(level: number): string {
-    return `var(--level-${level})`;
-  }
-
   /** The temperature of `level` in the week shown. */
   function valueOf(level: number): number {
     return (week && levelValue(week, level)) ?? zone.normal;
@@ -252,7 +256,7 @@
             <button
               type="button"
               class="swatch"
-              style:--level={colour(level)}
+              style:--level={levelColour(level)}
               aria-label="Level {level}: paint with it"
               aria-pressed={brush === level}
               disabled={locked}
@@ -297,7 +301,7 @@
             <li transition:appear>
               <span
                 class={['swatch', 'still', { normal: level === NORMAL }]}
-                style:--level={colour(level)}
+                style:--level={levelColour(level)}
                 aria-hidden="true"
               ></span>
               {level === NORMAL ? 'Normal' : degrees(degreesThen)}: changed {words}
@@ -343,7 +347,7 @@
                     class="period"
                     style:left={left(period.from)}
                     style:width={left(period.to - period.from)}
-                    style:--level={colour(period.level)}
+                    style:--level={levelColour(period.level)}
                     transition:appear
                   >
                     <span class="figures">{degrees(valueOf(period.level))}</span>
@@ -394,7 +398,7 @@
                       </select>
                     </span>
                     <span class="on">
-                      <span class="swatch still" style:--level={colour(period.level)} aria-hidden="true"></span>
+                      <span class="swatch still" style:--level={levelColour(period.level)} aria-hidden="true"></span>
                       <select
                         aria-label="Level"
                         disabled={locked}
@@ -481,6 +485,9 @@
         </span>
       </div>
       <p class="hint mouse">Choose a level and drag across a day to paint it; press a day to change it.</p>
+      {#if $editor.saved}
+        <CopyWeek {zone} week={$editor.saved} unsaved={$editor.draft !== null} {house} {live} {ask} />
+      {/if}
     </div>
   {:else if $editor.error}
     <div class="part" transition:fold>
@@ -565,30 +572,6 @@
     width: 10px;
     height: 10px;
     border-radius: 3px;
-  }
-  .swatch {
-    width: 22px;
-    height: 22px;
-    padding: 0;
-    flex: none;
-    background: color-mix(in srgb, var(--level) 60%, var(--surface));
-    border: 1px solid color-mix(in srgb, var(--level) 70%, var(--text));
-    border-radius: 6px;
-    cursor: pointer;
-  }
-  .swatch.normal {
-    background: var(--surface-2);
-    border-color: var(--faint);
-  }
-  .swatch[aria-pressed='true'] {
-    outline: 2px solid var(--text);
-    outline-offset: 2px;
-  }
-  .swatch.still {
-    width: 14px;
-    height: 14px;
-    border-radius: 4px;
-    cursor: default;
   }
   .on {
     display: flex;

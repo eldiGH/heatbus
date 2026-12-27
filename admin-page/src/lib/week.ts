@@ -99,6 +99,11 @@ export function levelValue(week: Week, level: number): number | null {
   return week.levels[level - 1] ?? null;
 }
 
+/** The colour of `level`, fixed for its number (`app.css`), as a style takes it. */
+export function levelColour(level: number): string {
+  return `var(--level-${level})`;
+}
+
 /** The numbers of the levels in use beside Normal, in their order. */
 export function levelsInUse(week: Week): number[] {
   return week.levels.flatMap((value, i) => (value === null ? [] : [i + 1]));
@@ -133,6 +138,15 @@ export function sameWeek(a: Week, b: Week): boolean {
   const same = (x: readonly (number | null)[], y: readonly (number | null)[]) =>
     x.length === y.length && x.every((value, i) => value === y[i]);
   return same(a.cells, b.cells) && same(a.levels, b.levels);
+}
+
+/** What `week` applies at the time `at`, by this browser's clock, in a room whose normal temperature is `normal`, °C. */
+export function valueAt(week: Week, normal: number, at: number): number {
+  const then = new Date(at);
+  // The browser's days begin with Sunday, the week's with Monday.
+  const day = (then.getDay() + DAYS - 1) % DAYS;
+  const cell = day * DAY_CELLS + then.getHours() * 2 + Math.floor(then.getMinutes() / 30);
+  return levelValue(week, week.cells[cell] ?? NORMAL) ?? normal;
 }
 
 /** A stretch of one day on one level: from cell `from` of the day up to, not including, `to`. */

@@ -27,6 +27,7 @@ import {
   periods,
   roomFor,
   sameWeek,
+  valueAt,
   weekCommand,
   withLevel,
   withoutLevel,
@@ -427,4 +428,14 @@ test('a level\u2019s last change is worded by where it came from, with its hour 
   assert.equal(changeWords({ by: 'mqtt', at }, null), `over MQTT, ${hour}`);
   assert.equal(changeWords({ by: 'bus', at: null }, at), 'over the bus');
   assert.match(changeWords({ by: 'page', at }, at + 3 * 86_400_000), /^on this page, .+ on .+27/);
+});
+
+test('what a week applies at a time is its level’s temperature there, by this browser’s clock', () => {
+  // Monday 28.12.2026, its night on level 1 until 06:00, and Sunday’s last half hour on level 2.
+  const week = painted(painted(LEVELLED, 0, 0, 12, 1), 6, 47, 48, 2);
+  const at = (day: number, hour: number, minute: number) => new Date(2026, 11, day, hour, minute).getTime();
+  assert.equal(valueAt(week, 20, at(28, 5, 59)), levelValue(week, 1));
+  assert.equal(valueAt(week, 20, at(28, 6, 0)), 20);
+  assert.equal(valueAt(week, 20, at(27, 23, 30)), levelValue(week, 2));
+  assert.equal(valueAt(week, 20, at(27, 23, 29)), 20);
 });

@@ -38,7 +38,7 @@
   /** Empty for the next time the clock shows the hour. */
   let day = $state('');
   let end = $derived(until(hour, day, now));
-  let plan = $derived(awayPlan(house, value));
+  let plan = $derived(awayPlan(house, value, end));
 
   /** Open the form at what runs, or at the last temperature with its end to choose. */
   function open() {
@@ -139,7 +139,7 @@
       </div>
       <p class={{ hint: true, far: end !== null && end.kind !== 'ok' }} role="status">{untilWords(end, now)}</p>
       {#each plan as line (line)}
-        <p class="hint">{line}</p>
+        <p class="hint" transition:fold>{line}</p>
       {/each}
       <span class="buttons">
         <button type="submit" class="button primary" disabled={!live || $doing.busy !== null || end?.kind !== 'ok'}>
