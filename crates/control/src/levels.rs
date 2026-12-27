@@ -13,7 +13,7 @@
 //!
 //! Evaluation is stateless, as the grid's is ([`crate::schedule`]): the
 //! half hour of the local weekday and time. A half hour of a level that is
-//! not in use applies Normal, so a week and levels that disagree still heat
+//! not in use applies Normal, and is named as Normal, so a week and levels that disagree still heat
 //! the room; whoever removes a level also clears it from the week
 //! ([`Week::clear`]). Without valid time the week cannot run and the room is
 //! at Normal.
@@ -125,6 +125,13 @@ impl Levels {
         }
     }
 
+    /// The level that applies in a half hour of `level`: itself, or Normal
+    /// where it is not in use. What applies is named by it, so that a
+    /// change to the level in force never brings back one that was removed.
+    pub fn applying(&self, level: Level) -> Level {
+        if self.get(level).is_some() { level } else { Level::NORMAL }
+    }
+
     /// What a half hour of `level` heats to, before the room's limits:
     /// Normal's temperature where the level is not in use.
     pub fn value(&self, level: Level) -> DeciCelsius {
@@ -225,7 +232,8 @@ const fn place(half_hour: usize) -> (usize, usize) {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum Source {
-    /// The week: this level, in its half hour.
+    /// The week: this level, in its half hour; Normal where the week
+    /// names a level that is not in use ([`Levels::applying`]).
     Level(Level),
     /// The change with an end, above every level.
     Change,
@@ -260,7 +268,7 @@ pub fn in_force(
     let (raw, source) = match (change, now) {
         (Some(value), _) => (value, Source::Change),
         (None, Some(now)) => {
-            let level = week.at(now);
+            let level = levels.applying(week.at(now));
             (levels.value(level), Source::Level(level))
         }
         (None, None) => (levels.normal, Source::NoClock),
@@ -275,7 +283,7 @@ pub fn in_force(
 pub struct Change {
     /// In how many seconds of the local clock: 1 to a week's.
     pub in_s: u32,
-    /// The level from then.
+    /// The level that applies from then ([`Levels::applying`]).
     pub level: Level,
     /// Its temperature, within the room's limits.
     pub value: DeciCelsius,
@@ -286,7 +294,9 @@ pub struct Change {
 /// one before it, as the limits of `policy` make them. A change of level
 /// that leaves the temperature as it is is none, so a flat week, and one
 /// whose levels the limits make equal, has no changes. The first is the
-/// next change, and what applies at a later moment is the last before it.
+/// next change, and the temperature that applies at a later moment is that
+/// of the last change before it; the level then is [`Week::at`]'s, as a
+/// change of level between two of one temperature is not listed.
 pub fn changes<'a>(
     levels: &'a Levels,
     week: &'a Week,
@@ -303,7 +313,7 @@ pub fn changes<'a>(
             return None;
         }
         current = v;
-        Some(Change { in_s: steps * HALF_HOUR_S - into_s, level: week.level(at + step), value: v })
+        Some(Change { in_s: steps * HALF_HOUR_S - into_s, level: levels.applying(week.level(at + step)), value: v })
     })
 }
 
@@ -530,12 +540,27 @@ mod tests {
         let now = LocalTime::new(1, 7, 0);
         assert_eq!(
             in_force(&levels, &workdays(), None, &open(), Some(now)),
-            InForce { value: d(200), source: Source::Level(l(1)), limit: None }
+            InForce { value: d(200), source: Source::Level(Level::NORMAL), limit: None },
+            "and Normal is named, so that whoever changes the level in force changes Normal"
         );
         assert_eq!(
             changes(&levels, &workdays(), &open(), now).next(),
             Some(Change { in_s: 15 * 3600, level: l(2), value: d(180) }),
             "08:00 changes nothing: 22:00 is next"
+        );
+        levels.remove(l(2)).unwrap();
+        levels.set(l(1), d(210)).unwrap();
+        assert_eq!(
+            changes(&levels, &workdays(), &open(), LocalTime::new(1, 6, 0)).map(|c| c.level).collect::<Vec<_>>()[..3],
+            [l(1), Level::NORMAL, l(1)],
+            "Tuesday's night of a level not in use is no change, and names no level"
+        );
+        let mut week = workdays();
+        week.set(at(1, 8, 0), l(5));
+        assert_eq!(
+            changes(&levels, &week, &open(), LocalTime::new(1, 7, 0)).next(),
+            Some(Change { in_s: 3600, level: Level::NORMAL, value: d(200) }),
+            "a change into a level not in use is one to Normal"
         );
     }
 
