@@ -369,6 +369,22 @@ fn weeks_that_change_places_are_restored_with_their_rooms() {
 }
 
 #[test]
+fn a_room_whose_shared_week_changes_place_has_no_other_week_meanwhile() {
+    let rig = Rig::start();
+    let mut net = rig.net();
+    net.follow_week(3, Some(1)).unwrap();
+    let wanted = Backup::parse(&file(&mut net)).unwrap();
+    let [nights, working] = [0, 1].map(|i| rig.config().shared_weeks.get(i).copied().unwrap());
+    net.set_shared_week(0, &working).unwrap();
+    net.follow_week(3, Some(0)).unwrap();
+    net.set_shared_week(1, &nights).unwrap();
+    let mut had = Vec::new();
+    backup::restore(&mut net, &wanted, |_| had.push(rig.config().zones[3].week)).unwrap();
+    assert!(had.iter().all(|&week| week == working.week), "it has the same days before and after");
+    assert_eq!(rig.config().shared_weeks.followed_by(3), Some(1));
+}
+
+#[test]
 fn a_certificate_that_ends_in_a_zero_byte_is_backed_up_whole() {
     let rig = Rig::start();
     let mut net = rig.net();

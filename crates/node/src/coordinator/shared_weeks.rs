@@ -91,6 +91,13 @@ impl Coordinator {
         true
     }
 
+    /// Set those of zone `k`'s levels beside Normal that `levels` gives, as
+    /// [`Self::follow_week`] does, the zone on the shared week it follows
+    /// now or on its own; whether there is such a zone.
+    pub fn set_levels(&mut self, k: usize, levels: &LevelChanges, by: By) -> bool {
+        self.follow_week(k, self.config.shared_weeks.followed_by(k), levels, by)
+    }
+
     /// A number that moves whenever shared week `i`'s shape changes, and
     /// starts at 0 with the coordinator; 0 for none.
     pub fn shape_version(&self, i: usize) -> u16 {

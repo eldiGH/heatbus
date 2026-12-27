@@ -16,7 +16,7 @@ import { type PlaceForm, placeForm, placeSettings } from './place.ts';
 import { type Route, href } from './route.ts';
 import type { Arrival, SignEffects } from './said.ts';
 import { type RoomForm, roomForm, roomTaken, zoneSettings } from './settings.ts';
-import { type SharedShape, changedLevels, followCommand, followed, sameShape, saveShared, shapeOf } from './shared.ts';
+import { type SharedShape, changedLevels, levelsCommand, sameShape, saveShared, shapeOf } from './shared.ts';
 import { type House, hops, zoneOf } from './tree.ts';
 import { unitSettings } from './unit.ts';
 import { ROOM_WEEK, WeekEditor, weekCommand } from './week.ts';
@@ -160,11 +160,11 @@ export class Drafts {
           after: this.#effects.after,
           read: () => this.#effects.ask({ type: 'read_week', zone }),
           write: (week, saved) => {
-            // A room that follows a shared week goes on following it where its temperatures alone were changed.
-            const at = followed(this.#house?.weeks ?? null, zone);
-            const shaped = at !== null && week.cells.join('') === saved.cells.join('');
+            // Its temperatures alone, where no half hour was changed: the room stays on the week it has, a shared one
+            // or its own, also where that is another since this page was told.
+            const shaped = week.cells.join('') === saved.cells.join('');
             return this.#effects.ask(
-              shaped ? followCommand(zone, at, changedLevels(saved, week)) : weekCommand(zone, week),
+              shaped ? levelsCommand(zone, changedLevels(saved, week)) : weekCommand(zone, week),
             );
           },
           ...this.#arrive(zone),

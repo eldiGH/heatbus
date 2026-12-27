@@ -286,7 +286,7 @@ test('a room that follows a shared week goes on following it as its temperatures
   assert.ok(saved);
   week.edit(withLevel(saved, 1, 17));
   void week.save();
-  assert.deepEqual(b.asked.at(-1), { type: 'follow', zone: 0, week: 0, level_1: 17 });
+  assert.deepEqual(b.asked.at(-1), { type: 'levels', zone: 0, level_1: 17 });
   b.answers.shift()?.({ kind: 'done' });
   await b.settle();
   // Painted, it is the room's own.

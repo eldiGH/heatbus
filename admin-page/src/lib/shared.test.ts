@@ -11,6 +11,8 @@ import {
   followCommand,
   followed,
   joined,
+  leaving,
+  levelsCommand,
   levelsFor,
   levelsOf,
   noSharedWeek,
@@ -93,6 +95,7 @@ test('a room that begins to follow has the week’s levels and no other', () => 
   const own = withLevel(withLevel(BLANK, 1, 16.5), 2, 19);
   const command = followCommand(1, 4, joined(levelsFor(SHAPE, own, HALL), own));
   assert.deepEqual(command, { type: 'follow', zone: 1, week: 4, level_1: 16.5, level_2: null, level_3: 19 });
+  assert.deepEqual(leaving(SHAPE, own), [{ level: 2, value: 19 }], 'told before it goes');
   assert.deepEqual(followCommand(1, null), { type: 'follow', zone: 1, week: null });
   assert.deepEqual([...changedLevels(own, withLevel(own, 2, 20))], [[2, 20]]);
 });
@@ -106,11 +109,11 @@ test('a room with no temperature for a level is given one before its shared week
     ]),
   );
   assert.deepEqual(await saveShared(ask, 5, SHAPE, [HALL, BATH]), { kind: 'done' });
-  assert.deepEqual(sent, [followCommand(2, 5, new Map([[3, 22]])), sharedWeekCommand(5, SHAPE)]);
+  assert.deepEqual(sent, [levelsCommand(2, new Map([[3, 22]])), sharedWeekCommand(5, SHAPE)]);
 });
 
 test('where a room was not given its temperature, the shared week is not changed', async () => {
-  const { ask, sent } = root(new Map(), (command) => command.type === 'follow');
+  const { ask, sent } = root(new Map(), (command) => command.type === 'levels');
   assert.equal((await saveShared(ask, 5, SHAPE, [HALL])).kind, 'refused');
   const silent = root(new Map(), (command) => command.type === 'read_week');
   assert.equal((await saveShared(silent.ask, 5, SHAPE, [HALL])).kind, 'refused');
@@ -122,15 +125,15 @@ test('where a room was not given its temperature, the shared week is not changed
 
 test('a level is set in every room within its limits, up to the first that does not take it', async () => {
   const { ask, sent } = root(new Map());
-  assert.deepEqual(await setInAll(ask, 5, 1, 18, [HALL, BATH]), { outcome: { kind: 'done' }, room: null });
-  await setInAll(ask, 5, 0, 21.5, [HALL]);
+  assert.deepEqual(await setInAll(ask, 1, 18, [HALL, BATH]), { outcome: { kind: 'done' }, room: null });
+  await setInAll(ask, 0, 21.5, [HALL]);
   assert.deepEqual(sent, [
-    followCommand(1, 5, new Map([[1, 18]])),
-    followCommand(2, 5, new Map([[1, 22]])),
+    { type: 'levels', zone: 1, level_1: 18 },
+    { type: 'levels', zone: 2, level_1: 22 },
     { type: 'normal', zone: 1, value: 21.5 },
   ]);
   const refusing = root(new Map(), (command) => 'zone' in command && command.zone === 1);
-  assert.equal((await setInAll(refusing.ask, 5, 1, 18, [HALL, BATH])).room, HALL);
+  assert.equal((await setInAll(refusing.ask, 1, 18, [HALL, BATH])).room, HALL);
   assert.deepEqual(refusing.sent, []);
 });
 

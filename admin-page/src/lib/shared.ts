@@ -107,10 +107,18 @@ export function followCommand(
   at: number | null,
   levels: ReadonlyMap<number, number | null> = new Map(),
 ): Command {
-  const given: Partial<Record<LevelMember, number | null>> = Object.fromEntries(
-    [...levels].map(([level, value]) => [`level_${level}`, value]),
-  );
-  return { type: 'follow', zone, week: at, ...given };
+  return { type: 'follow', zone, week: at, ...members(levels) };
+}
+
+/** The message that sets the temperatures of `levels` in zone `zone`, as `followCommand` does, and leaves it on the
+ * week it has: one that has stopped following since this page was told is not put back. */
+export function levelsCommand(zone: number, levels: ReadonlyMap<number, number | null>): Command {
+  return { type: 'levels', zone, ...members(levels) };
+}
+
+/** `levels` as the members of a message. */
+function members(levels: ReadonlyMap<number, number | null>): Partial<Record<LevelMember, number | null>> {
+  return Object.fromEntries([...levels].map(([level, value]) => [`level_${level}`, value]));
 }
 
 /** The levels whose temperature in `to` is another than in `from`. */
@@ -147,7 +155,17 @@ export function levelsFor(shape: Shape, own: Week, room: Pick<Zone, 'normal' | '
   });
 }
 
-/** What a room that begins to follow a week is given: `levels`, and every other one it has out of use. */
+/** The levels of a room whose week is `own` that `shape` does not have: they go as the room begins to follow it. Kept,
+ * one would come into force unasked once the shared week has a level of that number. */
+export function leaving(shape: Shape, own: Week): { level: number; value: number }[] {
+  const wanted = levelsOf(shape);
+  return levelsInUse(own).flatMap((level) => {
+    const value = levelValue(own, level);
+    return wanted.includes(level) || value === null ? [] : [{ level, value }];
+  });
+}
+
+/** What a room that begins to follow a week is given: `levels`, and every other one it has out of use (`leaving`). */
 export function joined(levels: readonly Pick<RoomLevel, 'level' | 'value'>[], own: Week): Map<number, number | null> {
   return new Map<number, number | null>([
     ...levelsInUse(own).map((level) => [level, null] as const),
@@ -169,7 +187,7 @@ export async function saveShared(ask: Ask, at: number, week: SharedShape, rooms:
       if (own === null) return { kind: 'lost' };
       const missing = levelsFor(week, own, room).filter(({ had }) => !had);
       if (missing.length === 0) continue;
-      const given = await ask(followCommand(room.zone, at, new Map(missing.map(({ level, value }) => [level, value]))));
+      const given = await ask(levelsCommand(room.zone, new Map(missing.map(({ level, value }) => [level, value]))));
       if (given.kind !== 'done') return given;
     }
   }
@@ -177,13 +195,12 @@ export async function saveShared(ask: Ask, at: number, week: SharedShape, rooms:
 }
 
 /**
- * Set `level`, Normal or another, to `value` °C in each of `rooms`, which follow the week at `at`, one after another
- * and within its limits: written to each, and nothing they share after. The first that is not done ends it and is
+ * Set `level`, Normal or another, to `value` °C in each of `rooms`, which follow one week, one after another and
+ * within its limits: written to each, and nothing they share after. The first that is not done ends it and is
  * told, with its room.
  */
 export async function setInAll(
   ask: Ask,
-  at: number,
   level: number,
   value: number,
   rooms: readonly Zone[],
@@ -192,7 +209,7 @@ export async function setInAll(
     const { zone } = room;
     const within = Math.min(room.max, Math.max(room.min, value));
     const outcome = await ask(
-      level === NORMAL ? { type: 'normal', zone, value: within } : followCommand(zone, at, new Map([[level, within]])),
+      level === NORMAL ? { type: 'normal', zone, value: within } : levelsCommand(zone, new Map([[level, within]])),
     );
     if (outcome.kind !== 'done') return { outcome, room };
   }

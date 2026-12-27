@@ -255,9 +255,10 @@ export function stepsTo(held: Config, wanted: Config): Step[] {
   const zoneIn = (config: Config, number: number) =>
     config.zones.find((zone) => zone.number === number) ?? noZone(number);
   const numbers = Array.from({ length: ZONES }, (_, number) => number);
-  // The rooms that are to follow none let go first: a shared week that changes changes theirs no more.
+  // The rooms that are to follow none or another let go first: a shared week that changes changes theirs no more.
   for (const number of numbers) {
-    if (placeOf(had, number) === null || placeOf(shared, number) !== null) continue;
+    const before = placeOf(had, number);
+    if (before === null || before === placeOf(shared, number)) continue;
     steps.push({ what: `${called(zoneIn(held, number))}’s week`, command: followCommand(number, null) });
   }
   for (let at = 0; at < SHARED_WEEKS; at += 1) {

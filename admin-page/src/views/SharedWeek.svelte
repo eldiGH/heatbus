@@ -137,7 +137,7 @@
   async function setAll() {
     setting = true;
     failed = null;
-    const { outcome, room } = await setInAll(ask, at, picked, value, rooms);
+    const { outcome, room } = await setInAll(ask, picked, value, rooms);
     setting = false;
     if (outcome.kind === 'done') wanted = null;
     else failed = `Not set in ${room ? zoneName(room) : 'a room'} and those after it. ${outcomeWords(outcome)}`;

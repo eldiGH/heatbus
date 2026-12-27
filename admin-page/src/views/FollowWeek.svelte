@@ -6,9 +6,19 @@
   import { onDestroy } from 'svelte';
 
   import { Act, type Command, type Outcome, after, outcomeWords } from '../lib/control.ts';
+  import { degrees } from '../lib/format.ts';
   import type { Zone } from '../lib/messages.ts';
   import { href } from '../lib/route.ts';
-  import { type SharedShape, followCommand, followed, joined, levelsFor, roomsWords, shapeOf } from '../lib/shared.ts';
+  import {
+    type SharedShape,
+    followCommand,
+    followed,
+    joined,
+    leaving,
+    levelsFor,
+    roomsWords,
+    shapeOf,
+  } from '../lib/shared.ts';
   import type { House } from '../lib/tree.ts';
   import { type Week, levelColour } from '../lib/week.ts';
   import { hasPeriods } from '../lib/weekcopy.ts';
@@ -76,6 +86,9 @@
       value: changed[level.level] ?? level.value,
     })),
   );
+
+  /** The levels the room has and that week does not. */
+  let gone = $derived(shape ? leaving(shape, own) : []);
 
   /** Following one, or none, until the feed shows it. */
   const act = new Act<number>(after);
@@ -163,6 +176,12 @@
               {/each}
             </ul>
           {/if}
+          {#each gone as { level, value } (level)}
+            <p class="hint gone">
+              <span class="swatch still" style:--level={levelColour(level)} aria-hidden="true"></span>
+              <span>“{next.name}” has no level {level}: this room’s {degrees(value)} for it goes.</span>
+            </p>
+          {/each}
         {:else if unread}
           <p class="failed" role="alert">{unread}</p>
         {:else}
@@ -235,6 +254,11 @@
     flex-wrap: wrap;
     gap: 6px 10px;
     font-size: 13.5px;
+  }
+  .gone {
+    display: flex;
+    align-items: center;
+    gap: 10px;
   }
   .buttons {
     display: flex;

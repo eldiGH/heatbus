@@ -573,6 +573,9 @@ pub enum Asked {
     /// Zone `k` following the message's shared week, or none, with the
     /// levels it has.
     Follow(usize),
+    /// Those of zone `k`'s levels beside Normal that the message has,
+    /// whatever week the zone has.
+    Levels(usize),
     /// Shared week `i`'s shape, in the result.
     ReadSharedWeek(usize),
     /// Shared week `i` set to the message's name and shape.
@@ -673,6 +676,11 @@ fn levels_in(text: &str) -> Option<LevelChanges> {
         };
     }
     Some(levels)
+}
+
+/// What the `levels` message `text` asks: the levels it has, at least one.
+fn some_levels_in(text: &str) -> Option<LevelChanges> {
+    levels_in(text.trim()).filter(|levels| levels.iter().any(Option::is_some))
 }
 
 /// The shared week that `value` numbers, if there can be one.
@@ -1190,6 +1198,7 @@ fn check(asked: Asked, message: &[u8], c: &mut Coordinator, ports: &[Port]) -> R
         Asked::Week(_) => week(text).is_some(),
         // The week may be one that the restore brings first.
         Asked::Follow(_) => follow_in(text).is_some(),
+        Asked::Levels(_) => some_levels_in(text).is_some(),
         Asked::SharedWeek(_) => shared_week_in(text).is_some(),
         Asked::Layout => layout_in(text).is_some(),
         Asked::Ntp => text_in::<NTP_BYTES>(message, "server").is_some(),
@@ -1242,7 +1251,7 @@ fn asked(text: &str) -> Result<Asked, Refused> {
                 _ => Err(Refused::Payload),
             };
         }
-        "setpoint" | "hold" | "end_hold" | "normal" | "read_week" | "week" | "follow" | "read_zone"
+        "setpoint" | "hold" | "end_hold" | "normal" | "read_week" | "week" | "follow" | "levels" | "read_zone"
         | "zone_settings" => {}
         _ => return Err(Refused::Topic),
     }
@@ -1252,6 +1261,7 @@ fn asked(text: &str) -> Result<Asked, Refused> {
         "read_week" => return Ok(Asked::ReadWeek(k)),
         "week" => return Ok(Asked::Week(k)),
         "follow" => return Ok(Asked::Follow(k)),
+        "levels" => return Ok(Asked::Levels(k)),
         "read_zone" => return Ok(Asked::ReadZone(k)),
         "zone_settings" => return Ok(Asked::ZoneSettings(k)),
         "setpoint" => Command::Setpoint(k, ZoneCommand::Set(value()?)),
@@ -1295,6 +1305,10 @@ pub fn carry_out<'a>(
         Asked::Follow(k) => {
             let (week, levels) = core::str::from_utf8(message).ok().and_then(follow_in).ok_or(Refused::Payload)?;
             done(c.follow_week(k, week, &levels, By::Page), Refused::Payload)
+        }
+        Asked::Levels(k) => {
+            let levels = core::str::from_utf8(message).ok().and_then(some_levels_in).ok_or(Refused::Payload)?;
+            done(c.set_levels(k, &levels, By::Page), Refused::Zone)
         }
         Asked::ReadSharedWeek(i) => {
             c.config().shared_weeks.get(i).map(|_| Answer::SharedWeek(i)).ok_or(Refused::Payload)
@@ -1681,12 +1695,22 @@ mod tests {
         assert_eq!((zone.week, zone.others[1]), (week, Some(DeciCelsius(185))));
         assert_eq!(sent(&mut c, r#"{"type":"follow","id":4,"zone":1,"week":null}"#), Value::Null);
         assert_eq!(told_weeks(&c)[2]["rooms"], json!([4]));
+        // A level's temperature leaves a room on the week it has, a shared one or its own.
+        for k in [1, 4] {
+            let set = format!(r#"{{"type":"levels","id":4,"zone":{k},"level_2":19.5}}"#);
+            assert_eq!(sent(&mut c, &set), Value::Null);
+            assert_eq!((c.config().zones[k].week, c.config().zones[k].others[1]), (week, Some(DeciCelsius(195))));
+        }
+        assert_eq!(told_weeks(&c)[2]["rooms"], json!([4]));
+        let zone = c.config().zones[4];
         let nameless = base64_of(&[0; NAME_BYTES]);
         for bad in [
             r#""type":"follow","zone":4"#.to_owned(),
             r#""type":"follow","zone":4,"week":8"#.to_owned(),
             r#""type":"follow","zone":4,"week":5"#.to_owned(),
             r#""type":"follow","zone":4,"week":2,"level_1":4.9"#.to_owned(),
+            r#""type":"levels","zone":4"#.to_owned(),
+            r#""type":"levels","zone":4,"level_1":4.9"#.to_owned(),
             r#""type":"read_shared_week","week":5"#.to_owned(),
             r#""type":"shared_week","week":8"#.to_owned(),
             format!(r#""type":"shared_week","week":2,"name":"{name}""#),

@@ -707,11 +707,11 @@ pub fn restore(
 }
 
 /// Make the weeks that rooms share `wanted`'s where the coordinator holds
-/// `held`, the zones that are to follow none let go first: a week that
-/// changes changes theirs no more.
+/// `held`, the zones that are to follow none or another let go first: a week
+/// that changes changes theirs no more.
 fn restore_shared_weeks(net: &mut Network, wanted: &SharedWeeksPage, held: &SharedWeeksPage) -> Result<()> {
     for ((k, wanted), held) in (0u16..).zip(wanted.follows).zip(held.follows) {
-        if wanted.is_none() && held.is_some() {
+        if held.is_some() && wanted != held {
             net.follow_week(k, None)?;
         }
     }

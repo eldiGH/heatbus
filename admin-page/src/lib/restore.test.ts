@@ -457,6 +457,22 @@ test('weeks that rooms share are restored with their rooms, whatever the root he
   }
 });
 
+test('a room whose shared week changes place lets go before the weeks change', () => {
+  const held = sharing();
+  const [a, b] = held.shared ?? [];
+  assert.ok(a && b);
+  const swapped = [
+    { ...b, at: 0 },
+    { ...a, at: 1 },
+  ];
+  const commands = stepsTo(held, { ...held, shared: swapped }).map(({ command }) => command);
+  const first = commands.findIndex(({ type }) => type === 'shared_week');
+  assert.deepEqual(
+    commands.slice(0, first),
+    [2, 5, 6].map((zone) => followCommand(zone, null)),
+  );
+});
+
 test('the same shared weeks keep their places, and only what a room has otherwise is sent', () => {
   const held = sharing();
   const wanted = config(writeBackup(held));

@@ -36,6 +36,8 @@ export type Command =
   | ({ type: 'week'; zone: number; cells: string } & Partial<Record<LevelMember, number>>)
   /** Have the zone follow the shared week at that place, or none, with the levels given (`lib/shared.ts`). */
   | ({ type: 'follow'; zone: number; week: number | null } & Partial<Record<LevelMember, number | null>>)
+  /** Set the levels given, `null` to take one out of use, whatever week the zone has. */
+  | ({ type: 'levels'; zone: number } & Partial<Record<LevelMember, number | null>>)
   /** The shared week at a place: the result carries its `cells`; and set it, its name in base64, or, with a name of
    * none and no `cells`, take it away. */
   | { type: 'read_shared_week'; week: number }
