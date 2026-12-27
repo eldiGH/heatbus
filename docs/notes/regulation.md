@@ -180,6 +180,8 @@ Now (`heatbus_node::owed`, a proposal; no register, nothing on the wire):
 
 **Found on the way:** a normal temperature written over the bus (`heatbus zone`, a parent's write) did not note where Normal was changed from, as the page's and MQTT's do, so a room's page went on telling the change before it. Every write of the configuration notes it in one place now (`settings::Checked::keep`).
 
+**On the bench (27.12.2026, release 0.242;** a root, a coordinator below it, a room unit below that**):** the child deafened through its probe, a zone's normal temperature set at the root and the root restarted, then the child let hear again. On 0.241 the root came back with the child's older 19.0 °C in place of the 20.0 set; on 0.242 the 20.5 set stood, and still did after both restarted. (A change followed at once by `cmd = reboot`, the child hearing, went down in time on 0.241 too in the one try made.) A press of the unit's bench knob was on the root within 8 s, and stood through its restart. Core 0's stack: 15,944 and 16,032 of 35,820 B never used, its statics 1.5 KB smaller than 0.241's. Not tried there: the refused write, and a clock change.
+
 Tested on the host: `a_change_made_just_before_the_parent_restarts_goes_down_after` (at every 100 ms of its way down, the zone through its stored form), `a_change_made_while_the_child_is_out_of_reach_goes_down_once_it_is_back`, `a_change_whose_write_was_refused_is_not_taken_back_from_the_child`.
 
 ## The room's limits and the wall's range; a change that goes back (levels' task 6, built 27.12.2026)
