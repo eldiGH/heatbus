@@ -77,7 +77,8 @@ pub struct Append<const SLOT: usize> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Recovered<'a> {
     /// The newest record's payload, in the buffer it was read into; `None`
-    /// where no record holds.
+    /// where no record holds, or where that one, read again after the
+    /// others, was no longer there.
     pub payload: Option<&'a [u8]>,
     /// The newest record's sequence number, 0 without one.
     pub seq: u32,
@@ -158,7 +159,7 @@ impl<const SECTOR: usize, const SLOT: usize> Journal<SECTOR, SLOT> {
         // Other slots were read over it since.
         let payload = offset.and_then(|at| {
             read(at, slot);
-            record(slot).map(|(_, payload)| payload)
+            record(slot).filter(|&(seq, _)| seq == journal.seq).map(|(_, payload)| payload)
         });
         (journal, Recovered { payload, seq: journal.seq, torn, offset })
     }
@@ -466,6 +467,23 @@ mod tests {
         assert_eq!((a.erase, a.offset), (Some(0), 0));
         assert!(flash.apply(&a));
         assert_eq!(newest(&flash.recover().1).as_deref(), Some(&b"fresh"[..]));
+    }
+
+    #[test]
+    fn a_record_that_reads_back_as_another_gives_no_payload() {
+        let mut flash = Flash::new();
+        let (mut j, _) = flash.recover();
+        assert!(flash.save(&mut j, b"first") && flash.save(&mut j, b"second"));
+        // After the scan of every slot, the second read of the newest one
+        // finds the first record.
+        let (mut reads, mut slot) = (0, [0; SLOT]);
+        let read = |at: u32, out: &mut [u8]| {
+            let at = if reads < 2 * SLOTS { at as usize } else { 0 };
+            reads += 1;
+            out.copy_from_slice(&flash.bytes[at..at + SLOT]);
+        };
+        let (_, r) = J::recover(read, &mut slot);
+        assert_eq!((r.payload, r.seq), (None, 2));
     }
 
     #[test]
