@@ -209,6 +209,7 @@ What is shared is a week's shape, which level applies when; the levels' temperat
 - **Taking a shared week away** leaves its rooms the week they have, as their own.
 - **At a start** every follower takes its week's shape, which heals a power cut between the two saves. The other side of it: where a root goes back to an older release, a follower's week is changed there, and the root is updated again, the shared shape comes back over that change.
 - **On the bus:** `shared_week` (0x0E00) chooses one, 0x0E01–0x0E60 are its name and its shape, 0x0E80–0x0EAF each zone's, 0 for none, else 1–8. A name of zeros with a shape of zeros takes it away. In `docs/registers.md`, provisional in 1.1.
+- **On the bench (27.12.2026, release 0.240),** on every device 2 min 41 s after the PC began, the configuration unchanged but for the two weeks new in it. From K1's page a room with its unit below K2 and one whose unit is absent followed "Nights"; a level painted into the evening then running was the unit's 19.0 °C, and 19.5 °C set in both rooms at once its 19.5. A press of the unit's bench knob made the level 20.0 in its room alone, which went on following, as both did after K1 restarted. "Nights" taken away left both rooms its days as their own. `heatbus restore` brought back the state with two rooms following, then the one before the tests, a backup equal each time. Core 0's stack: 14,440 (K1) and 14,528 (K2) of 34,316 B never used, some 1.7 KB less than on 0.238, which the pool takes.
 
 ## Setpoint limits
 
