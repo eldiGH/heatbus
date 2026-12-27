@@ -31,7 +31,7 @@ These are the bench defaults; the room unit's board will decide the real pins. U
 | GND (13) | ground | GND |
 | GP15 (20) | bench knob | a push button to GND (18), optional |
 
-The bench knob raises the setpoint by 0.5 °C per press, as a turn of the encoder would, and wraps from `setpoint_max` back to `setpoint_min`. It is debounced, so a jumper wire touched to GND also works. Bench step 3 uses it to move `change_counter` (`firmware/coordinator/README.md`).
+The bench knob raises the setpoint by 0.5 °C per press, as a turn of the encoder would, a running hold keeping its end, and wraps from the top of the wall's range (`wall_max`, or `setpoint_max` where that is not set) back to its bottom. It is debounced, so a jumper wire touched to GND also works. Bench step 3 uses it to move `change_counter` (`firmware/coordinator/README.md`).
 
 The 4777's pin labels were not checked against the board: match them by function. Its SP3485 is a 3.3 V part, so do not power it from VBUS or VSYS.
 

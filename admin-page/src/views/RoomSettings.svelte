@@ -98,7 +98,7 @@
         <div class="group-name" id="wall-{zone.zone}">At the wall</div>
         <p class="hint">What becomes of a temperature set on the room unit.</p>
         <label class="setting">
-          <span>A change there</span>
+          <span>A change</span>
           <select
             class="input"
             disabled={locked}

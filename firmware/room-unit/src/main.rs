@@ -51,6 +51,7 @@ use embassy_sync::signal::Signal;
 use embassy_time::Timer;
 use heatbus_node::baud;
 use heatbus_node::errors::Condition;
+use heatbus_node::room_unit::interaction;
 use heatbus_node::room_unit::{Config, Readings, RoomUnit};
 use heatbus_protocol::rtu::MAX_ADU;
 use heatbus_protocol::units::DeciCelsius;
@@ -94,7 +95,7 @@ const CONFIG: Config = Config {
 };
 
 /// One press of the bench knob: 0.5 °C.
-const KNOB_STEP: i16 = 5;
+const KNOB_STEP: DeciCelsius = DeciCelsius(5);
 /// The Pico 2's flash, as `memory.x` has it.
 const FLASH_SIZE: usize = 4 * 1024 * 1024;
 
@@ -221,17 +222,14 @@ fn measure(unit: &mut RoomUnit, sensed: &sensors::Update, temp_mcu: Option<i16>)
     unit.set_condition(Condition::SensorFault, sensed.fault);
 }
 
-/// A press of the bench knob: the setpoint up by [`KNOB_STEP`], from the
-/// top of the wall's range back to its bottom, and into it from below.
+/// A press of the bench knob, which stands in for the ring.
 fn knob_pressed(unit: &mut RoomUnit) {
+    interaction::button_knob(unit, KNOB_STEP);
     let setpoint = unit.setpoint();
-    let (low, high) = setpoint.policy().wall();
-    let up = DeciCelsius(setpoint.effective().0 + KNOB_STEP);
-    let applied = unit.apply_local(if up > high { low } else { up });
     info!(
         "bench knob: {} ({=str})",
-        Display2Format(&ru::SETPOINT_EFFECTIVE.display(u32::from(applied.value.0.cast_unsigned()))),
-        if applied.hold { "hold" } else { "baseline" }
+        Display2Format(&ru::SETPOINT_EFFECTIVE.display(u32::from(setpoint.effective().0.cast_unsigned()))),
+        if setpoint.hold_active() { "hold" } else { "baseline" }
     );
 }
 

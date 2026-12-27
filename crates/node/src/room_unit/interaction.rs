@@ -644,6 +644,16 @@ fn confirm(unit: &mut RoomUnit, value: DeciCelsius) {
     }
 }
 
+/// A press of a knob on a unit without the glass, a button in the ring's
+/// place: the setpoint up by `step`, from the top of the wall's range back
+/// to its bottom, applied at once as a press in ADJUST applies it.
+pub fn button_knob(unit: &mut RoomUnit, step: DeciCelsius) {
+    let policy = unit.setpoint().policy();
+    let from = unit.setpoint().effective();
+    let up = policy.turned(from, step);
+    confirm(unit, if up == from { policy.wall().0 } else { up });
+}
+
 /// Applies DURATION's `value` for `span`: held that long, or kept for good.
 /// If ∞ stopped being offered while DURATION was open, or changes now go
 /// back, the value is applied as ADJUST applies it. A hold of the baseline
@@ -682,6 +692,27 @@ mod tests {
     use crate::room_unit::tests::{read, unit, write};
     use heatbus_control::time;
     use heatbus_registers::{Reg, room_unit as ru};
+
+    #[test]
+    fn a_button_knob_steps_through_the_walls_range_and_keeps_a_holds_end() {
+        let mut u = unit();
+        write(&mut u, ru::WALL_MIN.addr, &[220, 230]).unwrap();
+        write(&mut u, ru::SETPOINT_BASELINE.addr, &[222]).unwrap();
+        let press = |u: &mut RoomUnit| {
+            button_knob(u, DeciCelsius(5));
+            (reg(u, ru::SETPOINT_EFFECTIVE), u.setpoint().remaining_s())
+        };
+        assert_eq!([press(&mut u), press(&mut u), press(&mut u)], [(227, 0), (230, 0), (220, 0)]);
+        // A trip's 18 °C: into the range, until its end.
+        write(&mut u, ru::SETPOINT_OVERRIDE.addr, &[180, 3_600]).unwrap();
+        assert_eq!(press(&mut u), (220, 0), "the level's own temperature ends it");
+        write(&mut u, ru::SETPOINT_BASELINE.addr, &[225]).unwrap();
+        write(&mut u, ru::SETPOINT_OVERRIDE.addr, &[180, 3_600]).unwrap();
+        assert_eq!([press(&mut u), press(&mut u)], [(220, 3_600), (225, 0)]);
+        // And from above it, to its bottom.
+        write(&mut u, ru::SETPOINT_OVERRIDE.addr, &[280, 3_600]).unwrap();
+        assert_eq!(press(&mut u), (220, 3_600));
+    }
 
     /// One register, read over the wire as the coordinator reads it.
     fn reg(u: &mut RoomUnit, r: Reg) -> u16 {
