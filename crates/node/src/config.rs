@@ -1288,12 +1288,12 @@ mod tests {
         let long = Name::of("abcdefghijklmnopqrstuvwx").unwrap();
         let mut names = Names::DEFAULT;
         names.set(Path::HERE, long).unwrap();
-        let mut lengths = Lengths::NONE;
+        let (mut lengths, mut keeping) = (Lengths::NONE, crate::lengths::Keeping::NEW);
         for i in 0..crate::names::BOARDS {
             let i = u8::try_from(i).unwrap();
             let path = Path::from_hops(&[1 + i % 4, 1 + i / 4]).unwrap();
             names.set(path, long).unwrap();
-            lengths.set(path, 350).unwrap();
+            keeping.give(&mut lengths, path, 350).unwrap();
         }
         let own = Own {
             ports: Ports::from_words([PortMode::RoomUnit.raw(); PORTS], Set::first(PORTS)).unwrap(),

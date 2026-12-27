@@ -20,8 +20,8 @@
 //! set is not taken for "none", which a board that lost its settings shows
 //! too; only a reset given from above is kept as that.
 //!
-//! The contract: the caller calls [`Lengths::set`] and [`Keeping::ask`] for
-//! a length given, and [`Keeping::step`] for each coordinator below that
+//! The contract: the caller calls [`Keeping::give`] for a length given, and
+//! [`Keeping::step`] for each coordinator below that
 //! answers, outside safe mode, with what it shows; it stores [`Lengths`]
 //! where they changed, and passes on what `step` returns.
 
@@ -63,11 +63,14 @@ impl Lengths {
 
     /// Keep `length` for the coordinator at `path`: its place, and whether
     /// that changed anything. With no room left one that was reset makes
-    /// way: its board shows none set, as one never given a length does.
-    pub fn set(&mut self, path: Path, length: u16) -> Result<(usize, bool), Full> {
-        let kept = self.0.iter().position(|e| e.is_some_and(|(p, _)| p == path));
-        let free = kept.or_else(|| self.0.iter().position(Option::is_none));
-        let i = free.or_else(|| self.0.iter().position(|e| e.is_some_and(|(_, l)| l == na::U16))).ok_or(Full)?;
+    /// way, but for those `on_their_way` to their boards, bit i for place i:
+    /// its board shows none set, as one never given a length does.
+    fn set(&mut self, path: Path, length: u16, on_their_way: u16) -> Result<(usize, bool), Full> {
+        let place = |of: &dyn Fn(usize, Option<(Path, u16)>) -> bool| (0..BOARDS).find(|&i| of(i, self.0[i]));
+        let i = place(&|_, e| e.is_some_and(|(p, _)| p == path))
+            .or_else(|| place(&|_, e| e.is_none()))
+            .or_else(|| place(&|i, e| e.is_some_and(|(_, l)| l == na::U16) && on_their_way & 1 << i == 0))
+            .ok_or(Full)?;
         let entry = Some((path, length));
         Ok((i, core::mem::replace(&mut self.0[i], entry) != entry))
     }
@@ -136,10 +139,21 @@ impl Keeping {
     /// Nothing written yet.
     pub const NEW: Keeping = Keeping { asked: 0, written_ms: [None; BOARDS] };
 
-    /// The length in place `i` was given: it goes down with the next
-    /// [`Keeping::step`] of its board.
-    pub const fn ask(&mut self, i: usize) {
+    /// Keep `length` in `lengths` for the coordinator at `path`: whether that
+    /// changed anything. It goes down with the next [`Keeping::step`] of its
+    /// board.
+    pub fn give(&mut self, lengths: &mut Lengths, path: Path, length: u16) -> Result<bool, Full> {
+        let (i, changed) = lengths.set(path, length, self.on_their_way())?;
         self.asked |= 1 << i;
+        Ok(changed)
+    }
+
+    /// The places whose lengths their boards do not show yet, as far as is
+    /// known since the start. No other's has anything here, so a place that
+    /// changes hands brings nothing along.
+    fn on_their_way(&self) -> u16 {
+        let written = self.written_ms.iter().enumerate().filter(|(_, at)| at.is_some());
+        written.fold(self.asked, |places, (i, _)| places | 1 << i)
     }
 
     /// The coordinator at `path` shows `shown` at `now_ms`, "not available"
@@ -150,7 +164,7 @@ impl Keeping {
             lengths.0.iter().enumerate().find_map(|(i, e)| e.filter(|(p, _)| *p == path).map(|(_, l)| (i, l)))
         else {
             // Full, it stays the board's alone.
-            let taken = shown != na::U16 && lengths.set(path, shown).is_ok();
+            let taken = shown != na::U16 && lengths.set(path, shown, self.on_their_way()).is_ok();
             return if taken { Step::Taken } else { Step::Nothing };
         };
         let asked = self.asked & 1 << i != 0;
@@ -186,9 +200,7 @@ mod tests {
         let (mut lengths, mut keeping) = (Lengths::NONE, Keeping::NEW);
         let k2 = path(&[1]);
         assert_eq!(keeping.step(&mut lengths, k2, na::U16, 0), Step::Nothing, "neither knows one");
-        let (i, changed) = lengths.set(k2, 305).unwrap();
-        assert!(changed);
-        keeping.ask(i);
+        assert_eq!(keeping.give(&mut lengths, k2, 305), Ok(true));
         assert_eq!(keeping.step(&mut lengths, k2, na::U16, 1_000), Step::Write(305));
         assert_eq!(keeping.step(&mut lengths, k2, na::U16, 1_100), Step::Write(305), "until it was passed on");
         keeping.written(&lengths, k2, 1_100);
@@ -200,9 +212,9 @@ mod tests {
         assert_eq!(keeping.step(&mut lengths, k2, na::U16, 40_100), Step::Write(305));
         // Given back while the board still shows the one before the last.
         keeping.written(&lengths, k2, 40_100);
-        keeping.ask(lengths.set(k2, na::U16).unwrap().0);
+        assert_eq!(keeping.give(&mut lengths, k2, na::U16), Ok(true));
         assert_eq!(keeping.step(&mut lengths, k2, na::U16, 40_200), Step::Write(na::U16), "what it shows is old");
-        assert_eq!(lengths.set(k2, na::U16), Ok((i, false)), "as it was: nothing to store");
+        assert_eq!(keeping.give(&mut lengths, k2, na::U16), Ok(false), "as it was: nothing to store");
     }
 
     #[test]
@@ -211,7 +223,7 @@ mod tests {
         assert_eq!(keeping.step(&mut lengths, path(&[1]), 120, 0), Step::Taken);
         assert_eq!(keeping.step(&mut lengths, path(&[1]), 120, 0), Step::Nothing);
         assert_eq!(keeping.step(&mut lengths, path(&[2]), 0, 0), Step::Taken, "0 set is a length like any other");
-        lengths.set(path(&[1]), na::U16).unwrap();
+        keeping.give(&mut lengths, path(&[1]), na::U16).unwrap();
         assert_eq!(keeping.step(&mut lengths, path(&[1]), 120, 0), Step::Write(na::U16), "not taken again");
     }
 
@@ -220,20 +232,38 @@ mod tests {
         let (mut lengths, mut keeping) = (Lengths::NONE, Keeping::NEW);
         for i in 0..BOARDS {
             let hop = u8::try_from(i + 1).unwrap();
-            lengths.set(if hop > 15 { path(&[1, 1]) } else { path(&[hop]) }, 100).unwrap();
+            lengths.set(if hop > 15 { path(&[1, 1]) } else { path(&[hop]) }, 100, 0).unwrap();
         }
-        assert_eq!(lengths.set(path(&[2, 1]), 50), Err(Full));
+        assert_eq!(lengths.set(path(&[2, 1]), 50, 0), Err(Full));
         assert_eq!(keeping.step(&mut lengths, path(&[2, 1]), 50, 0), Step::Nothing);
-        lengths.set(path(&[7]), na::U16).unwrap();
-        assert_eq!(lengths.set(path(&[2, 1]), 50), Ok((6, true)));
+        lengths.set(path(&[7]), na::U16, 0).unwrap();
+        assert_eq!(lengths.set(path(&[2, 1]), 50, 0), Ok((6, true)));
         assert_eq!((lengths.of(path(&[7])), lengths.of(path(&[2, 1]))), (None, Some(50)));
+    }
+
+    /// The review of 27.12.2026: a reset its silent board had not heard of
+    /// was lost with its place, and the board's old length taken back.
+    #[test]
+    fn a_reset_still_on_its_way_keeps_its_place() {
+        let (mut lengths, mut keeping) = (Lengths::NONE, Keeping::NEW);
+        for hop in 1..=15 {
+            keeping.give(&mut lengths, path(&[hop]), 100).unwrap();
+        }
+        keeping.give(&mut lengths, path(&[1, 1]), na::U16).unwrap();
+        assert_eq!(keeping.give(&mut lengths, path(&[2, 1]), 50), Err(Full), "not passed on yet");
+        assert_eq!(keeping.step(&mut lengths, path(&[2, 1]), 50, 0), Step::Nothing);
+        keeping.written(&lengths, path(&[1, 1]), 1_000);
+        assert_eq!(keeping.give(&mut lengths, path(&[2, 1]), 50), Err(Full), "not shown yet");
+        assert_eq!(keeping.step(&mut lengths, path(&[1, 1]), na::U16, 2_000), Step::Nothing);
+        assert_eq!(keeping.give(&mut lengths, path(&[2, 1]), 50), Ok(true));
+        assert_eq!(keeping.step(&mut lengths, path(&[2, 1]), na::U16, 2_100), Step::Write(50), "at once");
     }
 
     #[test]
     fn lengths_are_read_back_as_stored_and_only_valid_ones_are_taken() {
         let mut lengths = Lengths::NONE;
-        lengths.set(path(&[3]), 425).unwrap();
-        lengths.set(path(&[3, 1]), na::U16).unwrap();
+        lengths.set(path(&[3]), 425, 0).unwrap();
+        lengths.set(path(&[3, 1]), na::U16, 0).unwrap();
         let mut buf = [0; 256];
         let mut w = Writer::new(&mut buf).unwrap();
         lengths.encode(&mut w).unwrap();

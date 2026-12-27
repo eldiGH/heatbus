@@ -1059,10 +1059,10 @@ impl Coordinator {
     /// where there is no room. A board's least open pipe length is kept here
     /// too ([`crate::lengths`]), where there is room for it.
     fn pass_board(&mut self, setting: BoardSetting) -> bool {
-        let kept = setting.length().and_then(|length| self.config.lengths.set(setting.board, length).ok());
+        let length = setting.length();
+        let kept = length.and_then(|l| self.lengths_keeping.give(&mut self.config.lengths, setting.board, l).ok());
         let taken = match kept {
-            Some((place, changed)) => {
-                self.lengths_keeping.ask(place);
+            Some(changed) => {
                 if changed {
                     self.changes = self.changes.union(Changes::OWN);
                 }
@@ -3492,7 +3492,8 @@ pub(crate) mod tests {
         // K2 comes from elsewhere, and keeps another for its port 1.
         let mut brought = *chain[1].0.config();
         brought.lengths = crate::lengths::Lengths::NONE;
-        brought.lengths.set(Path::from_hops(&[1]).unwrap(), 70).unwrap();
+        let mut keeping = Keeping::NEW;
+        keeping.give(&mut brought.lengths, Path::from_hops(&[1]).unwrap(), 70).unwrap();
         chain[1].0 = Coordinator::new(&BOARD, brought);
         run_chain(&mut chain, 40_000, 160_000);
         assert_eq!(chain[2].0.config().manifold, SET_305);
