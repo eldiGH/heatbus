@@ -33,6 +33,17 @@ export function stepped(value, direction, min, max) {
   return Math.min(max, Math.max(min, next * STEP));
 }
 
+/**
+ * Why the zone heats to what it does. A zone has no modes: outside a hold, what applies is its normal temperature
+ * or another of its week's levels. It goes by the values Home Assistant reports, never by one just pressed here,
+ * which would differ from the other for the second its command takes. Nothing where either is unknown.
+ */
+export function reason(held, now, normal) {
+  if (held) return "held";
+  if (now === null || normal === null) return "";
+  return now === normal ? "the normal temperature" : "by its week";
+}
+
 /** When the hold ends, in words: the time, with the day where it is not today; null while none runs. */
 export function holdEnd(state, now, language) {
   const end = new Date(state ?? NaN);
@@ -206,9 +217,7 @@ class HeatbusThermostatCard extends (globalThis.HTMLElement ?? class {}) {
       ? climate ? "no connection" : "no such entity"
       : [room === null ? null : degrees(room), humidity === null ? null : `${Math.round(humidity)} %`].filter(Boolean).join(" · ");
     $("ha-card").classList.toggle("heating", there && a.hvac_action === "heating");
-    // A zone has no modes: outside a hold, what applies is its normal temperature, or another of its week's levels.
-    const byWeek = this.#shown("now") !== this.#shown("normal");
-    const why = until ? "held" : !ids.normal ? "" : byWeek ? "by its week" : "the normal temperature";
+    const why = reason(until !== null, this.#target("now").value, ids.normal ? this.#target("normal").value : null);
     $(".why").textContent = there ? why : "";
     for (const which of ["now", "normal"]) {
       const value = this.#shown(which);

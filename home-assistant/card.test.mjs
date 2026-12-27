@@ -1,7 +1,7 @@
 // node --test home-assistant/
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { holdEnd, related, stepped } from "./heatbus-thermostat-card.js";
+import { holdEnd, reason, related, stepped } from "./heatbus-thermostat-card.js";
 
 const hass = {
   entities: {
@@ -46,4 +46,13 @@ test("a hold's end shows its day only where it is not today, and nothing once it
   for (const none of ["unknown", "unavailable", undefined, null, new Date(2026, 11, 17, 11, 0).toISOString()]) {
     assert.equal(holdEnd(none, now, "en-GB"), null);
   }
+});
+
+test("the caption goes by what is reported: a hold, the normal temperature, or the week", () => {
+  assert.equal(reason(true, 23, 21), "held");
+  assert.equal(reason(false, 21, 21), "the normal temperature");
+  assert.equal(reason(false, 18.5, 21), "by its week");
+  // No normal temperature's entity, or no state yet.
+  assert.equal(reason(false, 21, null), "");
+  assert.equal(reason(false, null, 21), "");
 });
