@@ -2877,6 +2877,50 @@ pub mod room_unit {
         doc: "Ambient light. 0xFFFF = not fitted, as for CO₂ and VOC.",
     };
 
+    /// `0x0018` `hold_value`: i16, R/W, 0.1 °C, since protocol 1.1, provisional.
+    ///
+    /// The hold's value, as `setpoint_override` reads, at a second address beside `hold_remaining` (§8.7; 27.12.2026): written in one request with it, hold that value for that long, in place of any hold running. Written alone it does what a write of `setpoint_override` alone does.
+    pub const HOLD_VALUE: crate::Reg = crate::Reg {
+        name: "hold_value",
+        addr: 0x0018,
+        ty: crate::Type::I16,
+        access: crate::Access::ReadWrite,
+        unit: "°C",
+        decimals: 1,
+        nvm: false,
+        default: None,
+        range: Some((50, 300)),
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        #[cfg(feature = "docs")]
+        doc: "The hold's value, as `setpoint_override` reads, at a second address beside `hold_remaining` (§8.7; 27.12.2026): written in one request with it, hold that value for that long, in place of any hold running. Written alone it does what a write of `setpoint_override` alone does.",
+    };
+
+    /// `0x0019` `hold_remaining`: u32, R/W, s, since protocol 1.1, provisional.
+    ///
+    /// Seconds left of the hold, in 32 bits, so a hold can last days (§8.7; 27.12.2026); it counts down, and `override_remaining` shows the same up to 65535. Both words in one request. Written alone: 0 cancels the hold, n > 0 sets the time left of an active hold and gets exception 03 when no hold is active. Written in one request with `hold_value`: hold that value for n s. Not counted by `change_counter`. A unit of a release before it refuses the write (02), and its coordinator then keeps no hold for it.
+    pub const HOLD_REMAINING: crate::Reg = crate::Reg {
+        name: "hold_remaining",
+        addr: 0x0019,
+        ty: crate::Type::U32,
+        access: crate::Access::ReadWrite,
+        unit: "s",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        #[cfg(feature = "docs")]
+        doc: "Seconds left of the hold, in 32 bits, so a hold can last days (§8.7; 27.12.2026); it counts down, and `override_remaining` shows the same up to 65535. Both words in one request. Written alone: 0 cancels the hold, n > 0 sets the time left of an active hold and gets exception 03 when no hold is active. Written in one request with `hold_value`: hold that value for n s. Not counted by `change_counter`. A unit of a release before it refuses the write (02), and its coordinator then keeps no hold for it.",
+    };
+
     /// `0x0020` `temp_mcu`: i16, R, 0.01 °C.
     ///
     /// MCU die temperature, for offset modelling.
@@ -3249,50 +3293,6 @@ pub mod room_unit {
         provisional: true,
         #[cfg(feature = "docs")]
         doc: "The lowest temperature the coordinator's condensation guard lets the zone reach (§10.5): the dew point of the unit's air plus the zone's margin, rounded up to 0.5 °C. The coordinator regulates to the higher of this and `setpoint_effective`, writes it when it first sees the unit and whenever it changes, and writes 0x8000 while its guard is off for the zone (switched off, or no humidity reading). The unit only shows it: ADJUST marks it on the ring and warns below it, home marks a setpoint below it. A reboot clears it; so does a silent coordinator, on the glass. Not stored, not counted by `change_counter`. An older unit lacks it, so a coordinator checks `Reg::present_on` first.",
-    };
-
-    /// `0x0049` `hold_value`: i16, R/W, 0.1 °C, since protocol 1.1, provisional.
-    ///
-    /// The hold's value, as `setpoint_override` reads, at a second address beside `hold_remaining` (§8.7; 27.12.2026): written in one request with it, hold that value for that long, in place of any hold running. Written alone it does what a write of `setpoint_override` alone does.
-    pub const HOLD_VALUE: crate::Reg = crate::Reg {
-        name: "hold_value",
-        addr: 0x0049,
-        ty: crate::Type::I16,
-        access: crate::Access::ReadWrite,
-        unit: "°C",
-        decimals: 1,
-        nvm: false,
-        default: None,
-        range: Some((50, 300)),
-        na: None,
-        kind: crate::Kind::Plain,
-        alias_of: None,
-        since_minor: 1,
-        provisional: true,
-        #[cfg(feature = "docs")]
-        doc: "The hold's value, as `setpoint_override` reads, at a second address beside `hold_remaining` (§8.7; 27.12.2026): written in one request with it, hold that value for that long, in place of any hold running. Written alone it does what a write of `setpoint_override` alone does.",
-    };
-
-    /// `0x004a` `hold_remaining`: u32, R/W, s, since protocol 1.1, provisional.
-    ///
-    /// Seconds left of the hold, in 32 bits, so a hold can last days (§8.7; 27.12.2026); it counts down, and `override_remaining` shows the same up to 65535. Both words in one request. Written alone: 0 cancels the hold, n > 0 sets the time left of an active hold and gets exception 03 when no hold is active. Written in one request with `hold_value`: hold that value for n s. Not counted by `change_counter`. A unit of a release before it refuses the write (02): its coordinator's hold then waits for the unit's update.
-    pub const HOLD_REMAINING: crate::Reg = crate::Reg {
-        name: "hold_remaining",
-        addr: 0x004a,
-        ty: crate::Type::U32,
-        access: crate::Access::ReadWrite,
-        unit: "s",
-        decimals: 0,
-        nvm: false,
-        default: None,
-        range: None,
-        na: None,
-        kind: crate::Kind::Plain,
-        alias_of: None,
-        since_minor: 1,
-        provisional: true,
-        #[cfg(feature = "docs")]
-        doc: "Seconds left of the hold, in 32 bits, so a hold can last days (§8.7; 27.12.2026); it counts down, and `override_remaining` shows the same up to 65535. Both words in one request. Written alone: 0 cancels the hold, n > 0 sets the time left of an active hold and gets exception 03 when no hold is active. Written in one request with `hold_value`: hold that value for n s. Not counted by `change_counter`. A unit of a release before it refuses the write (02): its coordinator's hold then waits for the unit's update.",
     };
 
     /// `0x0050` `error_flags`: u16, R.
@@ -3891,6 +3891,8 @@ pub mod room_unit {
         VOC_INDEX,
         NOX_INDEX,
         ILLUMINANCE,
+        HOLD_VALUE,
+        HOLD_REMAINING,
         TEMP_MCU,
         V_SUPPLY,
         CHANGE_COUNTER,
@@ -3908,8 +3910,6 @@ pub mod room_unit {
         DATE_FORMAT,
         ACCENT,
         CONDENSATION_FLOOR,
-        HOLD_VALUE,
-        HOLD_REMAINING,
         ERROR_FLAGS,
         ERROR_COUNT,
         LAST_ERROR_CODE,
@@ -4023,6 +4023,10 @@ pub mod room_unit {
         pub nox_index: u16,
         /// The raw value of [`ILLUMINANCE`].
         pub illuminance: u16,
+        /// The raw value of [`HOLD_VALUE`].
+        pub hold_value: i16,
+        /// The raw value of [`HOLD_REMAINING`].
+        pub hold_remaining: u32,
         /// The raw value of [`TEMP_MCU`].
         pub temp_mcu: i16,
         /// The raw value of [`V_SUPPLY`].
@@ -4057,10 +4061,6 @@ pub mod room_unit {
         pub accent: u16,
         /// The raw value of [`CONDENSATION_FLOOR`].
         pub condensation_floor: i16,
-        /// The raw value of [`HOLD_VALUE`].
-        pub hold_value: i16,
-        /// The raw value of [`HOLD_REMAINING`].
-        pub hold_remaining: u32,
         /// The raw value of [`ERROR_FLAGS`].
         pub error_flags: u16,
         /// The raw value of [`ERROR_COUNT`].
@@ -4127,6 +4127,9 @@ pub mod room_unit {
                 0x0015 => Some(self.voc_index),
                 0x0016 => Some(self.nox_index),
                 0x0017 => Some(self.illuminance),
+                0x0018 => Some(self.hold_value.cast_unsigned()),
+                0x0019 | 0x0076 => Some(crate::words_of(self.hold_remaining)[0]),
+                0x001a | 0x0077 => Some(crate::words_of(self.hold_remaining)[1]),
                 0x0020 => Some(self.temp_mcu.cast_unsigned()),
                 0x0021 => Some(self.v_supply),
                 0x0022 | 0x0070 => Some(self.change_counter),
@@ -4145,9 +4148,6 @@ pub mod room_unit {
                 0x0046 => Some(self.date_format),
                 0x0047 => Some(self.accent),
                 0x0048 => Some(self.condensation_floor.cast_unsigned()),
-                0x0049 => Some(self.hold_value.cast_unsigned()),
-                0x004a | 0x0076 => Some(crate::words_of(self.hold_remaining)[0]),
-                0x004b | 0x0077 => Some(crate::words_of(self.hold_remaining)[1]),
                 0x0050 | 0x0074 => Some(self.error_flags),
                 0x0051 => Some(self.error_count),
                 0x0052 => Some(self.last_error_code),
@@ -4200,6 +4200,9 @@ pub mod room_unit {
                 0x0015 => self.voc_index = word,
                 0x0016 => self.nox_index = word,
                 0x0017 => self.illuminance = word,
+                0x0018 => self.hold_value = word.cast_signed(),
+                0x0019 => self.hold_remaining = (self.hold_remaining & 0x0000_ffff) | (u32::from(word) << 16),
+                0x001a => self.hold_remaining = (self.hold_remaining & 0xffff_0000) | u32::from(word),
                 0x0020 => self.temp_mcu = word.cast_signed(),
                 0x0021 => self.v_supply = word,
                 0x0022 => self.change_counter = word,
@@ -4218,9 +4221,6 @@ pub mod room_unit {
                 0x0046 => self.date_format = word,
                 0x0047 => self.accent = word,
                 0x0048 => self.condensation_floor = word.cast_signed(),
-                0x0049 => self.hold_value = word.cast_signed(),
-                0x004a => self.hold_remaining = (self.hold_remaining & 0x0000_ffff) | (u32::from(word) << 16),
-                0x004b => self.hold_remaining = (self.hold_remaining & 0xffff_0000) | u32::from(word),
                 0x0050 => self.error_flags = word,
                 0x0051 => self.error_count = word,
                 0x0052 => self.last_error_code = word,

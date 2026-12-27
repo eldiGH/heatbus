@@ -362,6 +362,10 @@ const HOT_OWN: usize = (co::HOT_OWN_VERSION.addr - co::HOT_CONFIG_VERSION.addr) 
 /// first register to `change_counter`, its setpoint, hold and policy among
 /// them, in a third of the whole block's time.
 const FIRST_LEN: u16 = ru::CHANGE_COUNTER.addr - ru::BASE + 1;
+const _: () = assert!(
+    ru::HOLD_REMAINING.last() < ru::BASE + FIRST_LEN && ru::OVERRIDE_REMAINING.addr < ru::BASE + FIRST_LEN,
+    "a hold's end is among what is read first: a parent shows it from there"
+);
 /// What a look reads: `zone_changes` and `recent_zones`.
 const CHANGES_LEN: u16 = 3;
 const HOT_CHANGES: usize = (co::ZONE_CHANGES.addr - co::HOT_CONFIG_VERSION.addr) as usize;

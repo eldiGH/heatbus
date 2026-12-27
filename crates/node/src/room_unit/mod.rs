@@ -987,7 +987,7 @@ mod tests {
     fn read_only_registers_and_gaps_are_not_writable() {
         let mut ru = unit();
         assert_eq!(exception(write(&mut ru, ru::SETPOINT_EFFECTIVE.addr, &[210])), Exception::IllegalDataAddress);
-        assert_eq!(exception(write(&mut ru, 0x0018, &[1])), Exception::IllegalDataAddress);
+        assert_eq!(exception(write(&mut ru, 0x001F, &[1])), Exception::IllegalDataAddress);
         // A range that spans a read-only register writes nothing.
         assert_eq!(
             exception(write(&mut ru, ru::OVERRIDE_DURATION.addr, &[3600, 1, 0, 9])),
