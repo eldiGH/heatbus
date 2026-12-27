@@ -140,7 +140,9 @@ export function sameWeek(a: Week, b: Week): boolean {
   return same(a.cells, b.cells) && same(a.levels, b.levels);
 }
 
-/** What `week` applies at the time `at`, by this browser's clock, in a room whose normal temperature is `normal`, °C. */
+/**
+ * What `week` applies at the time `at`, by this browser's clock, in a room whose normal temperature is `normal`, °C.
+ */
 export function valueAt(week: Week, normal: number, at: number): number {
   const then = new Date(at);
   // The browser's days begin with Sunday, the week's with Monday.

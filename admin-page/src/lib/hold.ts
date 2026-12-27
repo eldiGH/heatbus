@@ -83,7 +83,9 @@ export function untilWords(hold: Until | null, now: number): string {
 /** How long a change must last for a floor to cool through, in minutes: a longer one is worth a word on its end. */
 const COOLED_MIN = 1440;
 
-/** Whether a change that ends at `end` leaves a floor cooled through, where it was at `value` and `then` follows, °C. */
+/**
+ * Whether a change that ends at `end` leaves a floor cooled through, where it was at `value` and `then` follows, °C.
+ */
 export function reheats(end: Until | null, value: number, then: number): boolean {
   return end?.kind === 'ok' && end.minutes > COOLED_MIN && value < then;
 }

@@ -116,9 +116,10 @@ export class WeekCopy {
   }
 
   /**
-   * Copy `week`, of a room whose normal temperature is `normal`, to the rooms chosen, one after another, each of those still among `targets`. A room's own week is
-   * read again just before: its ring may have changed a level since it was chosen. A room that is not done stays
-   * chosen and says why; with no answer the rest are not asked, as the feed is most likely gone.
+   * Copy `week`, of a room whose normal temperature is `normal`, to the rooms chosen, one after another, each of
+   * those still among `targets`. A room's own week is read again just before: its ring may have changed a level since
+   * it was chosen. A room that is not done stays chosen and says why; with no answer the rest are not asked, as the
+   * feed is most likely gone.
    */
   async copy(week: Week, normal: number, temperatures: Temperatures, targets: readonly Zone[]): Promise<void> {
     if (this.#copying) return;
