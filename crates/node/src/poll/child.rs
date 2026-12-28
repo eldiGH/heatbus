@@ -22,8 +22,11 @@
 //!   parent asked ([`ChildPoller::refresh`]): read the child's own block
 //!   (its first 125 registers), then for each device in its inventory write
 //!   the selector, read `selector_status` and `data_age`, and read the
-//!   window; two devices a cycle, so with more than about twenty a sweep
-//!   takes as many half seconds, and the next follows it at once.
+//!   window; two devices a cycle, one where the cycle reads a zone's page
+//!   too, none where it reads the zone state, which it then does every
+//!   other cycle at most. So with more than about twenty devices a sweep
+//!   takes half a second to a second for each, and the next follows it at
+//!   once.
 //!
 //! The owner's choices (15.12.2026), where §4.5's rates leave room: the hot
 //! block every second, as a room unit's; a sweep is the "iterate subtree measurements" row, every 10 s. A
@@ -120,11 +123,17 @@ use super::{CYCLE_MS, Counters, Event, Failure, LOOK_MS, LOOK_ROOM_MS, Problem, 
 
 /// How often the subtree is read through the window (§4.5, 10 s).
 pub const SWEEP_MS: u64 = 10_000;
-/// How long into a cycle a sweep still starts on a device, which takes the
-/// line about 350 ms at 9600 baud: two a cycle. From about 29 devices on,
-/// a sweep in one go filled the line from one to the next: the hot block was
-/// read every 10 s, and no clock or update went down.
-const SWEEP_SLICE_MS: u64 = 400;
+/// The line time of a sweep's step at 9600 baud, ms: a device's selector,
+/// status and window, or less for the child's own block.
+const DEVICE_MS: u64 = 350;
+/// The line time a sweep leaves free before the next cycle, ms: a flash save
+/// waits for 60 ms without a request (`tree.md`). With [`DEVICE_MS`] it makes
+/// two devices a cycle. From about 29 devices on, a sweep in one go filled
+/// the line from one to the next: the hot block was read every 10 s, and no
+/// clock or update went down.
+const SWEEP_ROOM_MS: u64 = 100;
+/// The line time of a zone's job at 9600 baud, ms, its page read after it.
+const ZONE_JOB_MS: u64 = 480;
 /// The window's length, and of every mirrored block here.
 pub const LEN: usize = WORDS as usize;
 /// The most devices below one child: a coordinator's inventory has room for
@@ -159,9 +168,16 @@ const SAFE_MODE_REFUSES: u8 = Exception::ServerDeviceFailure as u8;
 /// waits for the next second.
 const CLOCK_SLACK_MS: u64 = 1;
 
-/// A cycle due this little before the clock's write waits for it, ms, so
-/// a cycle that starts as each second ticks over cannot keep it out.
-const CLOCK_HOLD_MS: u64 = 100;
+/// A cycle due this little before the clock's write waits for it, ms: longer
+/// than a hot block and both halves of the zone state take, and than
+/// anything that waits for the clock once the cycle runs
+/// ([`ChildPoller::clock_near`]). Both keep the rhythm of the second, so a
+/// cycle in the clock's way once would be in it every second, for good.
+const CLOCK_HOLD_MS: u64 = 650;
+const _: () = assert!(
+    DEVICE_MS + LOOK_ROOM_MS < CLOCK_HOLD_MS && ZONE_JOB_MS + LOOK_ROOM_MS < CLOCK_HOLD_MS,
+    "what waits for the clock gets it"
+);
 
 /// How long after the child took another retry counter its `update_failed`
 /// is not believed: it lowers the flag within a second, as its own ports'
@@ -672,8 +688,8 @@ pub struct ChildPoller {
     next_sweep_ms: u64,
     /// The sweep under way goes on with this device in the next cycle.
     sweep_next: Option<u16>,
-    /// When the cycle under way began.
-    cycle_ms: u64,
+    /// The last cycle that could read the zone state did.
+    zones_last: bool,
     refresh: bool,
     /// The child holds the device being swept.
     sweep_ready: bool,
@@ -817,7 +833,7 @@ impl ChildPoller {
             shown_version: 0,
             next_sweep_ms: 0,
             sweep_next: None,
-            cycle_ms: 0,
+            zones_last: false,
             refresh: false,
             sweep_ready: false,
             sweep_age_ms: None,
@@ -917,7 +933,6 @@ impl ChildPoller {
                 } else {
                     now_ms + CYCLE_MS
                 };
-                self.cycle_ms = now_ms;
                 self.next_look_ms = now_ms + LOOK_MS;
                 self.link.start_cycle();
                 if self.identified { Request::Hot } else { Request::Header }
@@ -1526,8 +1541,10 @@ impl ChildPoller {
         match request {
             Request::Base => Step::Send(Request::Inventory),
             // The coordinator says first what to read of the zones that
-            // changed, and starts the next cycle at once.
-            Request::Hot if self.touched != 0 => Step::Wait,
+            // changed, and starts the next cycle at once. Where a job or such
+            // a read waits already it goes first: it would start the next
+            // cycle too, and end here again until the coordinator came.
+            Request::Hot if self.touched != 0 && self.job.is_none() && !self.urgent_read() => Step::Wait,
             Request::Hot if self.rollout_due() => Step::Send(Request::Rollout),
             Request::Rollout => {
                 bump(&mut self.link.counters.writes);
@@ -1601,21 +1618,24 @@ impl ChildPoller {
             Request::Clock => {
                 bump(&mut self.link.counters.writes);
                 self.clock_synced_ms = Some(now_ms);
-                Step::Wait
+                self.resume_sweep(now_ms)
             }
             Request::Command(k) => {
                 bump(&mut self.link.counters.writes);
                 self.command_done(k);
                 self.written_since_hot |= down_pending::SETPOINT;
-                Step::Wait
+                self.resume_sweep(now_ms)
             }
             Request::Board => {
                 bump(&mut self.link.counters.writes);
                 self.board_done();
                 self.written_since_hot |= down_pending::BOARD;
-                Step::Wait
+                self.resume_sweep(now_ms)
             }
-            Request::Header | Request::Own | Request::House | Request::Look => Step::Wait,
+            // The coordinator says first what to read of what it found.
+            Request::Look if self.touched != 0 => Step::Wait,
+            Request::Look => self.resume_sweep(now_ms),
+            Request::Header | Request::Own | Request::House => Step::Wait,
         }
     }
 
@@ -2018,11 +2038,34 @@ impl ChildPoller {
         }
     }
 
-    /// Whether a command or a board's setting, or a look that is due, waits for the line: the
-    /// sweep then goes on in the next cycle, which always takes it a step
-    /// further.
+    /// Whether a command or a board's setting, a look that is due, or the
+    /// clock's write waits for the line: the sweep goes on after it
+    /// ([`Self::resume_sweep`]).
     fn waits(&self, now_ms: u64) -> bool {
-        self.passed_on().is_some() || (self.looking && now_ms >= self.next_look_ms)
+        self.passed_on().is_some() || now_ms >= self.look_ms() || self.clock_near(now_ms, DEVICE_MS)
+    }
+
+    /// Whether the clock's write is to start before something that takes the
+    /// line `takes_ms`, and a look that came due meanwhile, would end. A
+    /// write that is late waits a whole second.
+    fn clock_near(&self, now_ms: u64, takes_ms: u64) -> bool {
+        self.clock_at.is_some_and(|at| at < now_ms + takes_ms + LOOK_ROOM_MS)
+    }
+
+    /// Whether the line has time for a sweep's step before the next cycle.
+    const fn has_room(&self, now_ms: u64) -> bool {
+        now_ms + DEVICE_MS + SWEEP_ROOM_MS <= self.next_cycle_ms
+    }
+
+    /// The sweep goes on after what it gave way to, where the cycle has time
+    /// left. Without it any cycle longer than [`LOOK_MS`], one with the zone
+    /// state or a zone's page in it, read no device at all.
+    fn resume_sweep(&mut self, now_ms: u64) -> Step {
+        // Nor after a failed poll, so that a cycle has one at most.
+        if self.job.is_some() || self.urgent_read() || self.link.is_failing() || !self.has_room(now_ms) {
+            return Step::Wait;
+        }
+        self.sweep_or_wait(now_ms)
     }
 
     /// Start the next cycle now, where none is under way and the polls do
@@ -2070,16 +2113,22 @@ impl ChildPoller {
     }
 
     /// The zone state, if its version moved, else a zone's page or job,
-    /// else the sweep if it is due.
+    /// else the sweep if it is due. The zone state takes more than half a
+    /// cycle, and in a big house some zone's temperature moves each second:
+    /// while a sweep is under way it is read every other cycle.
     fn zone_state_or_sweep(&mut self, now_ms: u64) -> Step {
-        match self.zone_state_version {
-            Some(version) if version == self.hot_zone_state_version => self.zone_or_sweep(now_ms),
-            _ => Step::Send(Request::ZoneState(0)),
-        }
+        let moved = self.zone_state_version != Some(self.hot_zone_state_version);
+        let sweeping = self.sweep_next.is_some() || now_ms >= self.next_sweep_ms;
+        self.zones_last = moved && !(self.zones_last && sweeping);
+        if self.zones_last { Step::Send(Request::ZoneState(0)) } else { self.zone_or_sweep(now_ms) }
     }
 
     /// A zone's job or page, if one is due, else the sweep if it is due.
+    /// Either waits for the clock's write where that is near.
     fn zone_or_sweep(&mut self, now_ms: u64) -> Step {
+        if (self.job.is_some() || self.page_for.is_some()) && self.clock_near(now_ms, ZONE_JOB_MS) {
+            return Step::Wait;
+        }
         if let Some(job) = &self.job {
             return Step::Send(Request::ZoneSelect(job.zone));
         }
@@ -2213,7 +2262,7 @@ impl ChildPoller {
         if i as usize >= self.count || i as usize >= MAX_DEVICES {
             return Step::Wait;
         }
-        if now_ms.saturating_sub(self.cycle_ms) < SWEEP_SLICE_MS && !self.waits(now_ms) {
+        if self.has_room(now_ms) && !self.waits(now_ms) {
             return Step::Send(Request::Select(i));
         }
         self.sweep_next = Some(i);

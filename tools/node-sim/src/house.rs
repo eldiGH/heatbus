@@ -699,8 +699,7 @@ fn reply(bytes: &[u8]) -> Result<Adu<'_>, Failure> {
 }
 
 /// The request due on `port`'s room unit, answered by `unit` unless it is
-/// `silent`: one a step, as a line takes its time, where answered at once
-/// a poller may be due again at the same ms. `guard` is its zone's
+/// `silent`: one a step, as a line takes its time. `guard` is its zone's
 /// condensation guard, whose floor the unit is then kept at.
 fn poll_unit(port: &mut Port, unit: &mut Sim, guard: Option<Guard>, silent: bool, now_ms: u64) {
     let Some(poller) = port.room_unit_mut() else { return };

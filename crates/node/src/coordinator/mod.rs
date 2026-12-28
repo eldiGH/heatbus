@@ -96,6 +96,8 @@ use crate::valves::{self, Above, Told};
 use settings::{Checked, Staged};
 
 mod away;
+#[cfg(test)]
+mod lossy;
 mod settings;
 mod shared_weeks;
 mod subtree;
@@ -3201,7 +3203,8 @@ pub(crate) mod tests {
 
         t.lose = 1;
         let took = t.until(|t| t.ports[0][0].is_stale());
-        assert!((2_000..5_000).contains(&took), "stale after three polls: {took} ms");
+        // The first may be cut short late in its second.
+        assert!((1_100..5_000).contains(&took), "stale after three polls: {took} ms");
         let before = t.replies;
         t.k[0].set_normal(0, DeciCelsius(190), By::Bus);
         t.run(10_000);

@@ -707,7 +707,7 @@ The owner wants the page installed on the phone, opening from the home screen in
 
 **A restart from the page** (24.12.2026): a simulated room unit restarts as the firmware's does, and shows a new start. A coordinator's is taken and not played: the root is down for 8 s, as after an upload, the child not at all, and neither's uptime begins again, as it is the house's clock; so the page says after 90 s that it shows no new start.
 
-A line answered in no time let a poller be due again at the same millisecond, and the house hung with the root's and the child's pollers both run until nothing was due: each is now given one transaction a port every 10 ms step, as a line takes its time. Not looked into further; a real line takes 12 ms a transaction at the least.
+A line answered in no time let a poller be due again at the same millisecond, and the house hung with the root's and the child's pollers both run until nothing was due: each is now given one transaction a port every 10 ms step, as a line takes its time. Found 28.12.2026: the child's poller, with a job waiting, read the hot block for ever once a zone had changed below ([`tree.md`](tree.md), "What a sweep gets of the line"); it no longer does, and the house keeps its one transaction a step.
 
 ## Proposals (Claude's, 20.12.2026; they stand until something blocks)
 
