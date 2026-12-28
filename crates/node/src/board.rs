@@ -375,6 +375,10 @@ mod tests {
         let offset = of(ru::CAL_TEMP_OFFSET.addr, (-35i16).cast_unsigned()).unwrap();
         assert!(offset.fits(false) && !offset.fits(true) && !offset.is_restart());
         assert!(of(ru::CAL_PRESSURE_OFFSET.addr, 0).is_some());
+        // The unit takes 5 °C either way at most: no command brings it more.
+        for (centi, taken) in [(500, true), (-500, true), (501, false), (-501, false), (i16::MIN, false)] {
+            assert_eq!(of(ru::CAL_TEMP_OFFSET.addr, centi.cast_unsigned()).is_some(), taken, "{centi}");
+        }
         assert_eq!(of(ru::SETPOINT_BASELINE.addr, 210), None, "not a unit's own setting");
         let port = of(co::PORT_1_MODE.addr, 1).unwrap();
         assert!(port.fits(true) && !port.fits(false));

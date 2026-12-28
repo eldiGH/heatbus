@@ -3098,7 +3098,7 @@ pub mod room_unit {
 
     /// `0x0030` `cal_temp_offset`: i16, R/W, 0.01 °C, NVM.
     ///
-    /// Added to the raw air temperature (bench calibration, §11.4).
+    /// Added to the raw air temperature (bench calibration, §11.4). At most 5 °C either way (28.12.2026, a proposal): more is no calibration but a fault, of the sensor or of a case that warms it, and it would move the room's real temperature by as much.
     pub const CAL_TEMP_OFFSET: crate::Reg = crate::Reg {
         name: "cal_temp_offset",
         addr: 0x0030,
@@ -3108,19 +3108,19 @@ pub mod room_unit {
         decimals: 2,
         nvm: true,
         default: Some(0),
-        range: None,
+        range: Some((-500, 500)),
         na: None,
         kind: crate::Kind::Plain,
         alias_of: None,
         since_minor: 0,
         provisional: false,
         #[cfg(feature = "docs")]
-        doc: "Added to the raw air temperature (bench calibration, §11.4).",
+        doc: "Added to the raw air temperature (bench calibration, §11.4). At most 5 °C either way (28.12.2026, a proposal): more is no calibration but a fault, of the sensor or of a case that warms it, and it would move the room's real temperature by as much.",
     };
 
     /// `0x0031` `cal_rh_offset`: i16, R/W, 0.01 %RH, NVM.
     ///
-    /// Added to the raw humidity.
+    /// Added to the raw humidity. At most 20 % either way.
     pub const CAL_RH_OFFSET: crate::Reg = crate::Reg {
         name: "cal_rh_offset",
         addr: 0x0031,
@@ -3130,19 +3130,19 @@ pub mod room_unit {
         decimals: 2,
         nvm: true,
         default: Some(0),
-        range: None,
+        range: Some((-2000, 2000)),
         na: None,
         kind: crate::Kind::Plain,
         alias_of: None,
         since_minor: 0,
         provisional: false,
         #[cfg(feature = "docs")]
-        doc: "Added to the raw humidity.",
+        doc: "Added to the raw humidity. At most 20 % either way.",
     };
 
     /// `0x0032` `cal_co2_offset`: i16, R/W, ppm, NVM.
     ///
-    /// Added to the raw CO₂.
+    /// Added to the raw CO₂. At most 1000 ppm either way.
     pub const CAL_CO2_OFFSET: crate::Reg = crate::Reg {
         name: "cal_co2_offset",
         addr: 0x0032,
@@ -3152,19 +3152,19 @@ pub mod room_unit {
         decimals: 0,
         nvm: true,
         default: Some(0),
-        range: None,
+        range: Some((-1000, 1000)),
         na: None,
         kind: crate::Kind::Plain,
         alias_of: None,
         since_minor: 0,
         provisional: false,
         #[cfg(feature = "docs")]
-        doc: "Added to the raw CO₂.",
+        doc: "Added to the raw CO₂. At most 1000 ppm either way.",
     };
 
     /// `0x0033` `cal_pressure_offset`: i16, R/W, Pa, NVM.
     ///
-    /// Added to the raw pressure.
+    /// Added to the raw pressure. At most 50 hPa either way.
     pub const CAL_PRESSURE_OFFSET: crate::Reg = crate::Reg {
         name: "cal_pressure_offset",
         addr: 0x0033,
@@ -3174,14 +3174,14 @@ pub mod room_unit {
         decimals: 0,
         nvm: true,
         default: Some(0),
-        range: None,
+        range: Some((-5000, 5000)),
         na: None,
         kind: crate::Kind::Plain,
         alias_of: None,
         since_minor: 0,
         provisional: false,
         #[cfg(feature = "docs")]
-        doc: "Added to the raw pressure.",
+        doc: "Added to the raw pressure. At most 50 hPa either way.",
     };
 
     /// `0x0034` `crash_place`: u32, R, since protocol 1.1, provisional.

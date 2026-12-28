@@ -51,7 +51,7 @@ interface OffsetField {
   unit: string;
   /** How many of the feed's units make one shown: pressure is told in Pa and shown in hPa. */
   scale: number;
-  /** The step of its field, and the furthest from 0 the page offers, both as shown. */
+  /** The step of its field, and the furthest from 0 its register takes, both as shown. */
   step: number;
   limit: number;
   /** How many decimals it is shown with. */
@@ -60,7 +60,7 @@ interface OffsetField {
 
 /** The offsets, in the order of their sensors. */
 export const OFFSETS: Readonly<Record<OffsetKey, OffsetField>> = {
-  cal_temp: { label: 'Temperature', unit: '°C', scale: 1, step: 0.1, limit: 10, digits: 2 },
+  cal_temp: { label: 'Temperature', unit: '°C', scale: 1, step: 0.1, limit: 5, digits: 2 },
   cal_rh: { label: 'Humidity', unit: '%', scale: 1, step: 0.5, limit: 20, digits: 1 },
   cal_co2: { label: 'CO₂', unit: 'ppm', scale: 1, step: 10, limit: 1000, digits: 0 },
   cal_pressure: { label: 'Pressure', unit: 'hPa', scale: 100, step: 0.1, limit: 50, digits: 1 },
@@ -131,7 +131,7 @@ export function offsetWords(key: OffsetKey, value: number): string {
 }
 
 /** The offset that `text`, typed into its field, stands for, in the feed's unit; `null` where it is no number, or
- * further from 0 than the page offers. Nothing typed is none. */
+ * further from 0 than the unit takes. Nothing typed is none. */
 export function offsetOf(key: OffsetKey, text: string): number | null {
   const { scale, limit, digits } = OFFSETS[key];
   const typed = text.trim().replace(',', '.').replace('−', '-');

@@ -2361,6 +2361,7 @@ mod tests {
         for (text, why) in [
             (r#"{"type":"board_settings","path":"1","port_1":"room_unit","id":1}"#, "invalid_payload"),
             (r#"{"type":"board_settings","path":"root","cal_temp":1,"id":1}"#, "invalid_payload"),
+            (r#"{"type":"board_settings","path":"1","cal_temp":10,"id":1}"#, "invalid_payload"),
             (r#"{"type":"board_settings","path":"2","cal_temp":1,"id":1}"#, "unreachable"),
             (r#"{"type":"restart","path":"2","id":1}"#, "unreachable"),
             (r#"{"type":"restart","id":1}"#, "invalid_payload"),

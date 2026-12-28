@@ -859,8 +859,9 @@ access = "rw"
 unit = "°C"
 decimals = 2
 nvm = true
+range = [-500, 500]
 default = 0
-doc = "Added to the raw air temperature (bench calibration, §11.4)."
+doc = "Added to the raw air temperature (bench calibration, §11.4). At most 5 °C either way (28.12.2026, a proposal): more is no calibration but a fault, of the sensor or of a case that warms it, and it would move the room's real temperature by as much."
 
 [[block.register]]
 addr = 0x0031
@@ -870,8 +871,9 @@ access = "rw"
 unit = "%RH"
 decimals = 2
 nvm = true
+range = [-2000, 2000]
 default = 0
-doc = "Added to the raw humidity."
+doc = "Added to the raw humidity. At most 20 % either way."
 
 [[block.register]]
 addr = 0x0032
@@ -880,8 +882,9 @@ type = "i16"
 access = "rw"
 unit = "ppm"
 nvm = true
+range = [-1000, 1000]
 default = 0
-doc = "Added to the raw CO₂."
+doc = "Added to the raw CO₂. At most 1000 ppm either way."
 
 [[block.register]]
 addr = 0x0033
@@ -890,8 +893,9 @@ type = "i16"
 access = "rw"
 unit = "Pa"
 nvm = true
+range = [-5000, 5000]
 default = 0
-doc = "Added to the raw pressure."
+doc = "Added to the raw pressure. At most 50 hPa either way."
 
 [[block.register]]
 addr = 0x0034

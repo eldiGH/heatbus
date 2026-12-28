@@ -317,12 +317,13 @@ mod tests {
 
     #[test]
     fn a_register_missing_or_with_a_value_no_write_would_take_is_not_set() {
-        // An older firmware's record: the policy and the baseline only, and
-        // a baseline of 40.0 °C.
+        // An older firmware's record: the policy, a baseline of 40.0 °C, and
+        // an offset of 10 °C, which it took.
         let mut buf = [0; BYTES];
         let mut w = Writer::new(&mut buf).unwrap();
         stored::put_registers(&mut w, OWN, &POLICY, &policy_words(&changed().policy), POLICY_SET).unwrap();
         w.put(ru::SETPOINT_BASELINE.addr, &400u16.to_be_bytes()).unwrap();
+        w.put(ru::CAL_TEMP_OFFSET.addr, &1_000u16.to_be_bytes()).unwrap();
         let len = w.finish().len();
         let p = Persistent::from_payload(&buf[..len]);
         assert_eq!((p.policy, p.set), (changed().policy, POLICY_SET));

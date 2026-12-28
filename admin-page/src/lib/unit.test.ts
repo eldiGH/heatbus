@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 
 import { device } from './testing.ts';
@@ -6,6 +7,7 @@ import { EMPTY, type House } from './tree.ts';
 import {
   calibrates,
   countWords,
+  OFFSETS,
   offsetOf,
   offsetShown,
   offsetWords,
@@ -95,8 +97,21 @@ test('an offset is shown and typed in its own unit', () => {
   assert.equal(offsetOf('cal_rh', ''), 0, 'nothing typed is none');
   assert.ok(Object.is(offsetOf('cal_temp', '-0.001'), 0), 'never -0');
   assert.equal(offsetOf('cal_temp', 'warm'), null);
-  assert.equal(offsetOf('cal_temp', '10.5'), null, 'further than the page offers');
+  assert.equal(offsetOf('cal_temp', '5.1'), null, 'further than the unit takes');
+  assert.equal(offsetOf('cal_temp', '-5'), -5);
   assert.equal(offsetOf('cal_pressure', '-51'), null);
+});
+
+test('each offset is offered as far as its register takes', () => {
+  const spec = readFileSync(new URL('../../../spec/registers.toml', import.meta.url), 'utf8');
+  for (const key of ['cal_temp', 'cal_rh', 'cal_co2', 'cal_pressure'] as const) {
+    const register = spec.split(`name = "${key}_offset"`)[1]?.split('[[block.register]]')[0] ?? '';
+    const [, low, high] = /range = \[(-?\d+), (\d+)\]/.exec(register) ?? [];
+    const decimals = Number(/decimals = (\d)/.exec(register)?.[1] ?? 0);
+    const { limit, scale } = OFFSETS[key];
+    const kept = limit * scale * 10 ** decimals;
+    assert.deepEqual([low, high], [String(-kept), String(kept)], key);
+  }
 });
 
 test('only the offsets changed are sent, to the unit by its path', () => {
