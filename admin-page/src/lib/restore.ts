@@ -19,6 +19,7 @@ import {
   type SharedWeekConfig,
   ZONES,
   type ZoneConfig,
+  beyondLimits,
   noZone,
   readBackup,
   sameZone,
@@ -41,7 +42,7 @@ import {
 } from './shared.ts';
 import type { House } from './tree.ts';
 import { unitSettings } from './unit.ts';
-import { HOUSE, type Setting, UNIT, type Value, type Values, ZONE } from './values.ts';
+import { HOUSE, type Setting, UNIT, type Value, type Values, ZONE, show } from './values.ts';
 import { BLANK, sameWeek, weekCommand, weekOf } from './week.ts';
 
 /** What a backup asks: reads of what was set, and what the settings' own forms never send. */
@@ -532,10 +533,20 @@ export class Backups {
     const fitted = [...devices.values()]
       .filter(({ kind }) => kind === 'room_unit')
       .sort((a, b) => (a.path < b.path ? -1 : 1));
+    // Only a unit on a firmware from before the limits holds one beyond them, and no restore takes it.
+    const beyond: string[] = [];
     const units = fitted.flatMap(({ path, unit }) => {
       const offsets = unit?.offsets ?? null;
       if (offsets === null) return [];
-      return [[path, Object.fromEntries(Object.entries(offsets).filter(([, value]) => value !== 0))] as const];
+      const over = beyondLimits({ ...offsets });
+      for (const { key, member, shape } of over) {
+        const much = show(shape, offsets[member]);
+        beyond.push(
+          `${roomUnit(path, zones)} has more ${key} calibration (${much}) than may be: it is not in the file. Set it anew.`,
+        );
+      }
+      const kept = UNIT.filter((setting) => offsets[setting.member] !== 0 && !over.includes(setting));
+      return [[path, Object.fromEntries(kept.map(({ member }) => [member, offsets[member]]))] as const];
     });
     const silent = fitted.filter(({ unit }) => (unit?.offsets ?? null) === null);
     return {
@@ -559,6 +570,7 @@ export class Backups {
         ...silent.map(
           ({ path }) => `${roomUnit(path, zones)} did not tell its sensors’ calibration: it is not in the file.`,
         ),
+        ...beyond,
       ],
     };
   }

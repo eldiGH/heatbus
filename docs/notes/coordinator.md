@@ -48,7 +48,7 @@ On the bench (2026-12-15, release 0.7) all read as specified, the room unit's ho
 
 - *A bit and no count:* 0x005F was the last register free of the 125 a parent mirrors. Two restarts of a device between two reads of the own block would cancel out; it is read within a second or two of the first.
 - *A coordinator that restarts* starts its bits at 0 and says nothing of its devices' restarts before; its parent takes no change across it for one.
-- *Two coordinators down* a copy may still be from before a restart that is told already: the count is right, and the start may be out by up to 45 s.
+- *Two coordinators down* a copy may still be from before a restart that is told already: the start may be out by up to 45 s until the first copy from after it, which corrects it and counts none, as does any copy that shows a restart by itself within 90 s of one told (before the review of 28.12.2026 it was counted again, and the next one then missed). A coordinator that itself restarted while young, with a bit up, may have its devices counted one restart too many; the page only looks whether the count moved.
 
 ## The status LED
 

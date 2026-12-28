@@ -198,9 +198,19 @@ pub struct UnitBackup {
 type Offsets = [u16; setting::UNIT.len()];
 
 impl UnitBackup {
-    fn of(path: Path, words: Offsets) -> UnitBackup {
-        let set = (0..words.len()).filter(|&i| words[i] != 0).fold(0, |set, i| set | 1 << i);
-        UnitBackup { path: unit_text(path), offsets: set_settings(&setting::UNIT, &words, set) }
+    /// The unit at `path` with its offsets `words`, and those of them left
+    /// out, in words: beyond what their registers take, as only a unit on a
+    /// firmware from before those limits holds them. No restore takes them.
+    fn of(path: Path, words: Offsets) -> (UnitBackup, Vec<String>) {
+        let (mut set, mut beyond) = (0, Vec::new());
+        for (i, (setting, &word)) in setting::UNIT.iter().zip(&words).enumerate() {
+            if !setting.reg.accepts(word.into()) {
+                beyond.push(format!("{} {}", setting.key, setting.show(word)));
+            } else if word != 0 {
+                set |= 1 << i;
+            }
+        }
+        (UnitBackup { path: unit_text(path), offsets: set_settings(&setting::UNIT, &words, set) }, beyond)
     }
 }
 
@@ -502,7 +512,14 @@ fn take_devices(net: &mut Network, taken: &mut Taken) -> Result<()> {
                 Err(why) => taken.untold.push((path, why.context("its minimum open length"))),
             },
             Some(DeviceType::RoomUnit) => match net.offsets_of(path) {
-                Ok(words) => taken.backup.units.push(UnitBackup::of(path, words)),
+                Ok(words) => {
+                    let (unit, beyond) = UnitBackup::of(path, words);
+                    taken.backup.units.push(unit);
+                    if !beyond.is_empty() {
+                        let why = anyhow::anyhow!("more than an offset may be: set it anew");
+                        taken.untold.push((path, why.context(beyond.join(", "))));
+                    }
+                }
                 Err(why) => taken.untold.push((path, why.context("its sensors' offsets"))),
             },
             None => {
@@ -921,6 +938,14 @@ fn restore_network(net: &mut Network, wanted: &NetworkBackup, ca: &[u8]) -> Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_offset_beyond_its_range_is_left_out_so_that_the_file_restores() {
+        let path: Path = "2,1".parse().unwrap();
+        let (unit, beyond) = UnitBackup::of(path, [700, 150, 0, (-5_001i16).cast_unsigned()]);
+        assert_eq!(beyond, ["temperature 7.00 °C", "pressure -50.01 hPa"]);
+        assert_eq!(checked_units(&[unit], &[]).unwrap(), [(path, [0, 150, 0, 0])]);
+    }
 
     #[test]
     fn a_backup_reads_as_plain_toml_and_back() {

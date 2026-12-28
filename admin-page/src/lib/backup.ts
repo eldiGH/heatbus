@@ -482,6 +482,14 @@ function readBoards(tables: readonly Table[]): { boards: Map<string, number>; na
   return { boards, names };
 }
 
+/** Those of a room unit's `offsets` that are further from 0 than it takes. */
+export function beyondLimits(offsets: Values): (typeof UNIT)[number][] {
+  return UNIT.filter(({ member }) => {
+    const { limit, scale } = OFFSETS[member];
+    return Math.abs(Number(offsets[member] ?? 0)) > limit * scale;
+  });
+}
+
 function readUnits(tables: readonly Table[], boards: ReadonlyMap<string, number>): Map<string, Values> {
   const units = new Map<string, Values>();
   for (const t of tables) {
@@ -489,11 +497,11 @@ function readUnits(tables: readonly Table[], boards: ReadonlyMap<string, number>
     if (units.has(path)) throw new Fault(`${t.place('path')}: this room unit is in the file twice.`);
     if (boards.has(path)) throw new Fault(`${t.place('path')}: this is a coordinator in the file too.`);
     const offsets = readAll(UNIT, `The room unit ${showPath(path)}`, t.texts());
-    for (const { key, member, shape } of UNIT) {
-      const { limit, scale } = OFFSETS[member];
-      if (Math.abs(Number(offsets[member] ?? 0)) > limit * scale) {
-        throw new Fault(`The room unit ${showPath(path)}: ${key}: at most ${limit} ${shape.slice(1)} either way.`);
-      }
+    const [beyond] = beyondLimits(offsets);
+    if (beyond !== undefined) {
+      const { key, member, shape } = beyond;
+      const most = `${OFFSETS[member].limit} ${shape.slice(1)}`;
+      throw new Fault(`The room unit ${showPath(path)}: ${key}: at most ${most} either way.`);
     }
     units.set(path, Object.fromEntries(Object.entries(offsets).filter(([, value]) => value !== 0)));
   }

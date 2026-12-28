@@ -164,7 +164,7 @@ export class Restart {
     if (this.#state.phase !== 'waiting' || before === null) return;
     // A restart counted, or a start later than the one before: it is back. Some slack for the latter, as the same
     // start is told a second or two apart.
-    const counted = restarts !== null && before.restarts !== null && restarts > before.restarts;
+    const counted = restarts !== null && before.restarts !== null && restarts !== before.restarts;
     const later = started !== null && before.started !== null && started > before.started + 5000;
     if (counted || later) this.#end('done');
   }

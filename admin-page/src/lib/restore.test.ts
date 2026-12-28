@@ -611,6 +611,18 @@ test('a room unit that does not tell its calibration is missing from the file; a
   assert.deepEqual(stepsTo(held, { ...held, units: new Map() }), []);
 });
 
+test('an offset beyond the limit, from a unit on an older firmware, is left out of the file and said', async () => {
+  const root = new Root(config(SHARED));
+  root.units.set('1-1', { cal_temp: 7, cal_co2: 30 });
+  await root.backups.save();
+  const { state } = root.backups;
+  assert.ok(state.kind === 'saved');
+  assert.deepEqual(state.notes, [
+    'The room unit on port 1, then port 1 has more temperature calibration (7.00 °C) than may be: it is not in the file. Set it anew.',
+  ]);
+  assert.deepEqual(config(root.saved[0]?.text ?? '').units.get('1-1'), { cal_co2: 30 }, 'a file that can be restored');
+});
+
 test('a root with no room for one more waits for the ones on their way', async () => {
   const root = new Root(config(SHARED));
   root.units.set('3', {});

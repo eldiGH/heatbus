@@ -27,6 +27,10 @@
 //!   its uptime shows the restart by itself, so the copy that does is waited
 //!   for. Of one that had not, the next copy is taken for the new start,
 //!   which may then be out by up to [`COPY_S`].
+//! - So for [`SETTLE_S`] after a restart that was told, a copy that shows
+//!   one by itself corrects the start and counts none: it may be the first
+//!   from after that restart. If it is another restart, that one is told
+//!   too, and counted then.
 
 /// How much later than the kept one an estimate may be for the same start,
 /// in seconds, from a child's copy: above its 30 s between two full reads
@@ -38,6 +42,9 @@ const NOW_S: i32 = 3;
 /// not to show in a copy of its uptime: the slack, and as much again for the
 /// copy before it, which was late itself.
 const YOUNG_S: u32 = 2 * COPY_S.unsigned_abs();
+/// For how long after a restart that was told a copy may be the first from
+/// after it, in seconds.
+const SETTLE_S: u32 = YOUNG_S;
 
 /// A device's start, in seconds on this coordinator's clock, which may be
 /// before the coordinator's own start, so negative; and its restarts.
@@ -55,12 +62,15 @@ pub(crate) struct Started {
     told: bool,
     /// A copy showed a restart that is still to be told.
     ahead: bool,
+    /// Until when a copy that shows a restart corrects the last one told,
+    /// in seconds.
+    settles_s: u32,
 }
 
 impl Started {
     /// Not known: no read yet.
     pub(crate) const UNKNOWN: Started =
-        Started { start: i32::MIN, uptime: 0, last: i32::MIN, restarts: 0, told: false, ahead: false };
+        Started { start: i32::MIN, uptime: 0, last: i32::MIN, restarts: 0, told: false, ahead: false, settles_s: 0 };
 
     /// This coordinator's own read at `at_ms` showed `uptime_s`, and `anew`
     /// where something else in it shows a restart: another image. Whether
@@ -69,14 +79,23 @@ impl Started {
         self.take(at_ms, uptime_s, anew, NOW_S)
     }
 
-    /// The same of a child's copy, read by it at about `at_ms`.
+    /// The same of a child's copy, read by it at about `at_ms`. True also
+    /// where it corrects the start of a restart counted before.
     pub(crate) fn read_copy(&mut self, at_ms: u64, uptime_s: u32, anew: bool) -> bool {
-        let young = self.uptime <= YOUNG_S;
+        let read_s = u32::try_from(at_ms / 1_000).unwrap_or(u32::MAX);
+        let (young, counted) = (self.uptime <= YOUNG_S, self.restarts);
         let shown = self.take(at_ms, uptime_s, anew || (self.told && young), COPY_S);
-        if shown {
-            self.ahead = !core::mem::take(&mut self.told);
+        if !shown {
+            return false;
         }
-        shown
+        if core::mem::take(&mut self.told) {
+            self.settles_s = read_s.saturating_add(SETTLE_S);
+        } else if read_s < self.settles_s {
+            self.restarts = counted;
+        } else {
+            self.ahead = true;
+        }
+        true
     }
 
     /// The coordinator above the device says that it restarted since it last
@@ -168,6 +187,49 @@ mod tests {
             started.read_now(1_050_500 + k * 30_000, 32 + u32::try_from(k).unwrap() * 29, false);
         }
         assert_eq!(started.seconds(), Some(1_018));
+    }
+
+    /// Two coordinators down (the review of 28.12.2026).
+    #[test]
+    fn a_restart_told_before_its_copy_is_fresh_counts_once_and_so_does_the_next() {
+        let young = || {
+            let mut started = Started::UNKNOWN;
+            started.read_copy(1_000_000, 10, false);
+            started.read_copy(1_050_000, 60, false);
+            started.told();
+            started
+        };
+        let mut started = young();
+        // From before the restart at 1070 s, then the first after it.
+        started.read_copy(1_060_000, 70, false);
+        assert_eq!(started.restarts(), 1);
+        assert!(started.read_copy(1_085_000, 15, false));
+        assert_eq!((started.restarts(), started.seconds()), (1, Some(1_070)));
+        // The next, at the same uptime as before it, is not swallowed.
+        started.told();
+        started.read_copy(1_100_000, 15, false);
+        assert_eq!(started.restarts(), 2);
+
+        // Another right after the first: the copy shows it before it is
+        // told, or is told of both before it shows either.
+        let mut ahead = young();
+        ahead.read_copy(1_071_000, 1, false);
+        ahead.read_copy(1_080_000, 0, false);
+        ahead.told();
+        ahead.read_copy(1_090_000, 10, false);
+        assert_eq!((ahead.restarts(), ahead.seconds()), (2, Some(1_080)));
+        let mut both = young();
+        both.read_copy(1_060_000, 70, false);
+        both.told();
+        both.read_copy(1_075_000, 5, false);
+        both.read_copy(1_085_000, 3, false);
+        assert_eq!((both.restarts(), both.seconds()), (2, Some(1_082)));
+        // Long after, a copy that shows one by itself counts as ever.
+        both.read_copy(1_400_000, 318, false);
+        both.read_copy(1_430_000, 2, false);
+        both.told();
+        both.read_copy(1_440_000, 12, false);
+        assert_eq!(both.restarts(), 3);
     }
 
     #[test]

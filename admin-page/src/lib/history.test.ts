@@ -169,4 +169,11 @@ test('a restart the root counted is over, though its clock is not set or the sta
     b.restart.feed({ started: 1_004_000, restarts: 3 });
     assert.equal(b.phase(), 'done');
   }
+  // The count begins again at 0 where the root lists the device anew.
+  const b = bench();
+  b.restart.feed({ started: null, restarts: 2 });
+  b.restart.confirm(true);
+  await b.restart.restart();
+  b.restart.feed({ started: null, restarts: 0 });
+  assert.equal(b.phase(), 'done');
 });
