@@ -80,8 +80,6 @@
       <p class="hint">
         {#if stale}
           As it last told them: they can be set once it answers.
-        {:else if path === 'root'}
-          What is connected to each port. The root does not find it out by itself.
         {:else}
           What is connected to each port. One not set finds its device by itself.
         {/if}
