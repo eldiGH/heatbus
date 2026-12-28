@@ -117,9 +117,9 @@ values = [
 [[enum]]
 name = "PortMode"
 provisional = true
-doc = "What a coordinator's port does (§4.2), `port_N_mode`. Every port starts `unconfigured`, listening only (§4.8)."
+doc = "What a coordinator's port does (§4.2), `port_N_mode`. Every port starts `unconfigured` (§4.8)."
 values = [
-  { name = "unconfigured", value = 0, doc = "Listen only, never transmit; answer a frame addressed to this coordinator while no other port holds the uplink (§4.8 auto-promotion)." },
+  { name = "unconfigured", value = 0, doc = "Listen, and answer a frame addressed to this coordinator while no other port holds the uplink (§4.8 auto-promotion). While the coordinator has a parent or is the root, a header read every 10 s looks for a device, and one that answers sets the port's mode (§4.9); else it never transmits." },
   { name = "room_unit", value = 1, doc = "Master: poll a room unit." },
   { name = "uplink_slave", value = 2, doc = "The parent coordinator is master here: answer only. At most one port." },
   { name = "uplink_master", value = 3, doc = "Master: a child coordinator is below; mirror its subtree (§4.5)." },
@@ -3495,7 +3495,7 @@ range = [0, 1]
 na = 0xFFFF
 since_minor = 1
 provisional = true
-doc = "1: this coordinator is the root (§4.9): it joins the Wi-Fi network set below, takes the time from NTP, and will publish to MQTT. 0, the default, leaves the network off. Stored (§12.8 region 2); the button will set it too. Writing 0xFFFF resets it."
+doc = "1: this coordinator is the root (§4.9): it joins the Wi-Fi network set below, takes the time from NTP, publishes to MQTT, and looks for devices on its `unconfigured` ports with nobody above it. 0, the default, leaves the network off. Stored (§12.8 region 2); the button will set it too. Writing 0xFFFF resets it."
 
 [[block.register]]
 addr = 0x0901

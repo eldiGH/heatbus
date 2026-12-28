@@ -472,12 +472,12 @@ pub mod enums {
         }
     }
 
-    /// What a coordinator's port does (§4.2), `port_N_mode`. Every port starts `unconfigured`, listening only (§4.8).
+    /// What a coordinator's port does (§4.2), `port_N_mode`. Every port starts `unconfigured` (§4.8).
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
     #[cfg_attr(feature = "defmt", derive(defmt::Format))]
     #[repr(u16)]
     pub enum PortMode {
-        /// Listen only, never transmit; answer a frame addressed to this coordinator while no other port holds the uplink (§4.8 auto-promotion).
+        /// Listen, and answer a frame addressed to this coordinator while no other port holds the uplink (§4.8 auto-promotion). While the coordinator has a parent or is the root, a header read every 10 s looks for a device, and one that answers sets the port's mode (§4.9); else it never transmits.
         Unconfigured = 0,
         /// Master: poll a room unit.
         RoomUnit = 1,
@@ -494,10 +494,10 @@ pub mod enums {
         pub const DEF: crate::EnumDef = crate::EnumDef {
             name: "PortMode",
             #[cfg(feature = "docs")]
-            doc: "What a coordinator's port does (§4.2), `port_N_mode`. Every port starts `unconfigured`, listening only (§4.8).",
+            doc: "What a coordinator's port does (§4.2), `port_N_mode`. Every port starts `unconfigured` (§4.8).",
             provisional: true,
             values: &[
-                crate::EnumValue { name: "unconfigured", value: 0, #[cfg(feature = "docs")] doc: "Listen only, never transmit; answer a frame addressed to this coordinator while no other port holds the uplink (§4.8 auto-promotion)." },
+                crate::EnumValue { name: "unconfigured", value: 0, #[cfg(feature = "docs")] doc: "Listen, and answer a frame addressed to this coordinator while no other port holds the uplink (§4.8 auto-promotion). While the coordinator has a parent or is the root, a header read every 10 s looks for a device, and one that answers sets the port's mode (§4.9); else it never transmits." },
                 crate::EnumValue { name: "room_unit", value: 1, #[cfg(feature = "docs")] doc: "Master: poll a room unit." },
                 crate::EnumValue { name: "uplink_slave", value: 2, #[cfg(feature = "docs")] doc: "The parent coordinator is master here: answer only. At most one port." },
                 crate::EnumValue { name: "uplink_master", value: 3, #[cfg(feature = "docs")] doc: "Master: a child coordinator is below; mirror its subtree (§4.5)." },
@@ -9110,7 +9110,7 @@ pub mod coordinator {
 
     /// `0x0900` `root`: u16, R/W, since protocol 1.1, provisional.
     ///
-    /// 1: this coordinator is the root (§4.9): it joins the Wi-Fi network set below, takes the time from NTP, and will publish to MQTT. 0, the default, leaves the network off. Stored (§12.8 region 2); the button will set it too. Writing 0xFFFF resets it.
+    /// 1: this coordinator is the root (§4.9): it joins the Wi-Fi network set below, takes the time from NTP, publishes to MQTT, and looks for devices on its `unconfigured` ports with nobody above it. 0, the default, leaves the network off. Stored (§12.8 region 2); the button will set it too. Writing 0xFFFF resets it.
     pub const ROOT: crate::Reg = crate::Reg {
         name: "root",
         addr: 0x0900,
@@ -9127,7 +9127,7 @@ pub mod coordinator {
         since_minor: 1,
         provisional: true,
         #[cfg(feature = "docs")]
-        doc: "1: this coordinator is the root (§4.9): it joins the Wi-Fi network set below, takes the time from NTP, and will publish to MQTT. 0, the default, leaves the network off. Stored (§12.8 region 2); the button will set it too. Writing 0xFFFF resets it.",
+        doc: "1: this coordinator is the root (§4.9): it joins the Wi-Fi network set below, takes the time from NTP, publishes to MQTT, and looks for devices on its `unconfigured` ports with nobody above it. 0, the default, leaves the network off. Stored (§12.8 region 2); the button will set it too. Writing 0xFFFF resets it.",
     };
 
     /// `0x0901` `network_set`: u16, R, since protocol 1.1, provisional.

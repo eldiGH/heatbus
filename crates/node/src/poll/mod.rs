@@ -923,7 +923,7 @@ pub enum Port {
     /// `uplink_master` mode.
     Coordinator(child::ChildPoller),
     /// `unconfigured`: listening, and probed while the coordinator has a
-    /// parent ([`probe`]).
+    /// parent or is the root ([`probe`]).
     Listening(probe::Prober),
 }
 

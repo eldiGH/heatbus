@@ -103,7 +103,7 @@ test('a port is offered what it can take, and never a second line to the parent'
   assert.deepEqual(offered({ ...BOARD, ports: [null] }, 1)[0], '', 'a mode of a newer build');
   // On the bench, 21.12.2026: K2 found its unit again at once, and the port never showed as not set.
   assert.deepEqual(offered(BOARD, 1, true), ['room_unit', 'uplink_master']);
-  assert.ok(offered({ ...BOARD, path: 'root' }, 1, true).includes('unconfigured'), 'the root finds none by itself');
+  assert.deepEqual(offered({ ...BOARD, path: 'root' }, 1, true), ['room_unit', 'uplink_master'], 'the root’s too');
   assert.deepEqual([isUplink(BOARD, 3), isUplink(BOARD, 4)], [true, false]);
   assert.deepEqual([modeOf('room_unit'), modeOf(''), modeOf('toString')], ['room_unit', null, null]);
 });
@@ -116,7 +116,7 @@ test('what a port set to something else cuts off is said', () => {
     'Port 2 loses the coordinator, and everything below it.',
   ]);
   assert.deepEqual(lost('2', { port_1: 'unconfigured' }), [], 'found again by itself');
-  assert.deepEqual(lost('root', { port_1: 'unconfigured' }), ['Port 1 loses Hall’s room unit.']);
+  assert.deepEqual(lost('root', { port_1: 'unconfigured' }), [], 'on the root too');
   assert.deepEqual(lost('2', { port_4: 'room_unit' }), [], 'nothing was there');
 });
 

@@ -597,11 +597,13 @@ impl Coordinator {
 
     /// Whether port `port`, numbered from 1, may probe its line at `now_ms`
     /// ([`crate::poll::probe`], §4.9): only while the coordinator has a
-    /// parent, heard within [`crate::uplink::HOLD_MS`] on another port, so
-    /// the tree is discovered from the root down and two coordinators with
-    /// no parent never both take a link as master.
+    /// parent, heard within [`crate::uplink::HOLD_MS`] on another port, or
+    /// is the root, which needs nobody above it. So the tree is discovered
+    /// from the root down, and two coordinators with no parent never both
+    /// take a link as master. The port that hears a parent, on the root a
+    /// PC's, is left alone.
     pub fn may_probe(&self, port: usize, now_ms: u64) -> bool {
-        self.uplink.holder(now_ms).is_some_and(|up| up != port)
+        self.uplink.holder(now_ms).map_or(self.config.network.root, |up| up != port)
     }
 
     /// Port `port`, numbered from 1, found a device that makes it `mode`
@@ -2690,6 +2692,31 @@ pub(crate) mod tests {
         assert!(!k2.found(3, PortMode::RoomUnit));
         // Once the parent has been silent 5 minutes, K2 stops probing.
         assert!(!k2.may_probe(2, 1_000 + crate::uplink::HOLD_MS));
+    }
+
+    // Until 28.12.2026 a root whose parent, a PC on the bench, was silent
+    // found nothing on its ports.
+    #[test]
+    fn a_root_finds_what_is_on_its_ports_with_nobody_above_it() {
+        let mut k1 = Coordinator::new(&BOARD, Config::DEFAULT);
+        k1.config.network.root = true;
+        let mut k1_ports = vec![Port::of::<1>(PortMode::Unconfigured), Port::of::<1>(PortMode::Unconfigured)];
+        let mut k2 = Coordinator::new(&BOARD, Config::DEFAULT);
+
+        // From its start, though no port of it has heard a frame.
+        let found = probe(&mut k1, &mut k1_ports, 1, 0, |req| k2.heard(1, 0).then(|| bus(&mut k2.bank(&[], 0), req)));
+        assert_eq!(found, Some(PortMode::UplinkMaster));
+        assert_eq!(k1.config().ports.mode(1), PortMode::UplinkMaster);
+
+        // A PC on a port of it: that one is left alone while it is used, the
+        // others probed on, before and after the PC goes quiet.
+        assert!(k1.heard(3, 1_000));
+        assert!(!k1.may_probe(3, 1_000) && k1.may_probe(2, 1_000));
+        assert!(k1.may_probe(2, 1_000 + crate::uplink::HOLD_MS));
+
+        // No root any more, and nobody above it: it probes nothing.
+        k1.config.network.root = false;
+        assert!(!k1.may_probe(2, 1_000 + crate::uplink::HOLD_MS));
     }
 
     #[test]

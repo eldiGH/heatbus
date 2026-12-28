@@ -80,12 +80,12 @@ export function isUplink(board: Board, port: number): boolean {
 }
 
 /** What `board`'s port `port` can be set to, `chosen` among them. While another port answers its parent, none else
- * can be made to: the board refuses it. `answers` says whether a device answers on it: below the root such a port is
- * found again the moment it is not set (§4.9), so that is no choice there. */
+ * can be made to: the board refuses it. `answers` says whether a device answers on it: such a port is found again the
+ * moment it is not set (§4.9), so that is no choice there. */
 export function modeChoices(board: Board, port: number, chosen: PortMode | null, answers: boolean): Choice[] {
   const able = (mode: PortMode) => {
     if (mode === chosen) return true;
-    if (mode === 'unconfigured') return !answers || board.path === 'root';
+    if (mode === 'unconfigured') return !answers;
     if (mode === 'uplink_slave' && board.uplink !== null && board.uplink !== port) return false;
     return has(board.takes[mode], port - 1);
   };
@@ -168,7 +168,7 @@ function named(device: Device, zone: Zone | undefined): string {
 }
 
 /** What saving `form` cuts off, a sentence each: a device on a port set to something else. A port not set finds its
- * device again by itself where the coordinator has a parent (§4.9); the root's does not. */
+ * device again by itself (§4.9). */
 export function cutOff(house: House, board: Board, form: BoardForm): string[] {
   return board.ports.flatMap((mode, i) => {
     const port = i + 1;
@@ -176,7 +176,7 @@ export function cutOff(house: House, board: Board, form: BoardForm): string[] {
     const device = onPort(house, board.path, port);
     if (!device || chosen === mode || chosen === undefined) return [];
     const needs: PortMode = device.kind === 'room_unit' ? 'room_unit' : 'uplink_master';
-    if (chosen === needs || (chosen === 'unconfigured' && board.path !== 'root')) return [];
+    if (chosen === needs || chosen === 'unconfigured') return [];
     const all = device.kind === 'coordinator' ? ', and everything below it' : '';
     return [`Port ${port} loses ${named(device, zoneOf(house.zones, device.path))}${all}.`];
   });
