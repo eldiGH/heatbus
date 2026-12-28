@@ -4,12 +4,15 @@
 //! with no error. Two things give it away:
 //!
 //! - **[`Doubt::Apart`]:** it reads [`APART_CENTI`] or more from the unit's
-//!   other thermometers for [`APART_MS`] on end. The BMP390 measures its own
-//!   temperature to correct its pressure, and every unit has one (§7.5). The
-//!   SCD4x, where fitted, can only speak for the SHT4x: a reading between
-//!   the two, or near either, is believed. On its own it accuses nobody, as
-//!   it takes 4 °C off for a heat of its own that it has less of in the mode
-//!   it runs in, and how far that puts it off is not measured.
+//!   other thermometers for [`APART_MS`], with no reading near them in
+//!   between. A time with nothing to compare, as either sensor fails, does
+//!   not start the hour again, so that one that fails now and then is
+//!   found too. The BMP390 measures its own temperature to correct its
+//!   pressure, and every unit has one (§7.5). The SCD4x, where fitted,
+//!   can only speak for the SHT4x: a reading between the two, or near
+//!   either, is believed. On its own it accuses nobody, as it takes 4 °C
+//!   off for a heat of its own that it has less of in the mode it runs
+//!   in, and how far that puts it off is not measured.
 //! - **[`Doubt::Stuck`]:** its reading has not moved by one step of 0.01 °C
 //!   for [`STUCK_MS`]. A working one moves within seconds, by its noise.
 //!

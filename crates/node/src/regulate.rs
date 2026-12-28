@@ -633,7 +633,6 @@ mod tests {
         assert_eq!(open, 9 * 60);
     }
 
-    // Owner, 25.12.2026: every loop that time alone switches says when.
     #[test]
     fn a_zone_whose_unit_doubts_its_temperature_is_lost_at_once_and_back_with_it() {
         let mut r = Regulator::new();
@@ -654,6 +653,7 @@ mod tests {
         assert_eq!(state.flags & (zone_flags::LOST | zone_flags::OPEN), 0, "believed again, and warm: closed");
     }
 
+    // Owner, 25.12.2026: every loop that time alone switches says when.
     #[test]
     fn the_safe_duty_goes_by_the_clock_and_tells_when_it_switches() {
         let mut r = Regulator::new();

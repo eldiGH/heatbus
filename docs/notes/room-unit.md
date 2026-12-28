@@ -42,7 +42,7 @@
 
 A sensor that failed was noticed; one that answers with a plausible, wrong temperature was not, and would have kept its room hot or cold all winter. The unit now doubts its SHT4x (`heatbus_sensors::thermometers`, run by the hub as each reading comes) where:
 
-- **it reads 3 °C or more from the unit's other thermometers for an hour.** The BMP390 and the SCD41 each measure their own temperature, which nothing used. It is believed again within 2 °C of them;
+- **it reads 3 °C or more from the unit's other thermometers for an hour.** The BMP390 and the SCD41 each measure their own temperature, which nothing used. A time when either sensor fails, so that nothing compares, does not start the hour again: a sensor that fails now and then is found too. It is believed again within 2 °C of them;
 - **or its reading has not moved by one step of 0.01 °C for a day.** A working one moves within seconds, by its noise. It is believed again at its next move, or after it failed and came back.
 
 What follows, and why so:
