@@ -22,7 +22,10 @@
 //!   and `line`. `failed_polls`, how many polls of it failed on the
 //!   coordinator whose port it is on, since that one started; 255 is that
 //!   or more, `null` unknown, as for the root, and while the device is
-//!   silent, when it would rise with every poll. A room unit's `fitted` and
+//!   silent, when it would rise with every poll. `restarts`, how often the
+//!   root saw it start anew since the root's own start, wrapping at 65536
+//!   (`null` for the root itself): known without the root's clock, and also
+//!   where `started` moves too little to tell. A room unit's `fitted` and
 //!   `healthy`, which sensors it has and which of them work (the low and
 //!   the high byte of its `sensor_flags`), and its calibration offsets,
 //!   `cal_temp` in K, `cal_rh` in %, `cal_co2` in ppm and `cal_pressure` in
@@ -401,6 +404,7 @@ impl Watcher {
         // message would go out each second, and it is said to be silent.
         let failed = tree::failed_polls(v.ports, device.path).filter(|_| !device.stale);
         j.key("failed_polls").fixed_or_null(failed.map(i64::from), 0);
+        j.key("restarts").fixed_or_null(tree::restarts(v.ports, device.path).map(i64::from), 0);
         if device.coordinator {
             // Its place's, which the root keeps: told before the board has it.
             j.key("name").string(v.c.config().names.of(device.path).as_str());
@@ -845,6 +849,8 @@ mod tests {
         let root = first.iter().find(|m| m["path"] == "root").unwrap();
         assert_eq!((&root["started"], &root["last_error"]), (&"2000-01-01T00:16:40Z".into(), &Value::Null));
         assert!(root.get("failed_polls").is_none() && root.get("fitted").is_none());
+
+        assert_eq!((&unit["restarts"], &root["restarts"]), (&0.into(), &Value::Null));
 
         // A sensor fails 40 s on, and the unit is given an offset.
         let Some(Port::RoomUnit(poller)) = ports.pop() else { unreachable!() };
@@ -1299,7 +1305,7 @@ mod tests {
         let since = r#","since":"2000-01-01T00:00:00Z""#.len();
         let count = r#","error_count":65535"#.len();
         let own = r#""wifi_rssi":-128,"clock":"#.len() + 24;
-        let failed = r#","failed_polls":255"#.len();
+        let failed = r#","failed_polls":255,"restarts":65535"#.len();
         // A name of 24 bytes, each a quote, which JSON writes as two.
         let name = 2 * crate::name::NAME_BYTES;
         let rest = (path + since + count + failed).max(own);

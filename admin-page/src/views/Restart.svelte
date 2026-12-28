@@ -31,7 +31,7 @@
     },
   });
   $effect(() => {
-    restart.feed(device.started);
+    restart.feed(device);
   });
   onDestroy(() => {
     restart.drop();

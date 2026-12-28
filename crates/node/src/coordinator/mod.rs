@@ -1613,6 +1613,14 @@ impl Coordinator {
         }
     }
 
+    /// `hot_own_version`: moves whenever what its own block shows of its
+    /// channels, of its ports' rollouts or of its `ports`' restarts does.
+    fn own_version(&self, ports: &[Port]) -> u16 {
+        [self.outputs.version(), self.rollouts_version, tree::restarts_seen(ports)]
+            .into_iter()
+            .fold(0, u16::wrapping_add)
+    }
+
     /// What the rollout does on every port at once, as its own block shows
     /// it for the coordinator above ([`rollout::Summary`]).
     pub fn rollouts(&self) -> rollout::Summary {
@@ -1851,7 +1859,7 @@ impl Bank<'_> {
         }
         let c = &self.coordinator;
         let word = settings::word(&c.config, c.zone, c.channel, addr).or_else(|| c.summary_word(addr));
-        let word = word.or_else(|| tree::failed_polls_word(self.ports, addr));
+        let word = word.or_else(|| tree::ports_word(self.ports, addr));
         if let Some(word) = word.or_else(|| Shown::has(addr).then(|| c.board_shown().word(addr))?) {
             return Ok(word);
         }
@@ -1888,7 +1896,7 @@ impl Bank<'_> {
             a if a == co::CHANNEL_VALVE.addr => c.outputs.valve(c.channel).raw(),
             a if a == co::CHANNEL_FEED.addr => c.outputs.feed(c.channel).raw(),
             a if co::RANGE_ROLLOUT.contains(a) => c.rollout_word(a),
-            a if a == co::HOT_OWN_VERSION.addr => c.outputs.version().wrapping_add(c.rollouts_version),
+            a if a == co::HOT_OWN_VERSION.addr => c.own_version(self.ports),
             a if a == co::SCHEDULE_VERSION.addr => c.schedule_version(c.zone),
             a if LEVELS_SHOWN.contains(&a) => levels::others_words(&zone.others)[usize::from(a - LEVELS_SHOWN.start())],
             a if a == co::SELECTOR.addr => selector_hi,
@@ -3064,6 +3072,8 @@ pub(crate) mod tests {
         pub(crate) now: u64,
         /// When K2 last started, on K1's clock.
         booted: u64,
+        /// The same of the unit.
+        unit_booted: u64,
         /// Every nth reply is lost; 0 for none.
         lose: u32,
         /// The lines that carry nothing: K1's to K2, K2's to the unit.
@@ -3087,6 +3097,7 @@ pub(crate) mod tests {
                 wire: [None, None],
                 now: 0,
                 booted: 0,
+                unit_booted: 0,
                 lose: 0,
                 cut: [false; 2],
                 replies: 0,
@@ -3098,7 +3109,7 @@ pub(crate) mod tests {
         fn step(&mut self) {
             let now = self.now;
             if now.is_multiple_of(1_000) {
-                self.unit.advance(u32::try_from(now / 1_000).unwrap());
+                self.unit.advance(u32::try_from((now - self.unit_booted) / 1_000).unwrap());
             }
             let tick = now.is_multiple_of(1_000);
             for i in [1, 0] {
@@ -3195,6 +3206,12 @@ pub(crate) mod tests {
             self.ports[1] = vec![Port::of::<1>(PortMode::RoomUnit)];
             self.ports[1][0].look(true);
             self.wire[1] = None;
+        }
+
+        /// The unit restarts as it was made.
+        fn restart_unit(&mut self) {
+            self.unit_booted = self.now;
+            self.unit = bench().device;
         }
 
         fn worst(&mut self, change: impl Fn(&mut Tree, i16), done: impl Fn(&Tree, i16) -> bool + Copy) -> u64 {
@@ -4030,6 +4047,40 @@ pub(crate) mod tests {
         assert_eq!(word, [u16::from(k2s), 0, 0, 0, 0, 0, 0, 0], "port 1's in the low byte");
         // The same start after it all, or a nearer one: no restart was seen.
         assert!(started(&t, &[1, 1]).is_some_and(|s| s >= 0) && started(&t, &[1, 1]) <= first);
+    }
+
+    /// The review of a device's page left it open (24.12.2026): within 45 s
+    /// of the start before, a restart below a child was not seen.
+    #[test]
+    fn every_restart_below_a_child_is_seen_within_seconds_and_once() {
+        let mut t = Tree::new();
+        let unit = Path::from_hops(&[1, 1]).unwrap();
+        let seen = |t: &Tree| tree::restarts(&t.ports[0], unit);
+        let started = |t: &Tree| tree::at(&t.ports[0], unit).and_then(Node::started_s).unwrap();
+        t.run(50_000);
+        assert_eq!((seen(&t), tree::restarts(&t.ports[0], Path::HERE)), (Some(0), None));
+        // Young, then soon after the start before, then after minutes, then
+        // after hours.
+        for (n, wait_ms) in [(1, 0), (2, 6_000), (3, 13_000), (4, 200_000), (5, 7_000), (6, 4_000_000)] {
+            t.run(wait_ms);
+            t.restart_unit();
+            let at_s = i32::try_from(t.now / 1_000).unwrap();
+            let took = t.until(|t| seen(t) == Some(n));
+            // K2 reads the unit in full every 30 s, and at once after it was
+            // lost or its counter moved.
+            assert!(took <= 34_000, "restart {n} after {took} ms");
+            t.run(1_500);
+            assert!((at_s - 1..=at_s + 4).contains(&started(&t)), "restart {n} at {at_s}: {}", started(&t));
+        }
+        t.run(120_000);
+        assert_eq!(seen(&t), Some(6), "each once");
+        // K2 restarts, and says nothing of its unit's before: no restart of it.
+        let stored = *t.k[1].config();
+        t.restart_child(&stored);
+        t.run(90_000);
+        assert_eq!((seen(&t), t.ports[0][0].restarts()), (Some(6), Some(1)));
+        t.restart_unit();
+        t.until(|t| seen(t) == Some(7));
     }
 
     /// A mode that came down hours after it was asked for would be a

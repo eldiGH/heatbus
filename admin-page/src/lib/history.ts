@@ -115,11 +115,15 @@ const UNSEEN_MS = 10_000;
 /** Where a device's restart stands. */
 export interface RestartState {
   /** Nothing asked; asked whether to; the root is being asked; the device is waited for; it started anew; it was
-   * asked to, and whether it did cannot be seen, as the root's clock is not set. */
+   * asked to, and whether it did cannot be seen: the root, whose clock is not set. */
   phase: 'idle' | 'confirming' | 'asking' | 'waiting' | 'done' | 'unseen';
   /** Why the last one failed, until the next. */
   error: string | null;
 }
+
+/** What the feed tells of a device's starts (`Device`): when the last was, by the root's clock, and how many of its
+ * restarts the root saw, which it knows without a clock, but not of itself. */
+export type Starts = Pick<Device, 'started' | 'restarts'>;
 
 /** What a restart does in the world. */
 export interface RestartEffects {
@@ -134,10 +138,10 @@ export class Restart {
   readonly #effects: RestartEffects;
   readonly #path: string;
   #state: RestartState = { phase: 'idle', error: null };
-  /** When the device started, as the feed last told; `null` where it does not know: the root's clock is not set. */
-  #started: number | null = null;
+  /** The device's starts as the feed last told. */
+  #starts: Starts = { started: null, restarts: null };
   /** The same as the restart was asked; `null` while none is waited for. */
-  #before: number | null = null;
+  #before: Starts | null = null;
   #cancel: (() => void) | null = null;
   readonly #listeners = new Set<(state: RestartState) => void>();
 
@@ -153,13 +157,16 @@ export class Restart {
     return () => this.#listeners.delete(run);
   }
 
-  /** The feed tells when the device last started. */
-  feed(started: number | null): void {
-    this.#started = started;
-    // A start later than the one before: it is back. Some slack, as the same start is told a second or two apart.
+  /** The feed tells the device's starts. */
+  feed({ started, restarts }: Starts): void {
+    this.#starts = { started, restarts };
     const before = this.#before;
-    if (this.#state.phase !== 'waiting' || started === null || before === null) return;
-    if (started > before + 5000) this.#end('done');
+    if (this.#state.phase !== 'waiting' || before === null) return;
+    // A restart counted, or a start later than the one before: it is back. Some slack for the latter, as the same
+    // start is told a second or two apart.
+    const counted = restarts !== null && before.restarts !== null && restarts > before.restarts;
+    const later = started !== null && before.started !== null && started > before.started + 5000;
+    if (counted || later) this.#end('done');
   }
 
   /** Ask whether to, or take that back. */
@@ -171,14 +178,14 @@ export class Restart {
   /** Restart it. */
   async restart(): Promise<void> {
     if (this.#state.phase !== 'confirming') return;
-    const before = this.#started;
+    const before = this.#starts;
     this.#set({ phase: 'asking', error: null });
     const outcome = await this.#effects.ask({ type: 'restart', path: this.#path });
     if (outcome.kind !== 'done') {
       this.#set({ phase: 'idle', error: outcomeWords(outcome) });
       return;
     }
-    if (before === null) {
+    if (before.started === null && before.restarts === null) {
       // A start told later would be the clock's news, not the device's.
       this.#end('unseen');
       return;
@@ -188,18 +195,10 @@ export class Restart {
     this.#cancel = this.#effects.after(RESTART_MS, () => {
       this.#cancel = null;
       this.#before = null;
-      this.#set({ phase: 'idle', error: this.#unseen() });
+      this.#set({ phase: 'idle', error: 'It was asked to restart, but shows no new start.' });
     });
     // It may be back already where the feed was faster than the result.
-    this.feed(this.#started);
-  }
-
-  /** What is said where no new start showed. A unit below another coordinator shows one only where it is some
-   * 45 s after the start before (`heatbus_node::poll::started`). */
-  #unseen(): string {
-    const deep = this.#path.includes('-');
-    const again = deep ? ' One restarted within the last minute may not show another.' : '';
-    return `It was asked to restart, but shows no new start.${again}`;
+    this.feed(this.#starts);
   }
 
   /** Stop waiting: the page is left. */

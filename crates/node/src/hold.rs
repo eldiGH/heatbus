@@ -71,7 +71,6 @@ use crate::baseline::{At, ZoneCommand};
 use crate::clock::UNIX_2000_S;
 use crate::poll::RoomUnitPoller;
 use crate::poll::commands::Command;
-use crate::poll::started::NOW_S;
 
 /// Two ends this close are one hold's, s: a taken hold is not stored again
 /// for the seconds between the unit's count and this coordinator's clock,
@@ -214,19 +213,13 @@ struct Looked {
     read_ms: u64,
     /// The restarts its poller had seen of it by then.
     restarts: u16,
-    /// When it started ([`RoomUnitPoller::started_s`]).
-    started_s: Option<i32>,
 }
 
 impl Looked {
     /// Whether the unit of `now` may have lost a hold this one had: it is
-    /// on another port, or it restarted since, as its poller counted or as
-    /// its start tells, which also shows a restart too soon after the one
-    /// before for its uptime to have gone back.
+    /// on another port, or it restarted since.
     const fn lost_by(self, now: Looked) -> bool {
-        let later =
-            matches!((self.started_s, now.started_s), (Some(was), Some(now)) if now > was.saturating_add(NOW_S));
-        self.port != now.port || self.restarts != now.restarts || later
+        self.port != now.port || self.restarts != now.restarts
     }
 }
 
@@ -256,7 +249,7 @@ impl Keeper {
             *self = Keeper::NEW;
             return;
         };
-        let now = Looked { port, read_ms, restarts: unit.restarts(), started_s: unit.started_s() };
+        let now = Looked { port, read_ms, restarts: unit.restarts() };
         // A hold or its end on its way: what the mirror shows is from
         // before it.
         let on_its_way = unit.commands().any(|c| matches!(c, Command::Hold { .. } | Command::EndHold));

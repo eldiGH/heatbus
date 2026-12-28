@@ -184,6 +184,7 @@ test('a zone, a device and what went', () => {
     started: null,
     lastError: null,
     failedPolls: null,
+    restarts: null,
     crash: null,
     unit: { supply: 23.9, chip: 26, sensorsOk: false, fitted: null, healthy: null, offsets: null },
   });
@@ -191,14 +192,14 @@ test('a zone, a device and what went', () => {
   const told = parse(
     '{"type":"device","path":"1-2","stale":false,"kind":"room_unit","since":null,"fw_version":"0.193","errors":[],' +
       '"error_count":2,"temp_mcu":26,"v_supply":23900,"started":"2026-12-24T08:00:05Z","last_error":"sensor_fault",' +
-      '"last_error_at":"2026-12-24T09:30:00Z","failed_polls":3,"temperature":20.5,"humidity":45.02,"co2":647,' +
+      '"last_error_at":"2026-12-24T09:30:00Z","failed_polls":3,"restarts":2,"temperature":20.5,"humidity":45.02,"co2":647,' +
       '"voc":100,"nox":1,"pressure":98300,"lux":150,"sensors_ok":true,"fitted":31,"healthy":31,"cal_temp":-0.35,' +
       '"cal_rh":1.50,"cal_co2":0,"cal_pressure":150}',
   );
   assert.equal(told?.type, 'device');
   assert.equal(told.started, Date.parse('2026-12-24T08:00:05Z'));
   assert.deepEqual(told.lastError, { code: 'sensor_fault', at: Date.parse('2026-12-24T09:30:00Z') });
-  assert.equal(told.failedPolls, 3);
+  assert.deepEqual([told.failedPolls, told.restarts], [3, 2]);
   assert.deepEqual(told.unit, {
     supply: 23.9,
     chip: 26,

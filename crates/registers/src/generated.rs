@@ -6414,6 +6414,28 @@ pub mod coordinator {
         doc: "How many times the device started since the crash: 1 where its last start followed it. Saturates at 255.",
     };
 
+    /// `0x005f` `port_restarts`: u16, R, since protocol 1.1, provisional.
+    ///
+    /// Which of this coordinator's ports' devices started anew: bit p − 1 for port p, which turns over each time the device there is seen to have restarted, or to run another image (§13.8; a proposal, 28.12.2026). In the block a parent mirrors, and `hot_own_version` moves with it, so a parent sees a restart soon after this coordinator does, also one so soon after the start before that the device's `uptime` does not show it. All 0 as this coordinator starts, and a port's 0 where its mode changes; bit 15 reads 0. A bit and no count, as this is the last register free in that block.
+    pub const PORT_RESTARTS: crate::Reg = crate::Reg {
+        name: "port_restarts",
+        addr: 0x005f,
+        ty: crate::Type::U16,
+        access: crate::Access::Read,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        #[cfg(feature = "docs")]
+        doc: "Which of this coordinator's ports' devices started anew: bit p − 1 for port p, which turns over each time the device there is seen to have restarted, or to run another image (§13.8; a proposal, 28.12.2026). In the block a parent mirrors, and `hot_own_version` moves with it, so a parent sees a restart soon after this coordinator does, also one so soon after the start before that the device's `uptime` does not show it. All 0 as this coordinator starts, and a port's 0 where its mode changes; bit 15 reads 0. A bit and no count, as this is the last register free in that block.",
+    };
+
     /// `0x0060` `cmd`: u16, W.
     ///
     /// Write a command, as on a room unit. Reads 0. A command the device does not support gets exception 03. Never moves.
@@ -6878,7 +6900,7 @@ pub mod coordinator {
 
     /// `0x007c` `hot_own_version`: u16, R, since protocol 1.1, provisional.
     ///
-    /// Hot block, its last register, after `recent_zones`: moves, wrapping, whenever what this coordinator's own block shows of its actuator channels (`channels_version`) or of its ports' rollouts (`rollouts_version` to `rollouts_progress_13_15`, `rollouts_error_1_8` and `rollouts_error_9_15`) changes: where it moved, the parent reads this coordinator's own block again, so the root has both within a second or two a level rather than at the next sweep. 0 after a boot.
+    /// Hot block, its last register, after `recent_zones`: moves, wrapping, whenever what this coordinator's own block shows of its actuator channels (`channels_version`) or of its ports' rollouts (`rollouts_version` to `rollouts_progress_13_15`, `rollouts_error_1_8` and `rollouts_error_9_15`) changes, or a device on one of them started anew (`port_restarts`): where it moved, the parent reads this coordinator's own block again, so the root has both within a second or two a level rather than at the next sweep. 0 after a boot.
     pub const HOT_OWN_VERSION: crate::Reg = crate::Reg {
         name: "hot_own_version",
         addr: 0x007c,
@@ -6895,7 +6917,7 @@ pub mod coordinator {
         since_minor: 1,
         provisional: true,
         #[cfg(feature = "docs")]
-        doc: "Hot block, its last register, after `recent_zones`: moves, wrapping, whenever what this coordinator's own block shows of its actuator channels (`channels_version`) or of its ports' rollouts (`rollouts_version` to `rollouts_progress_13_15`, `rollouts_error_1_8` and `rollouts_error_9_15`) changes: where it moved, the parent reads this coordinator's own block again, so the root has both within a second or two a level rather than at the next sweep. 0 after a boot.",
+        doc: "Hot block, its last register, after `recent_zones`: moves, wrapping, whenever what this coordinator's own block shows of its actuator channels (`channels_version`) or of its ports' rollouts (`rollouts_version` to `rollouts_progress_13_15`, `rollouts_error_1_8` and `rollouts_error_9_15`) changes, or a device on one of them started anew (`port_restarts`): where it moved, the parent reads this coordinator's own block again, so the root has both within a second or two a level rather than at the next sweep. 0 after a boot.",
     };
 
     /// `0x00c0` `channel`: u16, R/W, since protocol 1.1, provisional.
@@ -9626,6 +9648,7 @@ pub mod coordinator {
         VALVE_TEST,
         VALVE_TEST_UNTIL,
         CRASH_STARTS,
+        PORT_RESTARTS,
         CMD,
         CHANNELS_VERSION,
         CHANNELS_COUNT,

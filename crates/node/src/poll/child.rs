@@ -575,7 +575,8 @@ pub struct Device {
     /// The child's `data_age` for it then, ms; `None` when the child had
     /// none.
     age_then_ms: Option<u64>,
-    /// When it started, as its windows showed.
+    /// When it started and how often it restarted, as its windows showed and
+    /// the coordinator it is on told.
     started: Started,
 }
 
@@ -631,6 +632,12 @@ impl Device {
     /// showed ([`Started`]); `None` before one was read.
     pub fn started_s(&self) -> Option<i32> {
         self.started.seconds().filter(|_| self.read_ms.is_some())
+    }
+
+    /// How many times it was seen to restart since it was first listed;
+    /// wraps.
+    pub const fn restarts(&self) -> u16 {
+        self.started.restarts()
     }
 
     /// Whether its window was read.
@@ -730,8 +737,9 @@ pub struct ChildPoller {
     /// sweep left as it is.
     own_due: bool,
     /// Whether the own block just read shows a port's rollout in another
-    /// state than the one before.
-    rollout_moved: bool,
+    /// state than the one before, or a device there started anew: the
+    /// devices are to be read with it.
+    below_moved: bool,
     /// The own block's read on the wire is that one: no sweep follows it.
     own_alone: bool,
     /// The `config_version` the round of zones under way started from.
@@ -870,7 +878,7 @@ impl ChildPoller {
             hot_config_version: None,
             hot_own_version: None,
             own_due: false,
-            rollout_moved: false,
+            below_moved: false,
             own_alone: false,
             round_config_version: None,
             zone_check: 0,
@@ -1169,9 +1177,10 @@ impl ChildPoller {
                 let not_held = core::mem::take(&mut self.house_verify) && self.house_differs();
                 // Read for the channels or the rollout's progress alone, a
                 // sweep under way goes on from where it was; where a port's
-                // rollout came to another state, its devices are read now,
-                // so the root sees what they run with it.
-                let moved = core::mem::take(&mut self.rollout_moved);
+                // rollout came to another state, or its device started anew,
+                // its devices are read now, so the root sees what they run
+                // and since when with it.
+                let moved = core::mem::take(&mut self.below_moved);
                 let first = if core::mem::take(&mut self.own_alone) && !moved { self.sweep_next } else { Some(0) };
                 self.step = match first {
                     _ if self.house_due(now_ms) => Step::Send(Request::House),
@@ -1467,23 +1476,7 @@ impl ChildPoller {
                     self.place(n, path, at(2));
                 }
             }
-            Request::Own => {
-                let before = self.own_ms.map(|_| restart_marks(&self.own));
-                let states = rollout_states(&self.own);
-                let _ = words.copy_to(&mut self.own);
-                // A device below it began, held, booted or ended an update:
-                // what it runs may have changed with it.
-                self.rollout_moved = self.own_ms.is_some() && states != rollout_states(&self.own);
-                self.own_ms = Some(now_ms);
-                self.started.read_now(now_ms, uptime(&self.own));
-                // A child restarted, or running other firmware, may take
-                // what it refused.
-                if before.is_some_and(|before| {
-                    before.0 != restart_marks(&self.own).0 || before.1 > restart_marks(&self.own).1
-                }) {
-                    self.afresh();
-                }
-            }
+            Request::Own => self.take_own(now_ms, words),
             Request::Status(i) => {
                 self.sweep_ready = word(0) == SelectorStatus::Ready.raw();
                 self.sweep_age_ms = (word(1) != na::U16).then(|| u64::from(word(1)) * 1_000);
@@ -1494,18 +1487,71 @@ impl ChildPoller {
                     }
                 }
             }
-            Request::Window(i) => {
-                let device = &mut self.devices[usize::from(i)];
-                let _ = words.copy_to(&mut device.block);
-                if device.read_ms.replace(now_ms).is_none() {
-                    self.shown_version = self.shown_version.wrapping_add(1);
-                }
-                device.age_then_ms = self.sweep_age_ms;
-                if let Some(age_ms) = self.sweep_age_ms {
-                    device.started.read_copy(now_ms.saturating_sub(age_ms), uptime(&device.block));
-                }
+            Request::Window(i) => self.take_window(usize::from(i), now_ms, words),
+        }
+    }
+
+    /// Keep the child's own block, just read.
+    fn take_own(&mut self, now_ms: u64, words: &heatbus_protocol::pdu::Words<'_>) {
+        let before = self.own_ms.map(|_| self.own);
+        let _ = words.copy_to(&mut self.own);
+        self.own_ms = Some(now_ms);
+        let (version, uptime) = restart_marks(&self.own);
+        let anew = before.is_some_and(|before| {
+            let (before_version, before_uptime) = restart_marks(&before);
+            before_version != version || before_uptime > uptime
+        });
+        let restarted = self.started.read_now(now_ms, uptime, anew);
+        if let Some(before) = before {
+            let told = self.told(Path::HERE, port_restarts(&before) ^ port_restarts(&self.own), restarted);
+            // A device below it began, held, booted or ended an update: what
+            // it runs may have changed with it.
+            self.below_moved = told || rollout_states(&before) != rollout_states(&self.own);
+        }
+        // A child restarted, or running other firmware, may take what it
+        // refused.
+        if anew {
+            self.afresh();
+        }
+    }
+
+    /// Keep the window on the `i`th device below, just read.
+    fn take_window(&mut self, i: usize, now_ms: u64, words: &heatbus_protocol::pdu::Words<'_>) {
+        let device = &mut self.devices[i];
+        let before = device.read_ms.replace(now_ms).map(|_| device.block);
+        let _ = words.copy_to(&mut device.block);
+        if before.is_none() {
+            self.shown_version = self.shown_version.wrapping_add(1);
+        }
+        device.age_then_ms = self.sweep_age_ms;
+        let anew = before.is_some_and(|before| before[FW_VERSION] != device.block[FW_VERSION]);
+        let restarted = self
+            .sweep_age_ms
+            .is_some_and(|age_ms| device.started.read_copy(now_ms.saturating_sub(age_ms), uptime(&device.block), anew));
+        if let Some(before) = before
+            && device.is_coordinator()
+        {
+            let (path, turned) = (device.path, port_restarts(&before) ^ port_restarts(&device.block));
+            self.told(path, turned, restarted);
+        }
+    }
+
+    /// The coordinator at `above`, relative to the child, said that the
+    /// devices on the ports of `turned` (bit p − 1 for port p) started anew,
+    /// or, where it `restarted` itself, says nothing yet. Whether it told of
+    /// any held here.
+    fn told(&mut self, above: Path, turned: u16, restarted: bool) -> bool {
+        let mut any = false;
+        for device in &mut self.devices[..self.count.min(MAX_DEVICES)] {
+            let Some(port) = device.path.port_on(above) else { continue };
+            if restarted {
+                device.started.untold();
+            } else if turned & 1 << (port - 1) != 0 {
+                device.started.told();
+                any = true;
             }
         }
+        any
     }
 
     /// Keep what the hot block, just read, shows.
@@ -2410,7 +2456,7 @@ impl ChildPoller {
     /// Drop every mirror.
     const fn forget(&mut self) {
         self.own_ms = None;
-        self.started = Started::UNKNOWN;
+        self.started.forget();
         self.listed_version = None;
         self.zone_state_version = None;
         // A child replaced or long gone: compare everything afresh, and let
@@ -2447,6 +2493,11 @@ impl ChildPoller {
     /// own block showed ([`Started`]); `None` before it was read.
     pub fn started_s(&self) -> Option<i32> {
         self.started.seconds().filter(|_| self.own_ms.is_some())
+    }
+
+    /// How many times the child was seen to restart; wraps.
+    pub const fn restarts(&self) -> u16 {
+        self.started.restarts()
     }
 
     /// The devices below the child whose windows were read, in its
@@ -2548,6 +2599,15 @@ fn rollout_states(own: &[u16; LEN]) -> [u16; 4] {
     let first = usize::from(co::ROLLOUTS_STATE_1_8.addr - co::BASE);
     [0, 1, 2, 3].map(|i| own[first + i])
 }
+
+/// Which of a coordinator's ports' devices started anew, in its own `block`
+/// (`port_restarts`).
+const fn port_restarts(block: &[u16; LEN]) -> u16 {
+    block[(co::PORT_RESTARTS.addr - co::BASE) as usize]
+}
+
+/// Where every device's block has its `fw_version`.
+const FW_VERSION: usize = co::FW_VERSION.addr as usize;
 
 /// A child's `fw_version` and uptime in its own block, which show whether
 /// it restarted.

@@ -3,7 +3,7 @@
 //! path. The bank serves them through its window and inventory; the root's
 //! MQTT side publishes them (§13).
 
-use heatbus_protocol::path::Path;
+use heatbus_protocol::path::{MAX_PORT, Path};
 use heatbus_registers::bits::{error_flags, inventory_status};
 use heatbus_registers::coordinator as co;
 
@@ -89,7 +89,7 @@ impl Node<'_> {
 pub fn failed_polls(ports: &[Port], path: Path) -> Option<u8> {
     let last = path.hops().last()?;
     if path.rest().is_here() {
-        return ports.get(usize::from(last).checked_sub(1)?)?.failed_polls();
+        return port(ports, last)?.failed_polls();
     }
     // The coordinator it hangs on: the path without its last hop.
     let above = Path::from_raw(path.raw() & !(0xF << (4 * (path.len() - 1)))).ok()?;
@@ -97,9 +97,44 @@ pub fn failed_polls(ports: &[Port], path: Path) -> Option<u8> {
     Some(pair.to_le_bytes()[usize::from(last - 1) % 2])
 }
 
-/// Register `addr` of a coordinator's `failed_polls_1_2` to
-/// `failed_polls_15`, for its `ports`; `None` for any other address.
-pub fn failed_polls_word(ports: &[Port], addr: u16) -> Option<u16> {
+/// The port numbered `number`, from 1.
+fn port(ports: &[Port], number: u8) -> Option<&Port> {
+    ports.get(usize::from(number).checked_sub(1)?)
+}
+
+/// How many times this coordinator saw the device at `path` restart, or run
+/// another image, since it began to poll it or to hold its copy; wraps. As
+/// its own polls show it, or its copies and the coordinator above the device
+/// (`port_restarts`). `None` for this coordinator itself, and for a device
+/// it does not hold.
+pub fn restarts(ports: &[Port], path: Path) -> Option<u16> {
+    match at(ports, path)? {
+        Node::Itself => None,
+        Node::Port(_, poller) => Some(poller.restarts()),
+        Node::Child(_, poller) => Some(poller.restarts()),
+        Node::Below(_, device) => Some(device.restarts()),
+    }
+}
+
+/// A coordinator's `port_restarts` for its `ports`: bit p − 1 turns over at
+/// each restart seen of the device on port p.
+fn port_restarts(ports: &[Port]) -> u16 {
+    let odd = |port: &Port| port.restarts().is_some_and(|n| n % 2 == 1);
+    ports.iter().take(MAX_PORT.into()).enumerate().fold(0, |bits, (i, port)| bits | u16::from(odd(port)) << i)
+}
+
+/// The restarts seen on all `ports` together, wrapping: moves with
+/// `port_restarts`.
+pub(super) fn restarts_seen(ports: &[Port]) -> u16 {
+    ports.iter().filter_map(Port::restarts).fold(0, u16::wrapping_add)
+}
+
+/// Register `addr` of a coordinator's `port_restarts` or `failed_polls_1_2`
+/// to `failed_polls_15`, for its `ports`; `None` for any other address.
+pub fn ports_word(ports: &[Port], addr: u16) -> Option<u16> {
+    if addr == co::PORT_RESTARTS.addr {
+        return Some(port_restarts(ports));
+    }
     let n = usize::from(addr.checked_sub(co::FAILED_POLLS_1_2.addr)?);
     (addr <= co::FAILED_POLLS_15.addr).then(|| {
         let of = |i: usize| ports.get(i).and_then(Port::failed_polls).unwrap_or(0);

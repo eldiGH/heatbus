@@ -451,15 +451,14 @@ pub struct RoomUnitPoller {
     next_cycle_ms: u64,
     step: Step,
     link: Link,
-    /// The restarts seen of the device, and changes of its firmware.
-    restarts: u16,
     /// The last full read identified a compatible device (or none was made).
     compatible: bool,
     writes: Writes,
     commands: Commands,
     /// What waits of the unit's own settings, and its restart.
     own: Own,
-    /// When the unit started, as its full reads showed.
+    /// When the unit started and how often it restarted, as its full reads
+    /// showed.
     started: Started,
     /// An event that came with another, given with the next reply.
     deferred: Option<Event>,
@@ -494,7 +493,6 @@ impl RoomUnitPoller {
             next_cycle_ms: 0,
             step: Step::Wait,
             link: Link::NEW,
-            restarts: 0,
             compatible: true,
             writes: Writes::NONE,
             commands: Commands::NONE,
@@ -695,11 +693,11 @@ impl RoomUnitPoller {
         let safe = self.in_safe_mode();
         words.copy_to(&mut self.image);
         self.safe_mode_changed(safe);
+        let uptime = self.restart_marks().1;
         // A unit that restarted, or runs other firmware, may take
         // what it refused: an update may have added the registers.
-        if before.is_some_and(|before| self.restarted(before)) {
+        if self.started.read_now(now_ms, uptime, before.is_some_and(|before| self.restarted(before))) {
             self.writes.forget();
-            self.restarts = self.restarts.wrapping_add(1);
         }
         self.have_image = true;
         self.news |= setpoint != self.word(ru::SETPOINT_VERSION.addr);
@@ -707,8 +705,6 @@ impl RoomUnitPoller {
         self.last_full_ms = self.cycle_start_ms;
         (self.full_ms, self.first_ms) = (now_ms, now_ms);
         self.last_ok_ms = now_ms;
-        let uptime = [ru::UPTIME.addr, ru::UPTIME.addr + 1].map(|addr| self.image[index(addr)]);
-        self.started.read_now(now_ms, u32::from(uptime[0]) << 16 | u32::from(uptime[1]));
         let event = self.link.online();
         let not_held = self.check_writes();
         let superseded = self.check_commands();
@@ -840,10 +836,10 @@ impl RoomUnitPoller {
         self.started.seconds().filter(|_| self.have_image)
     }
 
-    /// How many times the mirror showed the device restarted, or running
+    /// How many times the full reads showed the device restarted, or running
     /// other firmware; wraps.
     pub const fn restarts(&self) -> u16 {
-        self.restarts
+        self.started.restarts()
     }
 
     /// Whether the unit runs in safe mode ([`crate::safe_mode`]), as the
@@ -888,6 +884,7 @@ impl RoomUnitPoller {
         self.writes.forget();
         self.identified = false;
         self.have_image = false;
+        self.started.forget();
         self.link.forget();
         let first = self.compatible;
         self.compatible = false;
@@ -914,7 +911,10 @@ impl RoomUnitPoller {
                         self.identified = false;
                         self.forget_own();
                     }
-                    Some(Event::Removed) => self.have_image = false,
+                    Some(Event::Removed) => {
+                        self.have_image = false;
+                        self.started.forget();
+                    }
                     _ => {}
                 }
                 event
@@ -1018,6 +1018,16 @@ impl Port {
             Port::Listening(_) | Port::Off => return None,
         };
         Some(u8::try_from(counters.failed_polls).unwrap_or(u8::MAX))
+    }
+
+    /// How many times the port's device was seen to restart since the port
+    /// took its mode; wraps. `None` where it polls none.
+    pub const fn restarts(&self) -> Option<u16> {
+        match self {
+            Port::RoomUnit(poller) => Some(poller.restarts()),
+            Port::Coordinator(poller) => Some(poller.restarts()),
+            Port::Listening(_) | Port::Off => None,
+        }
     }
 
     /// Whether the device on the port is stale.

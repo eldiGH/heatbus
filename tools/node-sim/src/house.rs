@@ -24,7 +24,7 @@
 //! The contract: call [`House::step`] every few ms with the time since the
 //! house started.
 
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use heatbus_control::condensation::Guard;
 use heatbus_control::levels::{self, HALF_HOURS, HALF_HOURS_PER_DAY, Level, Others};
@@ -294,6 +294,11 @@ pub struct House {
     pub child: Coordinator,
     /// The child's ports: its room units.
     pub child_ports: Vec<Port>,
+    /// The board both run on.
+    board: &'static Board,
+    /// When the child last started, or will, restarting until then: its
+    /// clock counts from there.
+    child_since_ms: u64,
     /// The room units, zone by zone: the root's, then the child's.
     pub units: Vec<Sim>,
     /// Their rooms' temperatures, °C.
@@ -328,6 +333,9 @@ struct Played {
     /// The units that have restarted on the release.
     on_release: Vec<bool>,
 }
+
+/// How long the child is out of reach as it restarts, ms.
+const CHILD_RESTART_MS: u64 = 4_000;
 
 /// The seconds of a played rollout: a unit is sent the image, holds it
 /// until the root's go, tries it, restarts on it, and is waited for.
@@ -482,6 +490,8 @@ impl House {
             root_ports: pollers(&root_modes),
             child: Coordinator::new(board, with_ports(own_child, &child_modes)),
             child_ports: pollers(&child_modes),
+            board,
+            child_since_ms: 0,
             units: (0..units).map(|k| Sim::new(1, seed + k as u64)).collect(),
             rooms: ROOMS.iter().take(units).map(|room| room.start).collect(),
             silent: vec![false; units],
@@ -628,37 +638,61 @@ impl House {
                 *room += if open { WARMING } else { -COOLING };
                 unit.env.temp = Some(*room);
                 // What a simulated unit logs goes nowhere here.
-                drop(unit.tick());
+                drop(unit.tick_at(Duration::from_millis(now_ms)));
             }
             self.rollout_second();
             self.root.advance(now_ms, &mut self.root_ports);
-            self.child.advance(now_ms, &mut self.child_ports);
+            if let Some(now_ms) = now_ms.checked_sub(self.child_since_ms) {
+                self.child.advance(now_ms, &mut self.child_ports);
+            }
         }
         // The root's own units come first, then the child's, a port each: the
         // child's last port is its line to the root.
         let own = room_units(&self.root_ports);
         let (first, rest) = self.units.split_at_mut(own);
         let (silent_first, silent_rest) = self.silent.split_at(own);
-        for (i, ((port, unit), &silent)) in self.child_ports.iter_mut().zip(rest).zip(silent_rest).enumerate() {
-            poll_unit(port, unit, self.child.config().guard(i + 1), silent, now_ms);
+        // The child's own clock; none while it restarts.
+        let child_ms = now_ms.checked_sub(self.child_since_ms);
+        if let Some(now_ms) = child_ms {
+            for (i, ((port, unit), &silent)) in self.child_ports.iter_mut().zip(rest).zip(silent_rest).enumerate() {
+                poll_unit(port, unit, self.child.config().guard(i + 1), silent, now_ms);
+            }
         }
         for (i, ((port, unit), &silent)) in self.root_ports.iter_mut().zip(first).zip(silent_first).enumerate() {
             poll_unit(port, unit, self.root.config().guard(i + 1), silent, now_ms);
         }
-        poll_child(&mut self.root_ports[own], &mut self.child, &self.child_ports, now_ms);
+        poll_child(&mut self.root_ports[own], &mut self.child, &self.child_ports, now_ms, child_ms);
         if self.root_ports.iter_mut().any(Port::take_news) || self.root.has_news() {
             self.root.advance(now_ms, &mut self.root_ports);
         }
-        if self.child_ports.iter_mut().any(Port::take_news) || self.child.has_news() {
+        if let Some(now_ms) = child_ms
+            && (self.child_ports.iter_mut().any(Port::take_news) || self.child.has_news())
+        {
             self.child.advance(now_ms, &mut self.child_ports);
         }
-        // A restart of the child is taken and not played: it goes on as it was.
-        let _ = self.child.take_restart();
+        if self.child.take_restart() {
+            self.restart_child(now_ms);
+        }
         for (coordinator, ports) in [(&mut self.root, &mut self.root_ports), (&mut self.child, &mut self.child_ports)] {
             if !coordinator.take_changes().is_empty() {
                 want(coordinator, ports);
             }
         }
+    }
+}
+
+impl House {
+    /// The child restarts with what it has stored, which is all of its
+    /// configuration, and answers again in [`CHILD_RESTART_MS`].
+    fn restart_child(&mut self, now_ms: u64) {
+        let (config, crash) = (*self.child.config(), self.child.crash().copied());
+        self.child_since_ms = now_ms + CHILD_RESTART_MS;
+        self.child = Coordinator::new(self.board, config);
+        self.child.set_crash(crash.map(|crash| Crash { starts: crash.starts.saturating_add(1), ..crash }));
+        let modes: Vec<PortMode> = (1..=self.child_ports.len()).map(|port| config.ports.mode(port)).collect();
+        self.child_ports = pollers(&modes);
+        self.child_ports.iter_mut().for_each(|port| port.look(true));
+        want(&self.child, &mut self.child_ports);
     }
 }
 
@@ -717,14 +751,17 @@ fn poll_unit(port: &mut Port, unit: &mut Sim, guard: Option<Guard>, silent: bool
 }
 
 /// The request due on `port`'s child coordinator, answered by `child` with
-/// its `ports`: one a step, as [`poll_unit`]'s.
-fn poll_child(port: &mut Port, child: &mut Coordinator, ports: &[Port], now_ms: u64) {
+/// its `ports` at `child_ms` on its own clock, or not while it restarts:
+/// one a step, as [`poll_unit`]'s.
+fn poll_child(port: &mut Port, child: &mut Coordinator, ports: &[Port], now_ms: u64, child_ms: Option<u64>) {
     let Port::Coordinator(poller) = port else { return };
     let (mut req, mut out) = ([0; MAX_ADU], [0; MAX_ADU]);
     if poller.due_ms() <= now_ms
         && let Some((_, n)) = poller.request(now_ms, &mut req)
     {
-        let len = answer(&req[..n], |adu| serve(1, adu, &mut child.bank(ports, now_ms), &mut out).reply);
+        let len = child_ms.and_then(|child_ms| {
+            answer(&req[..n], |adu| serve(1, adu, &mut child.bank(ports, child_ms), &mut out).reply)
+        });
         let _ = poller.reply(now_ms, len.map_or(Err(Failure::Timeout), |len| reply(&out[..len])));
     }
 }
@@ -949,6 +986,33 @@ mod tests {
         assert_eq!([uplink, last].map(|port| own.ports.mode(port)), [PortMode::UplinkSlave, PortMode::UplinkMaster]);
         assert_eq!(house.root.config().manifold.min_open_dm, 0);
         assert_eq!(house.root.down_pending(&house.root_ports, 40_000), 0, "nothing left on its way");
+    }
+
+    /// The page restarts each device below the root, and is told of each
+    /// restart once: the child's says nothing of its units.
+    #[test]
+    fn a_restart_from_the_page_is_played_and_told() {
+        use heatbus_node::admin::feed::{self, Incoming};
+        use heatbus_node::admin::websocket::{Frame, Opcode};
+        let mut house = run(House::at(1, wednesday(11)), 60_000);
+        let mut now = 60_000;
+        let restarts = |house: &House, path: &str| tree::restarts(&house.root_ports, path.parse().unwrap()).unwrap();
+        for (n, path) in ["5,1", "5", "1", "5,1"].into_iter().enumerate() {
+            let before = restarts(&house, path);
+            let text = format!(r#"{{"type":"restart","id":1,"path":"{}"}}"#, path.replace(',', "-"));
+            let frame = Frame { opcode: Opcode::Text, payload: (0, text.len()), len: text.len() };
+            let Incoming::Ask(ask) = feed::incoming(&frame, text.as_bytes()) else { panic!("{text}") };
+            let mut out = [0; feed::MAX_MESSAGE];
+            let House { root, root_ports, .. } = &mut house;
+            let result = feed::carry_out(&ask, text.as_bytes(), root, root_ports, &mut Receiver::new(), 0, &mut out);
+            assert_eq!(result.unwrap(), br#"{"type":"result","id":1,"error":null}"#, "{path}");
+            for _ in 0..6_000 {
+                now += STEP_MS as u64;
+                house.step(now);
+            }
+            assert_eq!(restarts(&house, path), before + 1, "{path}, the {n}th");
+        }
+        assert_eq!(["1", "2", "5", "5,1", "5,2"].map(|path| restarts(&house, path)), [1, 0, 1, 2, 0]);
     }
 
     /// A week set from the admin page is what a zone heats to, on the root

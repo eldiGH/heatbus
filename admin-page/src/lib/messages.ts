@@ -131,6 +131,9 @@ export interface Device {
   /** How many polls of it failed on the coordinator whose port it is on, since that one started; 255 is that or more.
    * `null` where that is not known, as for the root. */
   failedPolls: number | null;
+  /** How often the root saw it start anew since the root's own start; `null` where that is not known, as for the
+   * root itself. */
+  restarts: number | null;
   /** Its last crash; `null` for none known. */
   crash: Crash | null;
   /** A room unit's own state; `null` for a coordinator. */
@@ -715,7 +718,7 @@ function device(m: Record<string, unknown>, path: string): Device | null {
     told('cal_co2'),
     told('cal_pressure'),
   ] as const;
-  const failedPolls = told('failed_polls');
+  const [failedPolls, restarts] = [told('failed_polls'), told('restarts')];
   // A time, or `null`; what is neither is malformed.
   const when = (key: string): number | null | undefined => {
     const value = m[key] ?? null;
@@ -752,6 +755,7 @@ function device(m: Record<string, unknown>, path: string): Device | null {
     started,
     lastError,
     failedPolls,
+    restarts,
     crash: crashed,
     unit,
   };

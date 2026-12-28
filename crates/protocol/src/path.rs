@@ -109,6 +109,15 @@ impl Path {
         Path(self.0 >> 4)
     }
 
+    /// The port of the coordinator at `above` that this path leads to, where
+    /// it is one hop below it.
+    pub fn port_on(self, above: Path) -> Option<u8> {
+        let mut hops = self.hops();
+        let through = above.hops().all(|hop| hops.next() == Some(hop));
+        let port = hops.next().filter(|_| through)?;
+        hops.next().is_none().then_some(port)
+    }
+
     /// The path as seen from the parent that reaches this node through `port`.
     pub const fn prepend(self, port: u8) -> Result<Path, PathError> {
         if port == 0 || port > MAX_PORT {
@@ -199,6 +208,18 @@ mod tests {
         assert_eq!(p.first(), Some(3));
         assert_eq!(p.len(), 3);
         assert_eq!(Path::from_hops(&[1, 1, 1]).unwrap().raw(), 0x111);
+    }
+
+    #[test]
+    fn a_port_is_told_of_the_coordinator_right_above() {
+        let path = |hops: &[u8]| Path::from_hops(hops).unwrap();
+        assert_eq!(path(&[3]).port_on(Path::HERE), Some(3));
+        assert_eq!(path(&[1, 1, 5]).port_on(path(&[1, 1])), Some(5));
+        for (of, above) in
+            [(&[1, 1, 5][..], &[1][..]), (&[1, 1, 5], &[1, 2]), (&[1], &[1]), (&[1], &[1, 1]), (&[], &[])]
+        {
+            assert_eq!(path(of).port_on(path(above)), None, "{of:?} on {above:?}");
+        }
     }
 
     #[test]

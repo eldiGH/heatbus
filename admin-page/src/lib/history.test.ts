@@ -96,7 +96,7 @@ function bench(outcome: Outcome = { kind: 'done' }) {
 
 test('a restart is confirmed, asked once, and over when the device shows a new start', async () => {
   const b = bench();
-  b.restart.feed(1_000_000);
+  b.restart.feed({ started: 1_000_000, restarts: null });
   await b.restart.restart();
   assert.deepEqual(b.asked, [], 'not before it was confirmed');
   b.restart.confirm(true);
@@ -107,9 +107,9 @@ test('a restart is confirmed, asked once, and over when the device shows a new s
   await b.restart.restart();
   assert.deepEqual(b.asked, [{ type: 'restart', path: '1-2' }]);
   assert.equal(b.phase(), 'waiting');
-  b.restart.feed(1_001_000);
+  b.restart.feed({ started: 1_001_000, restarts: null });
   assert.equal(b.phase(), 'waiting', 'the same start, told a second apart');
-  b.restart.feed(1_060_000);
+  b.restart.feed({ started: 1_060_000, restarts: null });
   assert.equal(b.phase(), 'done');
   assert.equal(b.timers.length, 1, 'only the one that ends "Restarted"');
   b.timers[0]?.f();
@@ -118,14 +118,14 @@ test('a restart is confirmed, asked once, and over when the device shows a new s
 
 test('a restart refused, or never seen, says so', async () => {
   const refused = bench({ kind: 'refused', reason: 'unreachable' });
-  refused.restart.feed(1_000_000);
+  refused.restart.feed({ started: 1_000_000, restarts: null });
   refused.restart.confirm(true);
   await refused.restart.restart();
   assert.equal(refused.phase(), 'idle');
   assert.match(refused.error() ?? '', /does not answer/);
 
   const silent = bench();
-  silent.restart.feed(1_000_000);
+  silent.restart.feed({ started: 1_000_000, restarts: null });
   silent.restart.confirm(true);
   await silent.restart.restart();
   assert.deepEqual(
@@ -134,24 +134,39 @@ test('a restart refused, or never seen, says so', async () => {
   );
   silent.timers[0]?.f();
   assert.equal(silent.phase(), 'idle');
-  assert.match(silent.error() ?? '', /no new start\. One restarted within the last minute may not show another\.$/);
+  assert.match(silent.error() ?? '', /no new start\.$/);
   // Confirming again forgets it.
   silent.restart.confirm(true);
   assert.equal(silent.error(), null);
 });
 
-test('without the root’s clock a restart is asked, and not said to have failed or worked', async () => {
+test('without its clock the root’s own restart is asked, and not said to have failed or worked', async () => {
   const b = bench();
-  b.restart.feed(null);
+  b.restart.feed({ started: null, restarts: null });
   b.restart.confirm(true);
   await b.restart.restart();
-  assert.deepEqual(b.asked, [{ type: 'restart', path: '1-2' }]);
+  assert.equal(b.asked.length, 1);
   assert.equal(b.phase(), 'unseen');
   // The clock is set meanwhile: every device's start is told, which is no restart.
-  b.restart.feed(2_000_000);
+  b.restart.feed({ started: 2_000_000, restarts: null });
   assert.equal(b.phase(), 'unseen');
   assert.equal(b.timers.length, 1, 'nothing waits to call it failed');
   b.timers[0]?.f();
   assert.equal(b.phase(), 'idle');
   assert.equal(b.error(), null);
+});
+
+test('a restart the root counted is over, though its clock is not set or the start before was just now', async () => {
+  for (const started of [null, 1_000_000]) {
+    const b = bench();
+    b.restart.feed({ started, restarts: 2 });
+    b.restart.confirm(true);
+    await b.restart.restart();
+    assert.equal(b.phase(), 'waiting');
+    // The clock is set meanwhile, which is no restart.
+    b.restart.feed({ started: 1_002_000, restarts: 2 });
+    assert.equal(b.phase(), 'waiting');
+    b.restart.feed({ started: 1_004_000, restarts: 3 });
+    assert.equal(b.phase(), 'done');
+  }
 });

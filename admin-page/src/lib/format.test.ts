@@ -49,6 +49,7 @@ test('words for sources, devices and paths', () => {
     started: null,
     lastError: null,
     failedPolls: null,
+    restarts: null,
     crash: null,
     unit: null,
   };

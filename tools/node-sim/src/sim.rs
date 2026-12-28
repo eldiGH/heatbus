@@ -60,8 +60,13 @@ pub struct Sim {
     /// Faults to inject into the next replies.
     pub faults: Faults,
     nvm: Persistent,
-    persist_due: Option<Instant>,
-    boot: Instant,
+    persist_due: Option<Duration>,
+    /// When it was made, and the time its house gives in place of the PC's
+    /// since then ([`Sim::tick_at`]).
+    made: Instant,
+    given: Option<Duration>,
+    /// When it last booted, on that clock.
+    boot: Duration,
     /// Whether every transaction is logged.
     pub verbose: bool,
 }
@@ -71,6 +76,7 @@ impl Sim {
     /// what it kept in NVM.
     pub fn restart_as(&mut self, fw_version: u16) {
         self.ru = RoomUnit::new(Config { fw_version, ..CONFIG }, self.nvm);
+        self.boot = self.now();
     }
 
     /// Freshly booted from the spec's defaults, answering to `unit_id`;
@@ -87,16 +93,30 @@ impl Sim {
             },
             nvm: Persistent::DEFAULT,
             persist_due: None,
-            boot: Instant::now(),
+            made: Instant::now(),
+            given: None,
+            boot: Duration::ZERO,
             verbose: true,
         };
         sim.tick();
         sim
     }
 
+    /// The time its boots and its debounce are counted on.
+    fn now(&self) -> Duration {
+        self.given.unwrap_or_else(|| self.made.elapsed())
+    }
+
     /// Time since the last boot.
     pub fn uptime(&self) -> Duration {
-        self.boot.elapsed()
+        self.now().saturating_sub(self.boot)
+    }
+
+    /// [`Sim::tick`], `now` after the unit was made: for a house whose time
+    /// runs faster than the PC's.
+    pub fn tick_at(&mut self, now: Duration) -> Vec<String> {
+        self.given = Some(now);
+        self.tick()
     }
 
     /// Once a second: clock, sensors, NVM debounce. Returns log lines.
@@ -109,9 +129,9 @@ impl Sim {
         self.ru.set_condition(Condition::SensorWrong, self.env.wrong());
         self.ru.update_readings(readings);
         if self.ru.take_persist_request() {
-            self.persist_due = Some(Instant::now() + PERSIST_DEBOUNCE);
+            self.persist_due = Some(self.now() + PERSIST_DEBOUNCE);
         }
-        if self.persist_due.is_some_and(|t| Instant::now() >= t) {
+        if self.persist_due.is_some_and(|t| self.now() >= t) {
             self.flush_nvm();
             log.push("NVM written".into());
         }
@@ -153,7 +173,7 @@ impl Sim {
                 // A commanded reboot is graceful: pending NVM is written first.
                 self.flush_nvm();
                 self.ru = RoomUnit::new(CONFIG, self.nvm);
-                self.boot = Instant::now();
+                self.boot = self.now();
                 self.tick();
                 Some("rebooted (cmd)".into())
             }
@@ -248,7 +268,7 @@ impl Sim {
                 // A power cut: whatever was not yet persisted is lost.
                 self.ru = RoomUnit::new(CONFIG, self.nvm);
                 self.persist_due = None;
-                self.boot = Instant::now();
+                self.boot = self.now();
                 self.tick();
                 "power-cycled".into()
             }
