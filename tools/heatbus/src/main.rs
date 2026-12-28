@@ -137,7 +137,10 @@ enum Command {
     /// Restart the device at DEVICE, a coordinator or a room unit, by its
     /// path as `status` lists it (2, or 2,1), and wait until it is back;
     /// without DEVICE, the coordinator at the port.
-    Restart { device: Option<Path> },
+    Restart {
+        #[arg(value_name = "DEVICE")]
+        at: Option<Path>,
+    },
     /// Say which zone the room unit at UNIT is in (a number or a name), or
     /// `none`. UNIT is its path as `status` lists it: 1 for port 1 of the
     /// coordinator at the port, 2,1 for port 1 of the coordinator on its
@@ -300,7 +303,7 @@ fn main() -> Result<()> {
             ports(&mut net, coordinator)
         }
         Command::Unit { room_unit, changes } => unit(&mut net, room_unit, &changes),
-        Command::Restart { device } => restart(&mut net, device.unwrap_or(Path::HERE)),
+        Command::Restart { at } => restart(&mut net, at.unwrap_or(Path::HERE)),
         Command::Map { room_unit, zone } => map(&mut net, room_unit, &zone),
         Command::Network(args) => network(&mut net, &args),
         Command::Rollout { action } => {
@@ -1213,6 +1216,8 @@ fn load(net: &mut Network, file: &std::path::Path) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use clap::CommandFactory;
+
     use super::*;
 
     #[test]
@@ -1251,5 +1256,17 @@ mod tests {
         for nothing in ["", "\n", "\r\n"] {
             assert!(typed("the password", nothing).is_err(), "{nothing:?}");
         }
+    }
+
+    /// A command's argument named as one of the tool's own options is found
+    /// only as the command runs, or by this.
+    #[test]
+    fn no_commands_argument_is_taken_for_the_tools_own() {
+        Args::command().debug_assert();
+        for path in ["1", "2,1"] {
+            let args = Args::parse_from(["heatbus", "-d", "/dev/null", "restart", path]);
+            assert!(matches!(args.command, Command::Restart { at: Some(at) } if at == path.parse().unwrap()));
+        }
+        assert!(matches!(Args::parse_from(["heatbus", "restart"]).command, Command::Restart { at: None }));
     }
 }
