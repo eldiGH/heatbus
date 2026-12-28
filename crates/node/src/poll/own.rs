@@ -111,8 +111,9 @@ impl RoomUnitPoller {
                 bump(&mut self.link.counters.writes);
                 self.own.retain(|held| *held != write);
                 if write.is_restart() {
-                    // Gone until it has started: nothing more this cycle.
-                    self.step = Step::Wait;
+                    // Gone until it has started: nothing more this cycle,
+                    // and then its uptime, which alone may tell that it did.
+                    (self.step, self.refresh) = (Step::Wait, true);
                 } else {
                     self.writes.confirm = true;
                     self.link.next_request();
@@ -131,7 +132,9 @@ impl RoomUnitPoller {
             Err(p) => {
                 self.link.problem(p);
                 if write.is_restart() {
+                    // It may have taken it.
                     self.own.retain(|held| *held != write);
+                    self.refresh = true;
                 }
                 self.failed(Request::Own(write), now_ms)
             }

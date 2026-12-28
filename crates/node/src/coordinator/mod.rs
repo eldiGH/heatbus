@@ -3059,6 +3059,9 @@ pub(crate) mod tests {
         }
     }
 
+    /// How long [`Tree`]'s unit is silent as it starts, ms.
+    const UNIT_START_MS: u64 = 1_500;
+
     /// K1, K2 on its port 1 and a room unit on K2's, each line with its
     /// time on the wire at 9600 baud, and each coordinator advanced as the
     /// firmware does: every second, and when something came.
@@ -3072,8 +3075,10 @@ pub(crate) mod tests {
         pub(crate) now: u64,
         /// When K2 last started, on K1's clock.
         booted: u64,
-        /// The same of the unit.
+        /// The same of the unit; it answers from then on.
         unit_booted: u64,
+        /// How often it took a command to restart.
+        unit_restarts: u32,
         /// Every nth reply is lost; 0 for none.
         lose: u32,
         /// The lines that carry nothing: K1's to K2, K2's to the unit.
@@ -3098,6 +3103,7 @@ pub(crate) mod tests {
                 now: 0,
                 booted: 0,
                 unit_booted: 0,
+                unit_restarts: 0,
                 lose: 0,
                 cut: [false; 2],
                 replies: 0,
@@ -3109,7 +3115,7 @@ pub(crate) mod tests {
         fn step(&mut self) {
             let now = self.now;
             if now.is_multiple_of(1_000) {
-                self.unit.advance(u32::try_from((now - self.unit_booted) / 1_000).unwrap());
+                self.unit.advance(u32::try_from(now.saturating_sub(self.unit_booted) / 1_000).unwrap());
             }
             let tick = now.is_multiple_of(1_000);
             for i in [1, 0] {
@@ -3137,7 +3143,7 @@ pub(crate) mod tests {
                     _ => unreachable!(),
                 };
                 let Some(n) = n else { continue };
-                if self.cut[i] {
+                if self.cut[i] || (i == 1 && self.now < self.unit_booted) {
                     self.wire[i] = Some((now + 100, None));
                     continue;
                 }
@@ -3145,7 +3151,13 @@ pub(crate) mod tests {
                     let (below, bank) = (&self.ports[1], &mut self.k[1]);
                     bus(&mut bank.bank(below, now - self.booted), &req[..n])
                 } else {
-                    bus(&mut self.unit, &req[..n])
+                    let reply = bus(&mut self.unit, &req[..n]);
+                    if self.unit.take_command() == Some(Command::Reboot) {
+                        self.restart_unit();
+                        self.unit_booted += UNIT_START_MS;
+                        self.unit_restarts += 1;
+                    }
+                    reply
                 };
                 self.replies += 1;
                 let lost = self.lose != 0 && self.replies.is_multiple_of(self.lose);
@@ -3997,22 +4009,22 @@ pub(crate) mod tests {
         // Even where every other reply is lost on the way.
         t.lose = 2;
         t.k[0].board_command(&t.ports[0], restart(&[1, 1]), 0).unwrap();
-        let mut restarts = [0; 3];
+        let mut restarts = [0; 2];
         let mut count = |t: &mut Tree, ms: u64| {
             for _ in 0..ms {
                 t.step();
-                let taken = [t.k[0].take_command(), t.k[1].take_command(), t.unit.take_command()];
+                let taken = [t.k[0].take_command(), t.k[1].take_command()];
                 for (n, command) in restarts.iter_mut().zip(taken) {
                     *n += u32::from(command == Some(Command::Reboot));
                 }
             }
-            restarts
+            (restarts, t.unit_restarts)
         };
-        assert_eq!(count(&mut t, 20_000), [0, 0, 1], "the room unit, and nothing else");
+        assert_eq!(count(&mut t, 20_000), ([0, 0], 1), "the room unit, and nothing else");
         t.lose = 0;
         t.run(20_000);
         t.k[0].board_command(&t.ports[0], restart(&[1]), 0).unwrap();
-        assert_eq!(count(&mut t, 20_000), [0, 1, 1], "K2");
+        assert_eq!(count(&mut t, 20_000), ([0, 1], 1), "K2");
         // The root itself, from its page or from the bus.
         t.k[0].board_command(&t.ports[0], restart(&[]), 0).unwrap();
         assert_eq!(t.k[0].take_command(), Some(Command::Reboot));
@@ -4052,7 +4064,7 @@ pub(crate) mod tests {
     /// The review of a device's page left it open (24.12.2026): within 45 s
     /// of the start before, a restart below a child was not seen.
     #[test]
-    fn every_restart_below_a_child_is_seen_within_seconds_and_once() {
+    fn every_restart_below_a_child_is_seen_once() {
         let mut t = Tree::new();
         let unit = Path::from_hops(&[1, 1]).unwrap();
         let seen = |t: &Tree| tree::restarts(&t.ports[0], unit);
@@ -4081,6 +4093,24 @@ pub(crate) mod tests {
         assert_eq!((seen(&t), t.ports[0][0].restarts()), (Some(6), Some(1)));
         t.restart_unit();
         t.until(|t| seen(t) == Some(7));
+    }
+
+    /// The unit starts with the change counter it had, as nothing of it
+    /// changed since its last start: only its uptime tells, which its
+    /// coordinator reads every 30 s (bench, 0.270: 29 s).
+    #[test]
+    fn a_restart_asked_from_above_is_seen_within_seconds() {
+        let mut t = Tree::new();
+        let unit = Path::from_hops(&[1, 1]).unwrap();
+        t.run(50_000);
+        for (n, lose) in [(1, 0), (2, 0), (3, 0), (4, 7), (5, 7)] {
+            t.lose = lose;
+            let (root, ports) = (&mut t.k[0], &t.ports[0]);
+            root.set_board(ports, unit, [Ok((&co::CMD, u32::from(Command::Reboot.raw())))].into_iter()).unwrap();
+            let took = t.until(|t| tree::restarts(&t.ports[0], unit) == Some(n));
+            assert!(took <= 8_000, "restart {n} after {took} ms");
+            t.run(3_000);
+        }
     }
 
     /// A mode that came down hours after it was asked for would be a

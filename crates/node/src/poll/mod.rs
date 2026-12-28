@@ -462,7 +462,8 @@ pub struct RoomUnitPoller {
     started: Started,
     /// An event that came with another, given with the next reply.
     deferred: Option<Event>,
-    /// The next cycle reads the full block ([`Self::refresh`]).
+    /// The full block is to be read, in each cycle until it is
+    /// ([`Self::refresh`]).
     refresh: bool,
     /// A look found the setpoint changed: the next cycle reads it first.
     changed: bool,
@@ -568,7 +569,7 @@ impl RoomUnitPoller {
                 self.next_look_ms = now_ms + LOOK_MS;
                 self.link.start_cycle();
                 self.writes.confirm = false;
-                let request = if !self.identified {
+                if !self.identified {
                     Request::Header
                 } else if core::mem::take(&mut self.changed) {
                     Request::First
@@ -576,10 +577,7 @@ impl RoomUnitPoller {
                     Request::Full
                 } else {
                     Request::Hot
-                };
-                // A header read is followed by a full one in the same cycle.
-                self.refresh = false;
-                request
+                }
             }
         };
         self.step = Step::Sent(request);
@@ -688,6 +686,7 @@ impl RoomUnitPoller {
             return self.incompatible(header);
         }
         bump(&mut self.link.counters.full_reads);
+        self.refresh = false;
         let before = self.have_image.then(|| self.restart_marks());
         let setpoint = self.word(ru::SETPOINT_VERSION.addr);
         let safe = self.in_safe_mode();
