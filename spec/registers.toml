@@ -785,6 +785,28 @@ since_minor = 1
 provisional = true
 doc = "Seconds left of the hold, in 32 bits, so a hold can last days (§8.7; 27.12.2026); it counts down, and `override_remaining` shows the same up to 65535. Both words in one request. Written alone: 0 cancels the hold, n > 0 sets the time left of an active hold and gets exception 03 when no hold is active. Written in one request with `hold_value`: hold that value for n s. Not counted by `change_counter`. A unit of a release before it refuses the write (02), and its coordinator then keeps no hold for it."
 
+# What a coordinator that restarts would otherwise lose (28.12.2026), among
+# the registers read first, so that a new baseline never comes without them.
+[[block.register]]
+addr = 0x001B
+name = "wall_change"
+type = "u16"
+access = "rw"
+since_minor = 1
+provisional = true
+doc = "The number of the last change of the setpoint made at the unit (a new baseline, a hold begun, changed or ended) that its coordinator has not acknowledged; 0 for none (28.12.2026). The coordinator writes the number back once it has stored what the change came to: the unit then reads 0, unless another change was made meanwhile, whose number is another. A coordinator that restarts tells by it a change it had not read or not stored, which stands, from a unit that merely differs from what it has stored. Any other number written changes nothing. Kept in RAM: a restart of the unit clears it."
+
+[[block.register]]
+addr = 0x001C
+name = "wall_baseline_age"
+type = "u32"
+access = "r"
+unit = "s"
+na = 0xFFFFFFFF
+since_minor = 1
+provisional = true
+doc = "How long ago `setpoint_baseline` was last changed at the unit, where `wall_change` still counts that change: it says which level was in force then, and whether a change from elsewhere is later. Not available where none is waiting, and once the baseline is written over the bus. Not counted by `change_counter`. Means nothing where `wall_change` is 0, as on an older unit."
+
 [[block.register]]
 addr = 0x0020
 name = "temp_mcu"

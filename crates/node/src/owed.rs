@@ -51,6 +51,18 @@ impl Owed {
         self.0 &= !(1 << level.number());
     }
 
+    /// The levels of either.
+    #[must_use]
+    pub const fn union(self, other: Owed) -> Owed {
+        Owed(self.0 | other.0)
+    }
+
+    /// Those of these that are not in `other`.
+    #[must_use]
+    pub const fn without(self, other: Owed) -> Owed {
+        Owed(self.0 & !other.0)
+    }
+
     /// As stored, a byte.
     pub const fn bytes(self) -> [u8; 1] {
         [self.0]
@@ -76,6 +88,9 @@ mod tests {
         assert_eq!((owed.has(Level::NORMAL), owed.has(third), owed.has(Level::new(1).unwrap())), (true, true, false));
         assert_eq!(owed.bytes(), [0b1001]);
         assert_eq!(Owed::from_bytes(&owed.bytes()), Some(owed));
+        let mut one = Owed::NONE;
+        one.mark(third);
+        assert_eq!((owed.without(one).bytes(), owed.without(one).union(one)), ([0b0001], owed));
         owed.settle(third);
         owed.settle(Level::NORMAL);
         assert_eq!(owed, Owed::NONE);

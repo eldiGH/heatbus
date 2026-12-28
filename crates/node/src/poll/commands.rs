@@ -27,6 +27,12 @@
 //! - the unit clamps a value to the zone's limits (§9.3), and the mirror
 //!   shows what it made of it.
 //!
+//! **An acknowledgement** ([`Command::Seen`]; 28.12.2026) goes the same way
+//! and is none of this: it tells the unit that a change made there is
+//! stored, changes no setpoint, waits beside the others, and is no pending
+//! change. The mirror shows it done as the unit answers, with no read after
+//! it. A change made there meanwhile has another number, so it is dropped.
+//!
 //! A hold has an end, not a length (§8.7; 27.12.2026): the time on the
 //! platform's clock, the one [`RoomUnitPoller::request`] is given, at which
 //! it is over. The time left goes into the request as it is written, so a
@@ -39,7 +45,7 @@ use core::fmt;
 use heatbus_protocol::master;
 use heatbus_protocol::rtu::{Adu, MAX_ADU};
 use heatbus_protocol::units::DeciCelsius;
-use heatbus_registers::room_unit as ru;
+use heatbus_registers::{na, room_unit as ru};
 
 use super::{Event, Problem, Request, RoomUnitPoller, Step, bump, index, problem};
 use crate::hold;
@@ -66,6 +72,9 @@ pub enum Command {
     },
     /// End the hold running (`override_remaining` 0): back to the baseline.
     EndHold,
+    /// The change made at the unit under this number is stored
+    /// (`wall_change`).
+    Seen(u16),
 }
 
 /// Why [`RoomUnitPoller::command`] did not take a command.
@@ -94,15 +103,18 @@ impl Command {
             Command::Baseline(_) => (ru::SETPOINT_BASELINE.addr, 1),
             Command::Hold { .. } => (ru::HOLD_VALUE.addr, 3),
             Command::EndHold => (ru::OVERRIDE_REMAINING.addr, 1),
+            Command::Seen(_) => (ru::WALL_CHANGE.addr, 1),
         }
     }
 
-    /// For logs: `baseline command`, `hold command`, `end-of-hold command`.
+    /// For logs: `baseline command`, `hold command`, `end-of-hold command`,
+    /// `acknowledgement`.
     pub const fn name(self) -> &'static str {
         match self {
             Command::Baseline(_) => "baseline command",
             Command::Hold { .. } => "hold command",
             Command::EndHold => "end-of-hold command",
+            Command::Seen(_) => "acknowledgement",
         }
     }
 
@@ -122,14 +134,17 @@ impl Command {
                 [value.0.cast_unsigned(), high, low]
             }
             Command::EndHold => [0, 0, 0],
+            Command::Seen(number) => [number, 0, 0],
         }
     }
 
-    /// Its slot: one baseline, and one hold or end of one, wait at a time.
-    const fn slot(self) -> usize {
+    /// Its slot: one baseline, and one hold or end of one, wait at a time;
+    /// `None` for an acknowledgement, which waits apart.
+    const fn slot(self) -> Option<usize> {
         match self {
-            Command::Baseline(_) => 0,
-            Command::Hold { .. } | Command::EndHold => 1,
+            Command::Baseline(_) => Some(0),
+            Command::Hold { .. } | Command::EndHold => Some(1),
+            Command::Seen(_) => None,
         }
     }
 
@@ -150,6 +165,7 @@ impl fmt::Display for Command {
             Command::Baseline(v) => write!(f, "baseline {v}"),
             Command::Hold { value, until_ms } => write!(f, "hold {value} until {} s after the start", until_ms / 1_000),
             Command::EndHold => f.write_str("end of hold"),
+            Command::Seen(number) => write!(f, "change {number} at the unit stored"),
         }
     }
 }
@@ -169,6 +185,8 @@ enum State {
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Commands {
     slots: [Option<(Command, State)>; 2],
+    /// The change at the unit to acknowledge, by its number.
+    seen: Option<u16>,
     /// A command of ours reached the unit, or may have, since the last full
     /// read: it moved `setpoint_version` itself.
     ours_unread: bool,
@@ -176,9 +194,14 @@ pub(super) struct Commands {
 
 impl Commands {
     /// None.
-    pub(super) const NONE: Commands = Commands { slots: [None; 2], ours_unread: false };
+    pub(super) const NONE: Commands = Commands { slots: [None; 2], seen: None, ours_unread: false };
 
-    /// Whether any command is on its way.
+    /// Whether the end of a hold is on its way.
+    pub(super) fn ends_hold(&self) -> bool {
+        self.slots.iter().flatten().any(|(command, _)| *command == Command::EndHold)
+    }
+
+    /// Whether any change of the setpoint is on its way.
     pub(super) const fn pending(&self) -> bool {
         self.slots[0].is_some() || self.slots[1].is_some()
     }
@@ -190,10 +213,16 @@ impl RoomUnitPoller {
     /// that has not reached the unit yet.
     pub fn command(&mut self, command: Command) -> Result<(), CommandError> {
         command.validate()?;
+        let Some(slot) = command.slot() else {
+            if let Command::Seen(number) = command {
+                self.commands.seen = Some(number);
+            }
+            return Ok(());
+        };
         // Until a full read shows our last command, the mirror's version is
         // from before it: count from that read instead.
         let seen = if self.commands.ours_unread { None } else { self.word(ru::SETPOINT_VERSION.addr) };
-        self.commands.slots[command.slot()] = Some((command, State::Waiting { seen, tried: false }));
+        self.commands.slots[slot] = Some((command, State::Waiting { seen, tried: false }));
         Ok(())
     }
 
@@ -207,7 +236,13 @@ impl RoomUnitPoller {
         Some((value, self.last_ok_ms.saturating_add(u64::from(left) * 1_000)))
     }
 
-    /// The commands on their way, baseline first, then a hold or its end.
+    /// Whether the end of a hold is on its way to the unit.
+    pub fn ends_hold(&self) -> bool {
+        self.commands.ends_hold()
+    }
+
+    /// The setpoint's commands on their way, baseline first, then a hold or
+    /// its end; no acknowledgement.
     pub fn commands(&self) -> impl Iterator<Item = Command> + '_ {
         self.commands.slots.iter().flatten().map(|&(command, _)| command)
     }
@@ -219,7 +254,7 @@ impl RoomUnitPoller {
         if !self.identified || !self.have_image || self.link.is_stale() {
             return None;
         }
-        self.commands.slots.iter_mut().flatten().find_map(|(command, state)| match state {
+        let change = self.commands.slots.iter_mut().flatten().find_map(|(command, state)| match state {
             State::Waiting { .. } => {
                 if matches!(command, Command::Hold { until_ms, .. } if *until_ms <= now_ms) {
                     *command = Command::EndHold;
@@ -227,7 +262,8 @@ impl RoomUnitPoller {
                 Some(*command)
             }
             State::Written => None,
-        })
+        });
+        change.or_else(|| self.commands.seen.map(Command::Seen))
     }
 
     /// The request for `command` at `now_ms`, encoded into `out`; its
@@ -243,9 +279,10 @@ impl RoomUnitPoller {
         let (start, count) = command.span();
         let outcome =
             adu.and_then(|adu| master::write_multiple_response(adu, self.unit, start, count).map_err(problem));
+        let Some(slot) = command.slot() else { return self.acknowledged(command, now_ms, outcome) };
         // The reply is to what was sent: a newer command that took the slot
         // meanwhile still waits for its turn.
-        let slot = &mut self.commands.slots[command.slot()];
+        let slot = &mut self.commands.slots[slot];
         let sent = slot.as_mut().filter(|(held, _)| *held == command);
         match outcome {
             Ok(()) => {
@@ -282,6 +319,41 @@ impl RoomUnitPoller {
         }
     }
 
+    /// The `outcome` of acknowledging a change at the unit.
+    fn acknowledged(&mut self, command: Command, now_ms: u64, outcome: Result<(), Problem>) -> Option<Event> {
+        match outcome {
+            Ok(()) => {
+                self.link.answered();
+                self.link.completed();
+                bump(&mut self.link.counters.writes);
+                self.commands.seen = None;
+                // As the unit has it now; another change made there since
+                // moved `change_counter`, and is read with it.
+                let (number, age) = (index(ru::WALL_CHANGE.addr), index(ru::WALL_BASELINE_AGE.addr));
+                if command == Command::Seen(self.image[number]) {
+                    self.image[number] = 0;
+                    self.image[age..=age + 1].fill(na::U16);
+                }
+            }
+            // Not a unit that has a change to acknowledge: asked no more
+            // until the next look finds one.
+            Err(p @ Problem::Exception(code)) => {
+                self.link.problem(p);
+                self.commands.seen = None;
+                self.link.next_request();
+                self.step = Step::Writes;
+                return Some(Event::Refused { request: Request::Command(command), code });
+            }
+            Err(p) => {
+                self.link.problem(p);
+                return self.failed(Request::Command(command), now_ms);
+            }
+        }
+        self.link.next_request();
+        self.step = Step::Writes;
+        None
+    }
+
     /// After a good full read: end the commands it shows, and drop one that
     /// waited while the unit's setpoint changed. Where a command of ours
     /// moved `setpoint_version` since the last full read, those still
@@ -289,6 +361,8 @@ impl RoomUnitPoller {
     pub(super) fn check_commands(&mut self) -> Option<Event> {
         let version = self.image[index(ru::SETPOINT_VERSION.addr)];
         let ours = core::mem::take(&mut self.commands.ours_unread);
+        let number = self.image[index(ru::WALL_CHANGE.addr)];
+        self.commands.seen = self.commands.seen.filter(|&seen| seen == number);
         let mut event = None;
         for i in 0..self.commands.slots.len() {
             let Some((command, state)) = self.commands.slots[i] else { continue };
@@ -320,6 +394,7 @@ impl RoomUnitPoller {
                 word(&ru::HOLD_VALUE) == clamped(value) && word(&ru::OVERRIDE_REMAINING) != 0
             }
             Command::EndHold => word(&ru::OVERRIDE_REMAINING) == 0,
+            Command::Seen(number) => word(&ru::WALL_CHANGE) != number,
         }
     }
 }
@@ -408,6 +483,37 @@ mod tests {
         assert_eq!(setpoint(&b).2, 0);
         assert_eq!(sent(&b, 0), [hold(230, 7_200, 1_500), Command::EndHold]);
         assert!(b.poller.pending(b.now).is_empty());
+    }
+
+    #[test]
+    fn an_acknowledgement_is_written_alone_and_changes_nothing_else() {
+        let mut b = bench();
+        b.run_until(1_500);
+        b.device.apply_local(d(215));
+        b.run_until(2_500);
+        let change = b.poller.wall_change(b.now).unwrap();
+        assert_eq!(change.number, 1);
+        assert!(change.baseline_age_s.is_some_and(|age| age <= 1), "{change:?}");
+        b.poller.command(Command::Seen(1)).unwrap();
+        assert!(b.poller.pending(b.now).is_empty(), "no change of the setpoint");
+        // Its reply lost: written again, which does no harm.
+        b.line = Line::DropWrite;
+        b.run_until(3_500);
+        b.line = Line::Good;
+        b.run_until(5_500);
+        assert_eq!((b.device.image().wall_change, b.poller.wall_change(b.now)), (0, None));
+        assert!(sent(&b, 2_600).len() > 1, "{:?}", b.reads(2_600));
+        assert!(!b.reads(2_600).contains(&Request::Full), "no read after it");
+        b.assert_mirror_current();
+        // One overtaken by another change waits no more.
+        b.device.apply_local(d(220));
+        b.run_until(6_500);
+        b.poller.command(Command::Seen(2)).unwrap();
+        b.device.apply_local(d(225));
+        b.run_until(9_500);
+        assert_eq!(b.device.image().wall_change, 3);
+        assert_eq!(b.poller.wall_change(b.now).map(|change| change.number), Some(3));
+        assert_eq!(sent(&b, 6_600), []);
     }
 
     #[test]

@@ -44,7 +44,7 @@ use heatbus_store::entries::{EntryError, Settings, Writer, read};
 
 use crate::away::Away;
 use crate::changed::{By, Changed, Changes};
-use crate::hold::Hold;
+use crate::hold::{Hold, Passing};
 use crate::layout::Layout;
 use crate::lengths::Lengths;
 use crate::name::Name;
@@ -534,6 +534,9 @@ pub struct Zone {
     /// setting: nothing shows it but the unit, no parent passes it down,
     /// and it is in no backup.
     pub hold: Option<Hold>,
+    /// The hold asked of it, or its end, that is on its way through this
+    /// coordinator to its room unit ([`Passing`]). No setting either.
+    pub passing: Option<Passing>,
     /// Where each of its levels was last changed from, and when
     /// ([`crate::changed`]). No setting, as the hold is none.
     pub changed: Changes,
@@ -764,6 +767,7 @@ impl Zone {
         control: ZoneControl::RoomUnit,
         duty_pct: 30,
         hold: None,
+        passing: None,
         changed: Changes::NONE,
         owed: Owed::NONE,
         set: Set::NONE,
@@ -1021,6 +1025,9 @@ impl Settings for Zone {
         if let Some(hold) = self.hold {
             w.put(stored::ZONE_HOLD, &hold.bytes())?;
         }
+        if let Some(passing) = self.passing {
+            passing.stored(|bytes| w.put(stored::ZONE_PASSING, bytes))?;
+        }
         if self.changed != Changes::NONE {
             w.put(stored::ZONE_LEVEL_CHANGES, &self.changed.bytes())?;
         }
@@ -1075,6 +1082,7 @@ impl Settings for Zone {
         }
         zone.take_drive(drive, drive_set);
         zone.hold = entries.get(stored::ZONE_HOLD).and_then(Hold::from_bytes);
+        zone.passing = entries.get(stored::ZONE_PASSING).and_then(Passing::from_bytes);
         zone.changed = entries.get(stored::ZONE_LEVEL_CHANGES).and_then(Changes::from_bytes).unwrap_or(Changes::NONE);
         zone.owed = entries.get(stored::ZONE_OWED).and_then(Owed::from_bytes).unwrap_or(Owed::NONE);
         if let Some(unit) = unit {
@@ -1108,6 +1116,7 @@ impl Settings for Zone {
             || (tag == stored::ZONE_LENGTHS && lengths(value).is_some())
             || (tag == stored::ZONE_CHANNELS_NO && channels_no(value).is_some())
             || (tag == stored::ZONE_HOLD && Hold::from_bytes(value).is_some())
+            || (tag == stored::ZONE_PASSING && Passing::from_bytes(value).is_some())
             || (tag == stored::ZONE_LEVEL_CHANGES && Changes::from_bytes(value).is_some())
             || (tag == stored::ZONE_OWED && Owed::from_bytes(value).is_some())
             // Taken, so a save drops it.
@@ -1397,12 +1406,16 @@ mod tests {
         // The hold running on its unit, kept for it.
         let held = Zone { hold: Some(Hold { value: DeciCelsius(160), end_utc_s: 851_000_000 }), ..limits };
         assert!(tags(&payload(|w| held.encode(w))).contains(&stored::ZONE_HOLD));
+        // One on its way through, and the end of one.
+        let passed = Zone { hold: None, passing: held.hold.map(Passing::Hold), ..limits };
+        let ended = Zone { passing: Some(Passing::End), ..limits };
+        assert!([passed, ended].iter().all(|zone| tags(&payload(|w| zone.encode(w))).contains(&stored::ZONE_PASSING)));
         // Where a level was last changed from, and when.
         let mut turned = limits;
         turned.changed.note(Level::NORMAL, Changed { by: By::Wall, at_utc_s: Some(851_000_000) });
         assert!(tags(&payload(|w| turned.encode(w))).contains(&stored::ZONE_LEVEL_CHANGES));
         assert!(!tags(&payload(|w| limits.encode(w))).contains(&stored::ZONE_LEVEL_CHANGES), "none noted, none stored");
-        for zone in [Zone::DEFAULT, narrow(), limits, off, nowhere, duty, held, turned] {
+        for zone in [Zone::DEFAULT, narrow(), limits, off, nowhere, duty, held, passed, ended, turned] {
             assert_eq!(Zone::from_payload(&payload(|w| zone.encode(w))), zone);
         }
     }

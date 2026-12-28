@@ -65,6 +65,9 @@ impl Dice {
     }
 }
 
+/// How long after the last change a coordinator saves, ms, as its firmware
+/// does.
+const SAVE_AFTER_MS: u64 = 2_000;
 /// The root's clock as the house starts, ms since 2000.
 const UTC_MS: u64 = 850_000_000_000;
 
@@ -85,6 +88,11 @@ struct Node {
     ports: Vec<Port>,
     ends: Vec<End>,
     wires: Vec<OnWire>,
+    /// What is in its flash, and when what changed since is saved.
+    stored: Config,
+    save_at: Option<u64>,
+    /// Until when it starts, and neither asks nor answers.
+    down_until: u64,
 }
 
 struct House {
@@ -151,7 +159,8 @@ impl House {
             if i == 0 {
                 k.clock_mut().set_ms(0, UTC_MS);
             }
-            Node { k, booted: 0, wires: ends.iter().map(|_| None).collect(), ports, ends }
+            let (stored, wires) = (*k.config(), ends.iter().map(|_| None).collect());
+            Node { k, booted: 0, wires, ports, ends, stored, save_at: None, down_until: 0 }
         });
         House {
             nodes: nodes.collect(),
@@ -195,7 +204,17 @@ impl House {
     /// brought, and the requests due.
     fn step_node(&mut self, i: usize, second: bool) {
         let node = &mut self.nodes[i];
+        if self.now < node.down_until {
+            return;
+        }
         let now = self.now - node.booted;
+        // As the firmware saves: a while after the last change.
+        if !node.k.take_changes().is_empty() {
+            node.save_at = Some(self.now + SAVE_AFTER_MS);
+        }
+        if node.save_at.take_if(|at| *at <= self.now).is_some() {
+            node.stored = *node.k.config();
+        }
         for port in 0..node.ports.len() {
             if let Some((_, reply)) = node.wires[port].take_if(|(at, _)| *at <= self.now) {
                 node.answered(port, now, reply.as_deref());
@@ -233,7 +252,9 @@ impl House {
             return false;
         };
         let lost = self.dice.per_mille(self.lose);
-        let seen = !lost || self.dice.below(2) == 0;
+        let down = |end: &End| matches!(end, End::Board(b) if self.now < below[b - i - 1].down_until);
+        let lost = lost || down(&node.ends[port]);
+        let seen = !lost || (!down(&node.ends[port]) && self.dice.below(2) == 0);
         let reply = seen.then(|| match node.ends[port] {
             End::Unit(u) => bus(&mut self.units[u], &req[..n]),
             End::Board(b) => {
@@ -276,10 +297,12 @@ impl House {
         self.run(20_000);
     }
 
-    /// Coordinator `i` restarts with what it stored.
-    fn restart(&mut self, i: usize) {
+    /// Coordinator `i` loses its power and starts with what it stored, for
+    /// `down_ms` not there.
+    fn restart(&mut self, i: usize, down_ms: u64) {
         let node = &mut self.nodes[i];
-        node.k = Coordinator::new(&BOARD, *node.k.config());
+        node.k = Coordinator::new(&BOARD, node.stored);
+        (node.save_at, node.down_until) = (None, self.now + down_ms);
         for (port, wire) in node.ports.iter_mut().zip(&mut node.wires) {
             *port = match port {
                 Port::Coordinator(_) => Port::Coordinator(ChildPoller::new(1)),
@@ -289,10 +312,10 @@ impl House {
             *wire = None;
         }
         // The rhythm of the seconds is each board's own; here all share it.
-        node.booted = self.now.next_multiple_of(1_000) - 1_000;
+        node.booted = node.down_until.next_multiple_of(1_000) - 1_000;
         if i == 0 {
-            let utc = UTC_MS + self.now;
-            node.k.clock_mut().set_ms(self.now - node.booted, utc);
+            let utc = UTC_MS + node.down_until;
+            node.k.clock_mut().set_ms(node.down_until - node.booted, utc);
         }
     }
 
@@ -326,18 +349,29 @@ impl House {
 }
 
 impl House {
+    /// Whether a change of zone `k` from above is still on its way down, or
+    /// may have to go again: a turn meanwhile is undone where a coordinator
+    /// restarts just then, as nobody can tell which came last
+    /// (`docs/notes/regulation.md`).
+    fn on_its_way(&self, k: usize) -> bool {
+        self.nodes.iter().any(|node| node.k.config().zones[k].owed.any() || node.k.given[k].any())
+    }
+
     /// Something done to zone `k`, where the root takes it.
     fn change(&mut self, k: usize) -> Option<Change> {
         let value = DeciCelsius(150 + 5 * i16::try_from(self.dice.below(20)).unwrap());
+        let on_its_way = self.on_its_way(k);
         let Node { k: root, ports, .. } = &mut self.nodes[0];
         if self.units[k].setpoint().remaining_s() > 0 {
             return root.command(ports, k, ZoneCommand::EndHold).then_some(Change::EndHold);
         }
         match self.dice.below(3) {
+            0 if on_its_way => None,
             0 => {
                 self.units[k].keep_local(value);
                 Some(Change::Wall(value.0))
             }
+            1 if root.config().zones[k].normal == value => None,
             1 => root.set_normal(k, value, By::Bus).then_some(Change::Root(value.0)),
             _ => {
                 let hold = ZoneCommand::Hold { value, seconds: 7_200 };
@@ -385,10 +419,8 @@ impl Change {
 
 /// Changes at random for `minutes`, each zone then left alone for `alone`
 /// ms: those that did not stand at the end of that. With `restarts` a
-/// coordinator restarts every 40 s, none made in the 2 s before and the 5 s
-/// after: a turn that a coordinator had not read as it restarted, or made
-/// before it read the unit again, is undone, and a command on its way is lost
-/// (`docs/notes/regulation.md`).
+/// coordinator restarts every 20 s, at any moment of a change's way, but
+/// for what the root was asked and had not stored: nobody else knows of it.
 fn changes(h: &mut House, minutes: u64, alone: u64, restarts: bool) -> Vec<String> {
     let mut wrong = Vec::new();
     let mut made: Vec<Option<(u64, Change)>> = vec![None; h.units.len()];
@@ -411,11 +443,20 @@ fn changes(h: &mut House, minutes: u64, alone: u64, restarts: bool) -> Vec<Strin
         let wait = 200 + h.dice.below(2_000);
         h.run(wait);
         if restarts && h.now >= restart_at {
-            h.run(2_000);
             let i = usize::try_from(h.dice.below(h.nodes.len() as u64)).unwrap();
-            h.restart(i);
-            h.run(5_000);
-            restart_at = h.now + 40_000;
+            let down_ms = 200 + h.dice.below(4_000);
+            h.restart(i, down_ms);
+            if i == 0 {
+                // What was asked of the root itself and not stored yet.
+                let unstored = |&mut (at, change): &mut (u64, Change)| {
+                    !matches!(change, Change::Wall(_)) && h.now - at < SAVE_AFTER_MS + 2_000
+                };
+                for slot in &mut made {
+                    let _ = slot.take_if(unstored);
+                }
+                h.run(down_ms);
+            }
+            restart_at = h.now + 20_000;
         }
     }
     wrong
@@ -434,13 +475,24 @@ fn every_change_arrives_and_stands_on_lines_that_lose_frames() {
 
 #[test]
 fn every_change_stands_though_the_coordinators_restart_on_such_lines() {
-    for (seed, shape, lose) in [(1, (4, 1, 4), 0), (2, (4, 1, 4), 50)] {
+    // Rare moments, so many houses, each on its own; more of them where
+    // `HEATBUS_HOUSES` says so.
+    let houses = std::env::var("HEATBUS_HOUSES").ok().and_then(|n| n.parse().ok()).unwrap_or(24);
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(8)) as u64;
+    let house = |seed: u64| {
+        let (shape, lose) = ((3, 1, 3), [0, 50, 150][usize::try_from(seed % 3).unwrap()]);
         let mut h = House::new(seed, shape);
         h.settle();
         (h.lose, h.drift) = (lose, 20);
         let wrong = changes(&mut h, 8, 90_000, true);
-        assert!(wrong.is_empty(), "{shape:?}, {lose} of 1,000 frames lost: {wrong:#?}");
-    }
+        assert!(wrong.is_empty(), "house {seed}, {lose} of 1,000 frames lost: {wrong:#?}");
+    };
+    std::thread::scope(|scope| {
+        for first in 1..=threads {
+            let step = usize::try_from(threads).unwrap();
+            scope.spawn(move || (first..=houses).step_by(step).for_each(house));
+        }
+    });
 }
 
 /// With a job waiting, a poller that saw a zone change below read the hot

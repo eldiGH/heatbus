@@ -29,6 +29,18 @@
 //! wall: the unit was replaced or lost its settings, and the base is sent
 //! again.
 //!
+//! **A change at the wall outlives a restart of the coordinator** that had
+//! not read it, or not stored it (28.12.2026; a proposal). After a start a
+//! baseline other than the base says nothing by itself; the unit says that
+//! it was changed there, and how long ago (`wall_change`,
+//! `wall_baseline_age`, [`Turn`]), until the coordinator acknowledges the
+//! change, [`STORED_MS`] after it saw it, when it is in flash. The change
+//! is then of the level in force when it was made, by the clock, which a
+//! coordinator just started waits for, [`TIME_WAIT_MS`] at most. The age
+//! also tells which was later where the unit could not be reached: a
+//! change made at the wall, or one made elsewhere to the same level, which
+//! the zone notes with its time ([`crate::changed`]). The later stands.
+//!
 //! A baseline sent at the same moment as the unit's hold ends is dropped as
 //! if the wall had changed the setpoint meanwhile ([`crate::poll::commands`]
 //! cannot tell which came later), and now that a hold lasts until the next
@@ -36,18 +48,20 @@
 //! unit's baseline has not moved since.
 //!
 //! The caller's contract: call [`Keeper::step`] once a second for each zone
-//! with a room unit, with the zone's [`Base`], and keep [`ahead`] on the
-//! unit; give the level the temperature the keeper returns
-//! ([`Zone::set_level`]), and store the zone.
+//! with a room unit, with the zone's [`Base`] and [`Keeper::turn`], not while
+//! that is not known yet, and keep [`ahead`] on the unit; give the level the
+//! temperature the keeper returns ([`Zone::set_level`]), and store the zone
+//! within [`STORED_MS`]; then [`Keeper::acknowledge`].
 
 use heatbus_control::DeciCelsius;
 use heatbus_control::levels::Level;
 use heatbus_control::schedule::{self, Ahead, Source};
-use heatbus_control::time::LocalTime;
+use heatbus_control::time::{LocalTime, TimeZone};
 use heatbus_registers::enums::{SetpointCommand, SetpointSource};
 use heatbus_registers::room_unit as ru;
 
 use crate::changed::{By, Changed};
+use crate::clock::UNIX_2000_S;
 use crate::config::Zone;
 use crate::hold;
 use crate::poll::RoomUnitPoller;
@@ -185,6 +199,65 @@ impl ZoneCommand {
     }
 }
 
+/// How long after a change made at the unit was first seen it is
+/// acknowledged, ms: what it came to is in flash by then, which takes 2 s
+/// after the last change, or longer on a busy line.
+pub const STORED_MS: u64 = 10_000;
+/// How long a coordinator just started waits for the time, ms, before it
+/// takes a change made at the unit for Normal's, as without a clock: a child
+/// has it from its parent within seconds.
+pub const TIME_WAIT_MS: u64 = 60_000;
+/// A change elsewhere is later than one at the wall by more than this, s:
+/// both times are whole seconds, read a moment apart.
+const LATER_S: u32 = 2;
+/// A change at the wall no older than this, s, is of the level whose base was
+/// kept on the unit, which the glass showed, rather than of the clock's.
+const JUST_NOW_S: u32 = 30;
+
+/// What a room unit says of its baseline ([`RoomUnitPoller::wall_change`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Turn {
+    /// Nothing: not changed there since the last change acknowledged, or
+    /// the unit is of a release before it could say so.
+    Untold,
+    /// Changed there `age_s` ago, with `level` in force by the clock.
+    Of {
+        /// The level in force then.
+        level: Level,
+        /// How long ago, s.
+        age_s: u32,
+    },
+    /// Changed there, and that level elsewhere since: the zone's stands.
+    Earlier,
+}
+
+impl Turn {
+    /// What `unit` says of the baseline of `zone`, at `at` in `time_zone`;
+    /// `None` where only the time, which is not known, would tell the level.
+    fn of(zone: &Zone, unit: &RoomUnitPoller, at: At, time_zone: &TimeZone) -> Option<Turn> {
+        let Some(age_s) = unit.wall_change(at.now_ms).and_then(|change| change.baseline_age_s) else {
+            return Some(Turn::Untold);
+        };
+        let Some(utc_s) = at.utc_s else {
+            return zone.flat().then_some(Turn::Of { level: Level::NORMAL, age_s });
+        };
+        let then_s = utc_s.saturating_sub(age_s);
+        let level = zone.level_in_force(Some(time_zone.local(UNIX_2000_S + i64::from(then_s))));
+        // One noted as the wall's was read from the unit, so is no later.
+        let noted = zone.changed.of(level);
+        let later = noted.by != By::Wall && noted.at_utc_s.is_some_and(|at| at > then_s.saturating_add(LATER_S));
+        Some(if later { Turn::Earlier } else { Turn::Of { level, age_s } })
+    }
+
+    /// The level a change found with `kept`'s base on the unit is of.
+    const fn level(self, kept: Level) -> Level {
+        match self {
+            Turn::Of { level, age_s } if age_s > JUST_NOW_S => level,
+            _ => kept,
+        }
+    }
+}
+
 /// What a zone's base last was on its unit.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Keeper {
@@ -197,16 +270,42 @@ pub struct Keeper {
     from: Option<DeciCelsius>,
     /// The unit's baseline at the last step, and the restarts seen of it.
     seen: Option<(DeciCelsius, u16)>,
+    /// Since when only the time is missing to tell what the unit says of its
+    /// baseline, ms.
+    untimed: Option<u64>,
+    /// The change made at the unit that is to be acknowledged, by its
+    /// number, and when it was first seen, ms.
+    unstored: Option<(u16, u64)>,
 }
 
 impl Keeper {
     /// None sent yet.
-    pub const NEW: Keeper = Keeper { last: None, from: None, seen: None };
+    pub const NEW: Keeper = Keeper { last: None, from: None, seen: None, untimed: None, unstored: None };
 
-    /// Keep `base`, that of `level`, on `unit`. Returns the unit's
-    /// baseline where a hand at the wall changed it, with the level whose
-    /// base was kept there: that level's new temperature.
-    pub fn step(&mut self, level: Level, base: DeciCelsius, unit: &mut RoomUnitPoller) -> Option<(Level, DeciCelsius)> {
+    /// What `unit` says of the baseline of `zone`, at `at` in `time_zone`;
+    /// `None` while the time that tells the level is awaited, at most
+    /// [`TIME_WAIT_MS`]: nothing is to be taken or sent until then.
+    pub fn turn(&mut self, zone: &Zone, unit: &RoomUnitPoller, at: At, time_zone: &TimeZone) -> Option<Turn> {
+        let turn = Turn::of(zone, unit, at, time_zone);
+        if turn.is_some() {
+            self.untimed = None;
+            return turn;
+        }
+        let since = *self.untimed.get_or_insert(at.now_ms);
+        let age_s = unit.wall_change(at.now_ms)?.baseline_age_s?;
+        (at.now_ms.saturating_sub(since) >= TIME_WAIT_MS).then_some(Turn::Of { level: Level::NORMAL, age_s })
+    }
+
+    /// Keep `base`, that of `level`, on `unit`, which says `turn` of its
+    /// baseline. Returns the unit's baseline where a hand at the wall
+    /// changed it, with the level it is of: that level's new temperature.
+    pub fn step(
+        &mut self,
+        level: Level,
+        base: DeciCelsius,
+        unit: &mut RoomUnitPoller,
+        turn: Turn,
+    ) -> Option<(Level, DeciCelsius)> {
         let Some(held) = unit.word(ru::SETPOINT_BASELINE.addr).map(|w| DeciCelsius(w.cast_signed())) else {
             // Not read in full yet, or removed: send the base once it is.
             *self = Keeper::NEW;
@@ -216,6 +315,13 @@ impl Keeper {
         if self.seen.replace(now).is_some_and(|was| was.0 != now.0 && was.1 != now.1) {
             // Not a hand at the wall: replaced, or its settings lost.
             self.last = None;
+        }
+        if let (None, Turn::Of { level, .. }) = (self.last, turn) {
+            // Seen for the first time since this coordinator's start, or the
+            // unit's: only the unit can tell a hand at the wall. The base
+            // goes out at the next step, where it is another.
+            (self.last, self.from) = (Some((level, held)), None);
+            return Some((level, held));
         }
         let pending = unit.commands().any(|c| matches!(c, Command::Baseline(_)));
         // A turn as the level ends, or as its temperature is changed from
@@ -228,9 +334,10 @@ impl Keeper {
             && held != base
             && self.from.is_none()
             && !pending
+            && turn != Turn::Earlier
         {
             self.last = Some((kept, held));
-            return Some((kept, held));
+            return Some((turn.level(kept), held));
         }
         if self.last != Some((level, base)) {
             let same = self.last.is_some_and(|(_, last)| last == base);
@@ -238,7 +345,7 @@ impl Keeper {
             if same && self.from.is_none() {
                 // Another level of the same temperature: nothing to send,
                 // and a baseline that differs is looked at below.
-                return self.taken(level, base, held, pending, unit);
+                return self.taken(level, base, (held, turn), pending, unit);
             }
             self.from = (held != base).then_some(held);
             // Also where the unit holds it but an older base is still on
@@ -248,16 +355,33 @@ impl Keeper {
             }
             return None;
         }
-        self.taken(level, base, held, pending, unit)
+        self.taken(level, base, (held, turn), pending, unit)
     }
 
-    /// With `base` of `level` kept on `unit`, which shows `held`: the
-    /// change at the wall, if `held` is one.
+    /// Tell `unit` at `now_ms` that the change last made there is stored,
+    /// once it is.
+    pub fn acknowledge(&mut self, unit: &mut RoomUnitPoller, now_ms: u64) {
+        let Some(number) = unit.wall_change(now_ms).map(|change| change.number).filter(|_| self.last.is_some()) else {
+            self.unstored = None;
+            return;
+        };
+        match self.unstored {
+            Some((seen, since)) if seen == number => {
+                if now_ms.saturating_sub(since) >= STORED_MS {
+                    unit.command(Command::Seen(number)).ok();
+                }
+            }
+            _ => self.unstored = Some((number, now_ms)),
+        }
+    }
+
+    /// With `base` of `level` kept on `unit`, which shows `held` and says
+    /// `turn` of it: the change at the wall, if `held` is one.
     fn taken(
         &mut self,
         level: Level,
         base: DeciCelsius,
-        held: DeciCelsius,
+        (held, turn): (DeciCelsius, Turn),
         pending: bool,
         unit: &mut RoomUnitPoller,
     ) -> Option<(Level, DeciCelsius)> {
@@ -268,14 +392,16 @@ impl Keeper {
         if pending {
             return None;
         }
-        if self.from == Some(held) {
-            // Dropped, though nothing at the wall moved the baseline.
+        if self.from == Some(held) || turn == Turn::Earlier {
+            // Dropped, though nothing at the wall moved the baseline, or
+            // not since the base was set.
+            self.from = Some(held);
             unit.command(Command::Baseline(base)).ok();
             return None;
         }
         self.from = None;
         self.last = Some((level, held));
-        Some((level, held))
+        Some((turn.level(level), held))
     }
 }
 

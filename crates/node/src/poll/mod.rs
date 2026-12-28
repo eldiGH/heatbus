@@ -70,7 +70,7 @@ use heatbus_protocol::pdu::Words;
 use heatbus_protocol::rtu::{Adu, FrameError, MAX_ADU};
 use heatbus_registers::bits::error_flags;
 use heatbus_registers::enums::{DeviceType, PortMode};
-use heatbus_registers::room_unit as ru;
+use heatbus_registers::{na, room_unit as ru};
 
 use commands::{Command, Commands};
 use link::{Link, Next};
@@ -417,6 +417,17 @@ enum Step {
     Sent(Request),
 }
 
+/// A change of the setpoint made at a room unit, which its coordinator has
+/// not told it to have stored ([`RoomUnitPoller::wall_change`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WallChange {
+    /// Its number, never 0: what [`Command::Seen`] acknowledges.
+    pub number: u16,
+    /// How long ago the baseline was changed there, s; `None` where only a
+    /// hold was, or a baseline written since took its place.
+    pub baseline_age_s: Option<u32>,
+}
+
 /// One room unit on one port, as the coordinator sees it.
 #[expect(clippy::struct_excessive_bools, reason = "four separate facts, each set and cleared by its own events")]
 pub struct RoomUnitPoller {
@@ -433,6 +444,8 @@ pub struct RoomUnitPoller {
     last_full_ms: u64,
     /// When the last good full read's reply came.
     full_ms: u64,
+    /// When the registers read first last came, in that read or alone.
+    first_ms: u64,
     cycle_start_ms: u64,
     last_ok_ms: u64,
     next_cycle_ms: u64,
@@ -475,6 +488,7 @@ impl RoomUnitPoller {
             seen_counter: 0,
             last_full_ms: 0,
             full_ms: 0,
+            first_ms: 0,
             cycle_start_ms: 0,
             last_ok_ms: 0,
             next_cycle_ms: 0,
@@ -658,6 +672,7 @@ impl RoomUnitPoller {
                     self.image = held;
                 } else {
                     self.news = true;
+                    self.first_ms = now_ms;
                 }
                 None
             }
@@ -690,7 +705,7 @@ impl RoomUnitPoller {
         self.news |= setpoint != self.word(ru::SETPOINT_VERSION.addr);
         self.seen_counter = self.image[CHANGE_COUNTER];
         self.last_full_ms = self.cycle_start_ms;
-        self.full_ms = now_ms;
+        (self.full_ms, self.first_ms) = (now_ms, now_ms);
         self.last_ok_ms = now_ms;
         let uptime = [ru::UPTIME.addr, ru::UPTIME.addr + 1].map(|addr| self.image[index(addr)]);
         self.started.read_now(now_ms, u32::from(uptime[0]) << 16 | u32::from(uptime[1]));
@@ -727,6 +742,18 @@ impl RoomUnitPoller {
     /// clock; `None` without a mirror.
     pub const fn full_read_ms(&self) -> Option<u64> {
         if self.have_image { Some(self.full_ms) } else { None }
+    }
+
+    /// The last change of the setpoint made at the unit that it was not
+    /// told the coordinator has stored (`wall_change`), as the mirror shows
+    /// it at `now_ms`; `None` where none waits, on a unit of a release
+    /// before the register, and without a mirror.
+    pub fn wall_change(&self, now_ms: u64) -> Option<WallChange> {
+        let number = self.word(ru::WALL_CHANGE.addr).filter(|&number| number != 0)?;
+        let age = [self.word(ru::WALL_BASELINE_AGE.addr)?, self.word(ru::WALL_BASELINE_AGE.addr + 1)?];
+        let since_read = u32::try_from(now_ms.saturating_sub(self.first_ms) / 1_000).unwrap_or(u32::MAX);
+        let baseline_age_s = ru::WALL_BASELINE_AGE.bits_from_words(&age).filter(|&age| age != na::U32);
+        Some(WallChange { number, baseline_age_s: baseline_age_s.map(|age| age.saturating_add(since_read)) })
     }
 
     /// Whether the mirror is whole: a full read showed every change the hot
@@ -1334,7 +1361,17 @@ pub(crate) mod tests {
         b.run_until(1_500);
         assert_eq!(log.update(&b.poller, Request::Hot).count(), 0, "only full reads are listed");
         let names: std::vec::Vec<_> = log.update(&b.poller, Request::Full).map(|c| c.reg.name).collect();
-        assert_eq!(names, ["setpoint_effective", "setpoint_version", "setpoint_baseline", "change_counter"]);
+        assert_eq!(
+            names,
+            [
+                "setpoint_effective",
+                "setpoint_version",
+                "setpoint_baseline",
+                "wall_change",
+                "wall_baseline_age",
+                "change_counter"
+            ]
+        );
 
         // A poller without a mirror (the device removed): listed whole again.
         assert_eq!(log.update(&RoomUnitPoller::new(1), Request::Full).count(), 0);

@@ -2942,6 +2942,50 @@ pub mod room_unit {
         doc: "Seconds left of the hold, in 32 bits, so a hold can last days (§8.7; 27.12.2026); it counts down, and `override_remaining` shows the same up to 65535. Both words in one request. Written alone: 0 cancels the hold, n > 0 sets the time left of an active hold and gets exception 03 when no hold is active. Written in one request with `hold_value`: hold that value for n s. Not counted by `change_counter`. A unit of a release before it refuses the write (02), and its coordinator then keeps no hold for it.",
     };
 
+    /// `0x001b` `wall_change`: u16, R/W, since protocol 1.1, provisional.
+    ///
+    /// The number of the last change of the setpoint made at the unit (a new baseline, a hold begun, changed or ended) that its coordinator has not acknowledged; 0 for none (28.12.2026). The coordinator writes the number back once it has stored what the change came to: the unit then reads 0, unless another change was made meanwhile, whose number is another. A coordinator that restarts tells by it a change it had not read or not stored, which stands, from a unit that merely differs from what it has stored. Any other number written changes nothing. Kept in RAM: a restart of the unit clears it.
+    pub const WALL_CHANGE: crate::Reg = crate::Reg {
+        name: "wall_change",
+        addr: 0x001b,
+        ty: crate::Type::U16,
+        access: crate::Access::ReadWrite,
+        unit: "",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        #[cfg(feature = "docs")]
+        doc: "The number of the last change of the setpoint made at the unit (a new baseline, a hold begun, changed or ended) that its coordinator has not acknowledged; 0 for none (28.12.2026). The coordinator writes the number back once it has stored what the change came to: the unit then reads 0, unless another change was made meanwhile, whose number is another. A coordinator that restarts tells by it a change it had not read or not stored, which stands, from a unit that merely differs from what it has stored. Any other number written changes nothing. Kept in RAM: a restart of the unit clears it.",
+    };
+
+    /// `0x001c` `wall_baseline_age`: u32, R, s, since protocol 1.1, provisional.
+    ///
+    /// How long ago `setpoint_baseline` was last changed at the unit, where `wall_change` still counts that change: it says which level was in force then, and whether a change from elsewhere is later. Not available where none is waiting, and once the baseline is written over the bus. Not counted by `change_counter`. Means nothing where `wall_change` is 0, as on an older unit.
+    pub const WALL_BASELINE_AGE: crate::Reg = crate::Reg {
+        name: "wall_baseline_age",
+        addr: 0x001c,
+        ty: crate::Type::U32,
+        access: crate::Access::Read,
+        unit: "s",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: Some(0xffff_ffff),
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        #[cfg(feature = "docs")]
+        doc: "How long ago `setpoint_baseline` was last changed at the unit, where `wall_change` still counts that change: it says which level was in force then, and whether a change from elsewhere is later. Not available where none is waiting, and once the baseline is written over the bus. Not counted by `change_counter`. Means nothing where `wall_change` is 0, as on an older unit.",
+    };
+
     /// `0x0020` `temp_mcu`: i16, R, 0.01 °C.
     ///
     /// MCU die temperature, for offset modelling.
@@ -4068,6 +4112,8 @@ pub mod room_unit {
         ILLUMINANCE,
         HOLD_VALUE,
         HOLD_REMAINING,
+        WALL_CHANGE,
+        WALL_BASELINE_AGE,
         TEMP_MCU,
         V_SUPPLY,
         CHANGE_COUNTER,
@@ -4209,6 +4255,10 @@ pub mod room_unit {
         pub hold_value: i16,
         /// The raw value of [`HOLD_REMAINING`].
         pub hold_remaining: u32,
+        /// The raw value of [`WALL_CHANGE`].
+        pub wall_change: u16,
+        /// The raw value of [`WALL_BASELINE_AGE`].
+        pub wall_baseline_age: u32,
         /// The raw value of [`TEMP_MCU`].
         pub temp_mcu: i16,
         /// The raw value of [`V_SUPPLY`].
@@ -4326,6 +4376,9 @@ pub mod room_unit {
                 0x0018 => Some(self.hold_value.cast_unsigned()),
                 0x0019 | 0x0076 => Some(crate::words_of(self.hold_remaining)[0]),
                 0x001a | 0x0077 => Some(crate::words_of(self.hold_remaining)[1]),
+                0x001b => Some(self.wall_change),
+                0x001c => Some(crate::words_of(self.wall_baseline_age)[0]),
+                0x001d => Some(crate::words_of(self.wall_baseline_age)[1]),
                 0x0020 => Some(self.temp_mcu.cast_unsigned()),
                 0x0021 => Some(self.v_supply),
                 0x0022 | 0x0070 => Some(self.change_counter),
@@ -4407,6 +4460,9 @@ pub mod room_unit {
                 0x0018 => self.hold_value = word.cast_signed(),
                 0x0019 => self.hold_remaining = (self.hold_remaining & 0x0000_ffff) | (u32::from(word) << 16),
                 0x001a => self.hold_remaining = (self.hold_remaining & 0xffff_0000) | u32::from(word),
+                0x001b => self.wall_change = word,
+                0x001c => self.wall_baseline_age = (self.wall_baseline_age & 0x0000_ffff) | (u32::from(word) << 16),
+                0x001d => self.wall_baseline_age = (self.wall_baseline_age & 0xffff_0000) | u32::from(word),
                 0x0020 => self.temp_mcu = word.cast_signed(),
                 0x0021 => self.v_supply = word,
                 0x0022 => self.change_counter = word,

@@ -28,6 +28,9 @@
 //! - `override_remaining` written alone sets the time left of an active hold
 //!   (0 cancels it); with no hold active, a non-zero value gets exception 03,
 //!   because there is nothing to extend;
+//! - a change of the setpoint made at the unit is told by its number and age
+//!   (`wall_change`, `wall_baseline_age`) until the coordinator writes the
+//!   number back; that write moves no counter;
 //! - `change_counter` moves on every observable change, but not on the
 //!   uptime, the hold countdown, error ageing, the clock, or the cold
 //!   measurements (VOC, NOx, light, MCU temperature, supply voltage) that
@@ -258,6 +261,44 @@ struct Reported {
     pressure: Option<u32>,
 }
 
+/// The changes of the setpoint made at the unit, as `wall_change` and
+/// `wall_baseline_age` tell its coordinator of them until it has stored what
+/// they came to.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Wall {
+    /// The last change's number, 0 before the first.
+    last: u16,
+    /// Whether the coordinator has acknowledged it.
+    seen: bool,
+    /// When the baseline was last changed here, uptime in seconds, until
+    /// that is acknowledged or the bus writes another.
+    baseline_at_s: Option<u32>,
+}
+
+impl Wall {
+    /// A change at `uptime_s`, of the `baseline` or of a hold alone.
+    fn changed(&mut self, uptime_s: u32, baseline: bool) {
+        self.last = self.last.checked_add(1).unwrap_or(1);
+        self.seen = false;
+        if baseline {
+            self.baseline_at_s = Some(uptime_s);
+        }
+    }
+
+    /// The coordinator acknowledged change `number`: none of it waits, if
+    /// it was the last.
+    const fn acknowledged(&mut self, number: u16) {
+        if number == self.last {
+            (self.seen, self.baseline_at_s) = (true, None);
+        }
+    }
+
+    /// `wall_change`.
+    const fn waiting(&self) -> u16 {
+        if self.seen { 0 } else { self.last }
+    }
+}
+
 /// One room unit: its register block as the bus sees it, and its
 /// behaviour; see the module docs for how the platform drives it.
 pub struct RoomUnit {
@@ -265,6 +306,8 @@ pub struct RoomUnit {
     uptime_s: u32,
     setpoint: Setpoint,
     setpoint_version: u16,
+    /// The setpoint's changes made here, not over the bus.
+    wall: Wall,
     policy_version: u16,
     mode: Mode,
     cal: Calibration,
@@ -307,6 +350,7 @@ impl RoomUnit {
             uptime_s: 0,
             setpoint,
             setpoint_version: 0,
+            wall: Wall::default(),
             policy_version: 0,
             mode,
             cal: stored.cal,
@@ -521,6 +565,7 @@ impl RoomUnit {
     /// Counts a local change of the setpoint, if there was one.
     fn local_change(&mut self, before: Setpoint) {
         if self.setpoint != before {
+            self.wall.changed(self.uptime_s, self.setpoint.baseline() != before.baseline());
             self.setpoint_version = self.setpoint_version.wrapping_add(1);
             self.mark_set(Persistent { baseline: before.baseline(), ..self.persistent() }, Set::NONE);
             self.changed();
@@ -631,6 +676,8 @@ impl RoomUnit {
             override_remaining: u16::try_from(sp.remaining_s()).unwrap_or(u16::MAX),
             hold_value: sp.hold().0,
             hold_remaining: sp.remaining_s(),
+            wall_change: self.wall.waiting(),
+            wall_baseline_age: self.wall.baseline_at_s.map_or(na::U32, |at| self.uptime_s.saturating_sub(at)),
             override_duration: p.override_duration_s,
             local_time: self.local_s().unwrap_or(na::U32),
             language: self.appearance.language.raw(),
@@ -707,6 +754,8 @@ struct Staged {
     baseline: Option<i16>,
     hold: Option<i16>,
     remaining: Option<u32>,
+    /// `wall_change`: the number acknowledged.
+    seen: Option<u16>,
     duration: Option<u16>,
     /// `wall_min` and `wall_max`: `Some(None)` for the room's limit.
     wall_min: Option<Option<DeciCelsius>>,
@@ -765,6 +814,7 @@ impl RoomUnit {
                 a if a == ru::OVERRIDE_REMAINING.addr || a == ru::HOLD_REMAINING.addr => {
                     staged.remaining = Some(bits);
                 }
+                a if a == ru::WALL_CHANGE.addr => staged.seen = Some(v),
                 a if a == ru::OVERRIDE_DURATION.addr => staged.duration = Some(v),
                 a if a == ru::WALL_MIN.addr => staged.wall_min = Some(nvm::wall_of(v)),
                 a if a == ru::WALL_MAX.addr => staged.wall_max = Some(nvm::wall_of(v)),
@@ -838,6 +888,13 @@ impl RoomUnit {
             changed = true;
         }
         self.setpoint = sp;
+        if staged.baseline.is_some() {
+            // The newer, whatever was set here before it.
+            self.wall.baseline_at_s = None;
+        }
+        if let Some(number) = staged.seen {
+            self.wall.acknowledged(number);
+        }
         if let Some(mode) = staged.mode
             && mode != self.mode
         {
@@ -1134,6 +1191,42 @@ mod tests {
         assert_eq!(exception(write(&mut ru, ru::MODE.addr, &[Mode::Off.raw()])), Exception::IllegalDataValue);
         write(&mut ru, ru::MODE.addr, &[Mode::Heat.raw()]).unwrap();
         assert_eq!(ru.image().mode, Mode::Heat.raw());
+    }
+
+    #[test]
+    fn a_change_made_here_is_told_until_it_is_acknowledged() {
+        let mut ru = unit();
+        let told = |ru: &mut RoomUnit| {
+            let words = read(ru, ru::WALL_CHANGE.addr, 3).unwrap();
+            (words[0], u32::from(words[1]) << 16 | u32::from(words[2]))
+        };
+        ru.advance(100);
+        assert_eq!(told(&mut ru), (0, na::U32));
+        // Over the bus: none of it is made here.
+        write(&mut ru, ru::SETPOINT_BASELINE.addr, &[215]).unwrap();
+        write(&mut ru, ru::HOLD_VALUE.addr, &[180, 0, 600]).unwrap();
+        assert_eq!(told(&mut ru), (0, na::U32));
+        // A hold ended leaves the baseline: a number, and no age.
+        assert!(ru.cancel_hold());
+        assert_eq!(told(&mut ru), (1, na::U32));
+        ru.apply_local(DeciCelsius(225));
+        ru.advance(160);
+        assert_eq!(told(&mut ru), (2, 60));
+        // Confirmed at the same value: no change.
+        ru.apply_local(DeciCelsius(225));
+        // An older number acknowledges nothing, and is no error.
+        write(&mut ru, ru::WALL_CHANGE.addr, &[1]).unwrap();
+        assert_eq!(told(&mut ru), (2, 60));
+        // A baseline written since is the newer, whatever is still to be
+        // acknowledged.
+        write(&mut ru, ru::SETPOINT_BASELINE.addr, &[190]).unwrap();
+        assert_eq!(told(&mut ru), (2, na::U32));
+        write(&mut ru, ru::WALL_CHANGE.addr, &[2]).unwrap();
+        assert_eq!(told(&mut ru), (0, na::U32));
+        // The number never comes round to 0.
+        ru.wall.last = u16::MAX;
+        ru.apply_local(DeciCelsius(200));
+        assert_eq!(told(&mut ru), (1, 0));
     }
 
     #[test]

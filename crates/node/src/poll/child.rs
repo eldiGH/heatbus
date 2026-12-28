@@ -65,6 +65,12 @@
 //! [`crate::board`]), up to the board; but one still waiting when the child
 //! goes silent is dropped.
 //!
+//! After a lost frame the child may be another than before, one that
+//! restarted: it forgot which zone or device was selected, and its zones
+//! are as it stored them. So nothing of a zone is read or written before
+//! the hot block was, nor, where that leaves a doubt, before its own block
+//! (28.12.2026).
+//!
 //! The parent also keeps its clock on the child (§8.1; owner, 15.12.2026:
 //! only the root is trusted for the time, which it may take from SNTP or
 //! its admin page; every coordinator has an RTC, and each takes its
@@ -660,6 +666,16 @@ pub struct ChildPoller {
     own_ms: Option<u64>,
     /// When the child started, as its own block showed.
     started: Started,
+    /// The line lost a frame since the hot block was last read.
+    unsure: bool,
+    /// The line lost a frame since a device was last selected.
+    unselected: bool,
+    /// The child may have restarted: a poll failed, or its hot block shows a
+    /// counter that went back or a clock no longer set. Until its own block
+    /// is read, which tells.
+    perhaps_restarted: bool,
+    /// The request the line lost, sent again with what must go before it.
+    lost: Option<Request>,
     /// The child's `inventory_version` its entries were read at, all of
     /// them.
     listed_version: Option<u16>,
@@ -745,6 +761,9 @@ pub struct ChildPoller {
     clock_jumped: bool,
     /// Setpoint commands to pass on, by zone.
     commands: [Option<ZoneCommand>; ZONES],
+    /// The zones whose last hold, or end of one, the child answered since
+    /// it was given here, bit k for zone k.
+    holds_answered: u64,
     /// Settings of boards' own to pass on, each board's path from the child;
     /// and the one last sent, which its reply is about.
     boards: board::Queue,
@@ -822,6 +841,10 @@ impl ChildPoller {
             own: [0; LEN],
             own_ms: None,
             started: Started::UNKNOWN,
+            unsure: false,
+            unselected: false,
+            perhaps_restarted: false,
+            lost: None,
             listed_version: None,
             announced_version: 0,
             hot_inventory_version: 0,
@@ -861,6 +884,7 @@ impl ChildPoller {
             clock_at: None,
             clock_jumped: false,
             commands: [None; ZONES],
+            holds_answered: 0,
             boards: board::Queue::NONE,
             sent_board: None,
             sent_command: None,
@@ -908,12 +932,61 @@ impl ChildPoller {
         }
     }
 
+    /// What to send where `request` is next, after the line lost a frame: a
+    /// child may have restarted meanwhile. It then forgot which zone or
+    /// device was selected, and would take a write for another zone's, or
+    /// show another device: the selection goes first. And its zones are as
+    /// it stored them, older than what it took last, which is no change made
+    /// below: the hot block goes first, and the child's own block, which
+    /// tells a restart, where it may have.
+    const fn first_sure(&self, request: Request) -> Request {
+        match request {
+            Request::ZoneSelect(_) | Request::ZonePage(_) | Request::ZoneWrite(..) => {
+                if self.unsure {
+                    Request::Hot
+                } else if self.perhaps_restarted {
+                    Request::Own
+                } else {
+                    request
+                }
+            }
+            Request::Status(i) | Request::Window(i) if self.unselected => Request::Select(i),
+            Request::First(i) if self.unselected => Request::FirstSelect(i),
+            _ => request,
+        }
+    }
+
+    /// `request` was answered. One that only leads to the one the line lost
+    /// leaves it the attempts it has.
+    fn answered(&mut self, request: Request) {
+        self.link.answered();
+        match request {
+            Request::Hot => self.unsure = false,
+            Request::Own => self.perhaps_restarted = false,
+            Request::Select(_) | Request::FirstSelect(_) => self.unselected = false,
+            _ => {}
+        }
+        let leads = matches!(
+            request,
+            Request::Hot
+                | Request::Own
+                | Request::Select(_)
+                | Request::FirstSelect(_)
+                | Request::ZoneSelect(_)
+                | Request::ZoneWrite(..)
+        );
+        if !leads || self.lost.is_none_or(|lost| lost == request) {
+            self.lost = None;
+            self.link.next_request();
+        }
+    }
+
     /// The request to send now, if one is due: encoded into `out`.
     pub fn request(&mut self, now_ms: u64, out: &mut [u8; MAX_ADU]) -> Option<(Request, usize)> {
         let clock_now = self.step == Step::Wait && self.clock_now(now_ms);
         let request = match self.step {
             Step::Sent(_) => return None,
-            Step::Send(request) => request,
+            Step::Send(request) => self.first_sure(request),
             Step::Wait if clock_now => {
                 self.link.next_request();
                 Request::Clock
@@ -1071,8 +1144,7 @@ impl ChildPoller {
             }
             Err(problem) => return self.unanswered(request, problem, now_ms),
         };
-        self.link.answered();
-        self.link.next_request();
+        self.answered(request);
         match request {
             Request::Header => {
                 if !compatible(head[0], head[1]) {
@@ -1150,6 +1222,7 @@ impl ChildPoller {
     /// failed poll.
     fn unanswered(&mut self, request: Request, problem: Problem, now_ms: u64) -> Option<Event> {
         self.link.problem(problem);
+        (self.unsure, self.unselected) = (true, true);
         if request == Request::Look {
             // Not a failed poll: the next cycle finds what it would have.
             (self.step, self.next_look_ms) = (Step::Wait, u64::MAX);
@@ -1173,11 +1246,13 @@ impl ChildPoller {
                 None
             }
             Next::Retry => {
+                self.lost = Some(request);
                 self.step = Step::Send(request);
                 None
             }
             Next::GiveUp(event) => {
                 self.step = Step::Wait;
+                self.perhaps_restarted = true;
                 // A page the child refuses is not asked for in every cycle,
                 // which would never come to the sweep.
                 if matches!(problem, Problem::Exception(_)) {
@@ -1437,6 +1512,14 @@ impl ChildPoller {
     fn take_hot(&mut self, now_ms: u64, words: &heatbus_protocol::pdu::Words<'_>) {
         let word = |i: usize| words.get(i).unwrap_or(0);
         bump(&mut self.link.counters.hot_reads);
+        // Each begins at 0 with the child, and only counts up.
+        let back = |before: u16, now: u16| now.wrapping_sub(before).cast_signed() < 0;
+        self.perhaps_restarted |= self.hot_config_version.is_some_and(|before| back(before, word(0)))
+            || self.hot_own_version.is_some_and(|before| back(before, word(HOT_OWN)))
+            || self.zone_changes.is_some_and(|before| back(before, word(HOT_CHANGES)))
+            || back(self.hot_inventory_version, word(1))
+            || back(self.hot_zone_state_version, word(2))
+            || (word(HOT_CLOCK) == ClockStatus::Unset.raw() && self.clock_synced_ms.is_some());
         self.hot_inventory_version = word(1);
         self.hot_zone_state_version = word(2);
         // Its configuration changed: read its own block and its
@@ -1799,6 +1882,9 @@ impl ChildPoller {
     fn command_done(&mut self, k: u8) {
         let slot = &mut self.commands[usize::from(k)];
         if *slot == self.sent_command {
+            if !matches!(slot, Some(ZoneCommand::Set(_))) {
+                self.holds_answered |= 1 << k;
+            }
             *slot = None;
         }
     }
@@ -1811,7 +1897,25 @@ impl ChildPoller {
     pub fn command(&mut self, k: usize, command: ZoneCommand) {
         if let Some(slot) = self.commands.get_mut(k) {
             *slot = Some(command);
+            self.holds_answered &= !(1 << k);
         }
+    }
+
+    /// The command for zone `k` that waits to be passed on.
+    pub fn waiting(&self, k: usize) -> Option<ZoneCommand> {
+        *self.commands.get(k)?
+    }
+
+    /// What the child answered of zone `k`'s last hold no longer counts: it
+    /// is to be given again.
+    pub const fn forget_answer(&mut self, k: usize) {
+        self.holds_answered &= !(1 << k);
+    }
+
+    /// Whether the child took, or refused, the last hold or end of one
+    /// given for zone `k`.
+    pub const fn hold_answered(&self, k: usize) -> bool {
+        self.holds_answered & 1 << k != 0
     }
 
     /// The request that passes on the next setting, being sent from now.
@@ -2318,7 +2422,7 @@ impl ChildPoller {
         self.sync = [ZoneSync::NONE; ZONES];
         self.relist = false;
         self.count = 0;
-        self.commands = [None; ZONES];
+        (self.commands, self.holds_answered) = ([None; ZONES], 0);
         self.boards = board::Queue::NONE;
         (self.hot_down_pending, self.written_since_hot) = (0, 0);
         (self.zone_changes, self.touched, self.urgent, self.first) = (None, 0, 0, 0);
@@ -2464,6 +2568,7 @@ const fn compatible(protocol_version: u16, device_type: u16) -> bool {
 pub(crate) mod tests {
     use super::*;
     use crate::config::Actuators;
+    use crate::config::Config;
     use crate::coordinator::Coordinator;
     use crate::coordinator::tests::{BOARD, adu, bus, mapped};
     use crate::outputs::Summary;
@@ -2920,6 +3025,54 @@ pub(crate) mod tests {
         let at = |wanted: Request| sent.iter().find(|&&(_, request)| request == wanted).map(|&(at, _)| at);
         let seen = at(Request::Own).expect("its own block, read every few seconds, shows it restarted");
         assert!(at(Request::Valves).is_some_and(|at| at > seen && at - seen <= CYCLE_MS + 100), "{sent:?}");
+    }
+
+    /// Found on the host, 28.12.2026: a child that restarted between a zone's
+    /// selection and the write after it took the write for zone 0.
+    #[test]
+    fn a_write_after_a_lost_frame_goes_to_its_own_zone() {
+        let mut stored = Config::DEFAULT;
+        stored.zones[0].set_normal(heatbus_protocol::units::DeciCelsius(230));
+        let mut k2 = Coordinator::new(&BOARD, stored);
+        let (mut child, ports) =
+            (ChildPoller::new(1), vec![Port::of::<1>(heatbus_registers::enums::PortMode::RoomUnit)]);
+        run(&mut child, &mut k2, &ports, (0, 6_000), |_| false);
+        let mut job = Job::new(3);
+        job.push(co::NORMAL_SETPOINT.addr, &[185]);
+        child.write(job);
+        let (mut now, mut req, mut restarted, mut sent) = (6_000, [0u8; MAX_ADU], false, Vec::new());
+        while now < 12_000 {
+            now = now.max(child.due_ms());
+            let Some((request, n)) = child.request(now, &mut req) else { continue };
+            now += 30;
+            sent.push(request);
+            // It is starting as the write comes, and answers the next.
+            if matches!(request, Request::ZoneWrite(..)) && !restarted {
+                restarted = true;
+                k2 = Coordinator::new(&BOARD, stored);
+                child.reply(now + 100, Err(Failure::Timeout));
+                continue;
+            }
+            let reply = bus(&mut k2.bank(&ports, now), &req[..n]);
+            child.reply(now, Ok(adu(&reply)));
+        }
+        let normals = [0, 3].map(|k: usize| k2.config().zones[k].normal.0);
+        assert_eq!(normals, [230, 185], "{sent:?}");
+        let lost = sent.iter().position(|request| matches!(request, Request::ZoneWrite(..))).unwrap();
+        assert_eq!(sent[lost + 1], Request::Hot, "whether it is the same child still: {sent:?}");
+    }
+
+    /// The hot block that goes first is answered each time, which must not
+    /// give a zone's page that never gets through attempts without end.
+    #[test]
+    fn a_page_that_never_gets_through_ends_its_cycle() {
+        let (mut child, mut k2, ports) = online();
+        child.read_page(3);
+        let sent = run(&mut child, &mut k2, &ports, (2_500, 12_500), |request| matches!(request, Request::ZonePage(_)));
+        let pages = sent.iter().filter(|(_, request)| matches!(request, Request::ZonePage(_))).count();
+        assert!((3..=40).contains(&pages), "{pages}: {sent:?}");
+        assert!(child.counters().failed_polls > 0);
+        assert!(sent.iter().any(|&(_, request)| request == Request::Clock || request == Request::Own), "{sent:?}");
     }
 
     /// Review, 28.12.2026: the sweep went on, to a board that was restarting.

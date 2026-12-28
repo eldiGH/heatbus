@@ -42,10 +42,18 @@
 //! [`SAME_END_S`] of the stored one, at its temperature, is the same hold,
 //! and nothing is stored again: the unit's count and the coordinator's
 //! clock are never read at the same moment. For the same reason a stored
-//! hold with no more than that left is not given again, but dropped. A hold
-//! ended at the wall in the seconds while its coordinator restarts comes
-//! back, as the coordinator then cannot tell a unit that ended it from one
-//! that lost it.
+//! hold with no more than that left is not given again, but dropped.
+//!
+//! **A hold ended at the wall as its coordinator restarts stays ended**
+//! (28.12.2026; a proposal): a unit that shows none and says that its
+//! setpoint was changed there ([`RoomUnitPoller::wall_change`]), which a
+//! unit that restarted forgets with its hold, ended it.
+//!
+//! **A hold on its way through a coordinator is stored there too**
+//! ([`Passing`]; 28.12.2026, a proposal), with its end, until the next
+//! coordinator took it: a restart on the way does not lose it, one that
+//! waited ends when it was to, and one whose end passed as it waited ends
+//! the hold it was to replace. [`crate::coordinator`] keeps it moving.
 //!
 //! The caller's contract: [`Keeper::step`] once a second for each zone
 //! whose room unit is on a port of this coordinator, with that port, and
@@ -59,7 +67,7 @@ use heatbus_control::time::TimeZone;
 use heatbus_protocol::units::DeciCelsius;
 use heatbus_registers::room_unit as ru;
 
-use crate::baseline::At;
+use crate::baseline::{At, ZoneCommand};
 use crate::clock::UNIX_2000_S;
 use crate::poll::RoomUnitPoller;
 use crate::poll::commands::Command;
@@ -127,6 +135,62 @@ impl Hold {
     /// Whether `other` is this hold, taken a moment apart.
     const fn same(self, other: Hold) -> bool {
         self.value.0 == other.value.0 && self.end_utc_s.abs_diff(other.end_utc_s) <= SAME_END_S
+    }
+}
+
+/// A hold asked of a zone, or its end, on its way through this coordinator
+/// to the zone's room unit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum Passing {
+    /// Hold.
+    Hold(Hold),
+    /// End any hold.
+    End,
+}
+
+impl Passing {
+    /// What `command` asks, at `utc_s`; `None` for one that asks no hold,
+    /// and for a hold without the time, whose end is then not known.
+    pub fn of(command: ZoneCommand, utc_s: Option<u32>) -> Option<Passing> {
+        match command {
+            ZoneCommand::Set(_) => None,
+            ZoneCommand::Hold { value, seconds } => {
+                Some(Passing::Hold(Hold { value, end_utc_s: utc_s?.saturating_add(seconds) }))
+            }
+            ZoneCommand::EndHold => Some(Passing::End),
+        }
+    }
+
+    /// The command that asks it at `utc_s`, with what is left of the hold,
+    /// or its end where nothing is; `None` while the time is not known.
+    pub fn command(self, utc_s: Option<u32>) -> Option<ZoneCommand> {
+        let Passing::Hold(hold) = self else { return Some(ZoneCommand::EndHold) };
+        let left = hold.end_utc_s.saturating_sub(utc_s?);
+        Some(if left == 0 { ZoneCommand::EndHold } else { ZoneCommand::Hold { value: hold.value, seconds: left } })
+    }
+
+    /// Whether `command`, waiting since a while, still asks what `now` does.
+    pub fn still(command: ZoneCommand, now: ZoneCommand) -> bool {
+        match (command, now) {
+            (ZoneCommand::Hold { value, seconds }, ZoneCommand::Hold { value: wanted, seconds: left }) => {
+                value == wanted && seconds.abs_diff(left) <= SAME_END_S
+            }
+            _ => command == now,
+        }
+    }
+
+    /// Store it with `put`: a hold as [`Hold::bytes`], its end as one byte.
+    pub fn stored<R>(self, put: impl FnOnce(&[u8]) -> R) -> R {
+        match self {
+            Passing::Hold(hold) => put(&hold.bytes()),
+            Passing::End => put(&[0]),
+        }
+    }
+
+    /// The one [`Passing::stored`] gave.
+    pub fn from_bytes(bytes: &[u8]) -> Option<Passing> {
+        if bytes == [0] { Some(Passing::End) } else { Hold::from_bytes(bytes).map(Passing::Hold) }
     }
 }
 
@@ -209,7 +273,7 @@ impl Keeper {
                     *stored = Some(taken);
                 }
             }
-            (None, Some(hold)) if lost => {
+            (None, Some(hold)) if lost && unit.wall_change(now_ms).is_none() => {
                 let Some(utc_s) = utc_s else { return };
                 match hold.end_utc_s.checked_sub(utc_s).filter(|&left| left > SAME_END_S) {
                     // Its value was a setpoint when it was stored.

@@ -180,6 +180,11 @@ pub const ZONE_SHARED_WEEKS: u16 = ITEMS + 36;
 /// byte, bit n for level n; stored only while one is. A coordinator's zone
 /// region.
 pub const ZONE_OWED: u16 = ITEMS + 37;
+/// A hold asked of a zone, or its end, on its way through this coordinator
+/// ([`crate::hold::Passing`]): as [`ZONE_HOLD`], or one byte 0 for its end;
+/// an entry only until the next coordinator took it. A coordinator's zone
+/// region.
+pub const ZONE_PASSING: u16 = ITEMS + 38;
 /// The weeks that rooms share, a tag a week: its name as [`NAME`], then its
 /// 84 registers' words; all 0 where it was taken away. Stored once it was
 /// set or followed. The root's region for them.

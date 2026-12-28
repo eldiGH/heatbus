@@ -74,17 +74,18 @@ use heatbus_registers::{PROTOCOL_VERSION, Reg, na};
 use crate::lengths::{self, Keeping};
 use crate::names::Syncing;
 
-use crate::baseline::{self, At, Base, Keeper, ZoneCommand};
+use crate::baseline::{self, At, Base, Keeper, Turn, ZoneCommand};
 use crate::board::{self, BoardSetting, Shown};
 use crate::changed::{By, Changed};
 use crate::clock::Clock;
 use crate::config::{Config, ZONES, Zone};
 use crate::crash::{self, Crash};
 use crate::errors::{Condition, Errors};
-use crate::hold;
+use crate::hold::{self, Passing};
 use crate::layout::Layout;
 use crate::name::{NAME_REGISTERS, Name};
 use crate::outputs::{Outputs, TestRefused, Tested, ValveTest, Valves};
+use crate::owed::Owed;
 use crate::poll::writes::Group;
 use crate::poll::{Port, RoomUnitPoller};
 use crate::regulate::{self, Drive, Reading, Regulator};
@@ -93,11 +94,15 @@ use crate::shared_weeks::WEEKS;
 use crate::update::rollout;
 use crate::uplink::Uplink;
 use crate::valves::{self, Above, Told};
+use given::Given;
 use settings::{Checked, Staged};
 
 mod away;
+mod given;
 #[cfg(test)]
 mod lossy;
+#[cfg(test)]
+mod restarts;
 mod settings;
 mod shared_weeks;
 mod subtree;
@@ -177,6 +182,11 @@ pub struct Coordinator {
     /// The hold last asked of each zone through [`Coordinator::command`]:
     /// its seconds, `None` for its end, and the uptime then.
     holds_asked: [Option<(Option<u32>, u32)>; ZONES],
+    /// What the child each zone's unit is below just took of it.
+    given: [Given; ZONES],
+    /// The zones whose unit, on a port of this board, is being told that its
+    /// hold ended, bit k for zone k: stored as on its way until then.
+    ending: u64,
     /// The zones Away was sent to since it last began, changed or was
     /// ended, or maybe before a restart, bit k for zone k ([`crate::away`]).
     away_told: u64,
@@ -401,6 +411,8 @@ impl Coordinator {
             levels_noted: [0; ZONES],
             zone_commands: [None; ZONES],
             holds_asked: [None; ZONES],
+            given: [Given::NONE; ZONES],
+            ending: 0,
             // What was told before a restart is not known: taken for told.
             away_told: u64::MAX,
             away_booted_utc_s: None,
@@ -715,14 +727,92 @@ impl Coordinator {
 
     /// Pass `command`, a hold or its end, on to zone `k`'s unit, which one
     /// can reach.
-    const fn ask_hold(&mut self, k: usize, command: ZoneCommand) {
+    fn ask_hold(&mut self, k: usize, command: ZoneCommand) {
         let seconds = match command {
             ZoneCommand::Hold { seconds, .. } => Some(seconds),
             ZoneCommand::EndHold | ZoneCommand::Set(_) => None,
         };
         self.holds_asked[k] = Some((seconds, self.uptime_s));
-        self.zone_commands[k] = Some(command);
+        self.pass_on(k, command);
+    }
+
+    /// Give zone `k`'s `command` its way to the unit, a hold or its end
+    /// stored until the next coordinator, or the unit's poller, took it.
+    fn pass_on(&mut self, k: usize, command: ZoneCommand) {
+        let utc_s = self.utc_s(self.now_ms());
+        let (Some(slot), Some(zone)) = (self.zone_commands.get_mut(k), self.config.zones.get_mut(k)) else { return };
+        *slot = Some(command);
         self.down_changed |= down_pending::SETPOINT;
+        if !matches!(command, ZoneCommand::Set(_)) {
+            zone.passing = Passing::of(command, utc_s);
+            self.changes = self.changes.union(Changes::of_zone(k));
+        }
+    }
+
+    /// What a child took of a zone and lost by a restart before it stored it
+    /// is owed it again ([`given`]).
+    fn give_again(&mut self, ports: &mut [Port]) {
+        for (k, given) in self.given.iter_mut().enumerate() {
+            let zone = &mut self.config.zones[k];
+            let hop = zone.unit.first().filter(|_| !zone.unit.rest().is_here());
+            let port = hop.and_then(|hop| ports.get_mut(usize::from(hop).checked_sub(1)?));
+            let Some(Port::Coordinator(child)) = port else {
+                *given = Given::NONE;
+                continue;
+            };
+            let Some((levels, passing)) = given.lost(child, self.uptime_s) else { continue };
+            zone.owed = zone.owed.union(levels);
+            if zone.passing.is_none() && passing.is_some() {
+                zone.passing = passing;
+                child.forget_answer(k);
+            }
+            self.changes = self.changes.union(Changes::of_zone(k));
+        }
+    }
+
+    /// Keep the holds on their way through here moving, at `utc_s`
+    /// ([`Passing`]): one the child below took or refused is done with; one
+    /// that nothing carries, after a restart or as the child was forgotten,
+    /// sets out again; and one that waits is told what is left of it.
+    fn pass_holds(&mut self, ports: &mut [Port], utc_s: Option<u32>) {
+        for k in 0..ZONES {
+            let zone = &self.config.zones[k];
+            let Some(passing) = zone.passing else { continue };
+            let hop = zone.unit.first().filter(|_| !zone.unit.rest().is_here());
+            let child = hop.and_then(|hop| ports.get_mut(usize::from(hop).checked_sub(1)?));
+            let child = if let Some(Port::Coordinator(child)) = child { Some(child) } else { None };
+            let done = self.zone_commands[k].is_none() && child.as_ref().is_some_and(|child| child.hold_answered(k));
+            if zone.unit.is_here() || done {
+                if done {
+                    self.given[k].took(Owed::NONE, Some(passing), self.uptime_s);
+                }
+                self.config.zones[k].passing = None;
+                self.ending &= !(1 << k);
+                self.changes = self.changes.union(Changes::of_zone(k));
+                continue;
+            }
+            if self.ending & 1 << k != 0 {
+                // With its unit's poller.
+                continue;
+            }
+            let Some(command) = passing.command(utc_s) else { continue };
+            // A `set` that waits goes first: the hold after it.
+            let still =
+                |waiting: ZoneCommand| matches!(waiting, ZoneCommand::Set(_)) || Passing::still(waiting, command);
+            if let Some(waiting) = self.zone_commands[k] {
+                if !still(waiting) {
+                    self.zone_commands[k] = Some(command);
+                }
+            } else if let Some(child) = child
+                && let Some(waiting) = child.waiting(k)
+            {
+                if !still(waiting) {
+                    child.command(k, command);
+                }
+            } else if reaches_unit(&self.config, ports, k) {
+                self.zone_commands[k] = Some(command);
+            }
+        }
     }
 
     /// Somebody asks another hold of zone `k`, or its end: Away owes it
@@ -962,6 +1052,26 @@ impl Coordinator {
         let command = if unit.in_safe_mode() { None } else { self.zone_commands.get_mut(k)?.take() };
         let hold_before = zone.hold;
         let mut changed = command.is_some_and(|command| command.apply(zone, unit, at));
+        match command {
+            None | Some(ZoneCommand::Set(_)) => {}
+            // Its unit's poller has it, which a restart would lose, and the
+            // unit's hold would then be taken for one begun at the wall.
+            Some(ZoneCommand::EndHold) if zone.passing.is_some() => self.ending |= 1 << k,
+            // The zone's own from here on, stored as such.
+            Some(_) => {
+                if zone.passing.take().is_some() {
+                    self.changes = self.changes.union(Changes::of_zone(k));
+                }
+            }
+        }
+        if self.ending & 1 << k != 0 && !unit.ends_hold() {
+            // Done, or a newer hold took its place.
+            self.ending &= !(1 << k);
+            if zone.passing == Some(Passing::End) {
+                zone.passing = None;
+                self.changes = self.changes.union(Changes::of_zone(k));
+            }
+        }
         let base = Base::of(zone, at.local);
         unit.want_ahead(Some(baseline::ahead(zone, at.local)));
         // A unit in safe mode takes no baseline and no hold, and the
@@ -972,11 +1082,16 @@ impl Coordinator {
         if unit.in_safe_mode() {
             (*keeper, *hold_keeper) = (Keeper::NEW, hold::Keeper::NEW);
         } else {
-            if let Some((level, value)) = keeper.step(base.level, base.value, unit) {
-                // A hand at the wall: the level's temperature, for good.
-                let before = *zone;
-                changed |= zone.set_level(level, value);
-                zone.note_levels(&before, Changed { by: By::Wall, at_utc_s: at.utc_s });
+            if let Some(turn) = keeper.turn(zone, unit, at, &time_zone) {
+                if let Some((level, value)) = keeper.step(base.level, base.value, unit, turn) {
+                    // A hand at the wall: the level's temperature, for good.
+                    let before = *zone;
+                    changed |= zone.set_level(level, value);
+                    let age_s = if let Turn::Of { age_s, .. } = turn { age_s } else { 0 };
+                    let at_utc_s = at.utc_s.map(|now| now.saturating_sub(age_s));
+                    zone.note_levels(&before, Changed { by: By::Wall, at_utc_s });
+                }
+                keeper.acknowledge(unit, at.now_ms);
             }
             let held = zone.hold;
             hold_keeper.step(&mut zone.hold, (port, unit), at.now_ms, at.utc_s);
@@ -1361,6 +1476,8 @@ impl Coordinator {
         if let Some(utc_s) = at.utc_s {
             self.step_away(ports, utc_s);
         }
+        self.give_again(ports);
+        self.pass_holds(ports, at.utc_s);
         let mut drives = [None; ZONES];
         let mut zones = 0;
         self.pass_boards(ports, now_ms);
@@ -1388,6 +1505,11 @@ impl Coordinator {
                 // A unit no zone regulates on knows no schedule.
                 if let Some(unit) = port.room_unit_mut() {
                     unit.want_ahead(Some(Ahead::NONE));
+                    // Nor is a change made there any zone's: not later
+                    // either, once the unit is given one.
+                    if let Some(change) = unit.wall_change(now_ms) {
+                        unit.command(crate::poll::commands::Command::Seen(change.number)).ok();
+                    }
                 }
                 continue;
             };
@@ -1402,13 +1524,19 @@ impl Coordinator {
             *drive = drive.or_else(|| unread(zone, local));
             // A zone whose unit is on no port of this board has no hold
             // here: one left from before its unit was moved away is dropped.
-            if zone.hold.is_some() && zone.unit.len() != 1 {
-                zone.hold = None;
-                self.changes = self.changes.union(Changes::of_zone(k));
+            // Nor is what its unit was set to then kept: one given to it
+            // later is seen for the first time.
+            if zone.unit.len() != 1 {
+                self.keepers[k] = Keeper::NEW;
+                if zone.hold.take().is_some() {
+                    self.changes = self.changes.union(Changes::of_zone(k));
+                }
             }
             // Stored again where a mark may stand in flash, and no change of
             // the configuration, as the hold is none.
+            let owed = zone.owed;
             if subtree::settle(zone, k, ports) {
+                self.given[k].took(owed.without(zone.owed), None, uptime_s);
                 self.changes = self.changes.union(Changes::of_zone(k));
             }
         }
@@ -1888,11 +2016,8 @@ impl RegisterBank for Bank<'_> {
             c.set_network(&c.config.network.with_word(reg, bits));
         }
         c.drop_keys(https_renew, admin_logout);
-        if let Some((z, command)) = zone_command
-            && let Some(slot) = c.zone_commands.get_mut(z)
-        {
-            *slot = Some(command);
-            c.down_changed |= down_pending::SETPOINT;
+        if let Some((z, command)) = zone_command {
+            c.pass_on(z, command);
             if !matches!(command, ZoneCommand::Set(_)) {
                 c.leave_away(z);
             }
@@ -2305,7 +2430,7 @@ pub(crate) mod tests {
         master::read_response(adu(&reply), 1, count).map(|w| w.iter().collect())
     }
 
-    fn write(bank: &mut Bank<'_>, start: u16, values: &[u16]) -> Result<(), master::MasterError> {
+    pub(crate) fn write(bank: &mut Bank<'_>, start: u16, values: &[u16]) -> Result<(), master::MasterError> {
         let mut req = [0u8; MAX_ADU];
         let n = master::write_multiple(1, start, values, &mut req).unwrap();
         let reply = bus(bank, &req[..n]);
@@ -2932,6 +3057,8 @@ pub(crate) mod tests {
         /// where it is lost.
         wire: [Option<(u64, Option<Vec<u8>>)>; 2],
         pub(crate) now: u64,
+        /// When K2 last started, on K1's clock.
+        booted: u64,
         /// Every nth reply is lost; 0 for none.
         lose: u32,
         /// The lines that carry nothing: K1's to K2, K2's to the unit.
@@ -2954,6 +3081,7 @@ pub(crate) mod tests {
                 unit,
                 wire: [None, None],
                 now: 0,
+                booted: 0,
                 lose: 0,
                 cut: [false; 2],
                 replies: 0,
@@ -2967,7 +3095,10 @@ pub(crate) mod tests {
             if now.is_multiple_of(1_000) {
                 self.unit.advance(u32::try_from(now / 1_000).unwrap());
             }
+            let tick = now.is_multiple_of(1_000);
             for i in [1, 0] {
+                // On this board's clock.
+                let now = if i == 0 { now } else { now - self.booted };
                 if let Some((_, reply)) = self.wire[i].take_if(|(at, _)| *at <= now) {
                     let reply = reply.as_deref().map(adu).ok_or(crate::poll::Failure::Timeout);
                     match &mut self.ports[i][0] {
@@ -2977,7 +3108,7 @@ pub(crate) mod tests {
                     }
                 }
                 let news = self.ports[i][0].take_news() || self.k[i].has_news();
-                if news || now.is_multiple_of(1_000) {
+                if news || tick {
                     self.k[i].advance(now, &mut self.ports[i]);
                 }
                 if self.wire[i].is_some() || self.ports[i][0].due_ms() > now {
@@ -2996,7 +3127,7 @@ pub(crate) mod tests {
                 }
                 let reply = if i == 0 {
                     let (below, bank) = (&self.ports[1], &mut self.k[1]);
-                    bus(&mut bank.bank(below, now), &req[..n])
+                    bus(&mut bank.bank(below, now - self.booted), &req[..n])
                 } else {
                     bus(&mut self.unit, &req[..n])
                 };
@@ -3050,6 +3181,15 @@ pub(crate) mod tests {
             self.ports[0] = vec![Port::Coordinator(ChildPoller::new(1))];
             self.ports[0][0].look(true);
             self.wire[0] = None;
+        }
+
+        /// K2 restarts with what it has stored, without the time.
+        pub(crate) fn restart_child(&mut self, stored: &Config) {
+            self.booted = self.now;
+            self.k[1] = Coordinator::new(&BOARD, *stored);
+            self.ports[1] = vec![Port::of::<1>(PortMode::RoomUnit)];
+            self.ports[1][0].look(true);
+            self.wire[1] = None;
         }
 
         fn worst(&mut self, change: impl Fn(&mut Tree, i16), done: impl Fn(&Tree, i16) -> bool + Copy) -> u64 {
@@ -5565,7 +5705,7 @@ pub(crate) mod tests {
     }
 
     /// The stored form of `config`'s zone 0, as K1 reads it at its start.
-    fn stored_and_read(config: &Config) -> Config {
+    pub(crate) fn stored_and_read(config: &Config) -> Config {
         let mut buf = [0; 1024];
         let mut w = heatbus_store::entries::Writer::new(&mut buf).unwrap();
         heatbus_store::entries::Settings::encode(&config.zones[0], &mut w).unwrap();
