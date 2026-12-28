@@ -296,7 +296,7 @@ export function standingWords(s: Standing, to: string | null): string | null {
     case 'on_trial':
       return `Finishing an earlier update; ${name} comes next`;
     case 'cut_off':
-      return `Stopped answering while it was sent ${name}: it is sent again by itself within ten minutes`;
+      return `Stopped answering while it was sent ${name}: it is sent the rest by itself once it answers steadily again`;
     case 'paused':
       return `Paused before ${name}`;
     case 'halted':
@@ -487,13 +487,13 @@ export function phaseWords(o: Overview, live = true): string {
       return `${rootFailure(o) ?? ''} Every device stays on ${name}.`.trimStart();
     case 'halted': {
       if (lateOnly(o)) {
-        return `Every device runs ${name}, but one was given up on before it answered, so the rollout still counts as halted. "Try again" ends that.`;
+        return `Every device runs ${name}, but one was given up on before it answered, so the rollout still counts as halted. That ends by itself once the device has answered for a minute; "Try again" ends it at once.`;
       }
       const who = o.failed.length > 0 ? listed(o.failed) : 'A device';
       return `${who} did not take ${o.failedVersion ?? name}, so the rollout is halted: the other devices keep the version they run. Try again, or install another release.`;
     }
     case 'waiting':
-      return `${listed(o.cutOff)} stopped answering while being sent ${name}, and gets it again within ten minutes.`;
+      return `${listed(o.cutOff)} stopped answering while being sent ${name}, and gets the rest once it answers steadily again.`;
     case 'behind':
       return `Not every device runs ${name}, and nothing is under way.`;
   }

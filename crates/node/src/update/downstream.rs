@@ -33,7 +33,7 @@ use heatbus_registers::room_unit as ru;
 
 use super::Announced;
 use super::image::Image;
-use super::rollout::{self, Rollout, Sending, View};
+use super::rollout::{self, Heard, Rollout, Sending, View};
 use super::sender::{Outcome, Sender, Step};
 use crate::coordinator::Coordinator;
 use crate::errors::Condition;
@@ -275,13 +275,19 @@ impl<'a> Downstream<'a> {
         if let Some(t) = target {
             self.rollout.aim(now_ms, port, t.version, t.running);
         }
+        self.rollout.heard(now_ms, port, heard(polled));
         // The go: the parent's, else this coordinator's own release once it
         // has confirmed it, so the root's confirmation reaches the whole tree.
         let go = rollout::go(coordinator.rollout_go(), self.version, confirmed);
         let paused = coordinator.rollout_paused();
+        if let poll::Port::Coordinator(child) = polled
+            && coordinator.take_retry(child.rollout_retry())
+        {
+            self.rollout.took(child.rollout_retry());
+        }
         self.rollout.retry(coordinator.rollout_retry());
         if let poll::Port::Coordinator(child) = polled {
-            self.rollout.keep_below(child, self.version, paused, coordinator.rollout_retry(), go);
+            self.rollout.keep_below(port, child, self.version, paused, coordinator.rollout_retry(), go);
         }
         coordinator.set_condition(Condition::UpdateFailed, self.rollout.halted());
         let running = target.and_then(|t| t.running);
@@ -333,6 +339,24 @@ impl<'a> Downstream<'a> {
         if let Ok(device) = Path::from_hops(&[port]) {
             self.rollout.ended(now_ms, device, outcome);
         }
+    }
+}
+
+/// What the device `polled` shows; `None` while it does not answer, or was
+/// not read yet.
+fn heard(polled: &poll::Port) -> Option<Heard> {
+    let fw = usize::from(ru::FW_VERSION.addr);
+    if polled.is_unreachable() {
+        return None;
+    }
+    match polled {
+        poll::Port::RoomUnit(unit) => {
+            unit.mirror().map(|mirror| Heard { running: mirror[fw], safe_mode: unit.in_safe_mode() })
+        }
+        poll::Port::Coordinator(child) => {
+            child.own().map(|own| Heard { running: own[fw], safe_mode: child.in_safe_mode() })
+        }
+        poll::Port::Listening(_) | poll::Port::Off => None,
     }
 }
 
@@ -399,7 +423,7 @@ impl<'a> Transfer<'a> {
 mod tests {
     use super::*;
     use crate::coordinator::tests::{BOARD, adu, bus, mapped};
-    use crate::poll::child::tests::online;
+    use crate::poll::child::tests::{online, run};
     use crate::poll::tests::{Bench, bench};
     use crate::room_unit::{self, Persistent, RoomUnit};
     use crate::update::rollout::UNKNOWN_MS;
@@ -636,5 +660,206 @@ mod tests {
         assert_eq!(d.still(&unit(), &t), Err(Dropped::Gone(Target::Coordinator)), "a unit now");
         assert_eq!(d.still(&poll::Port::Off, &t), Err(Dropped::Gone(Target::Coordinator)));
         assert_eq!(Dropped::Gone(Target::Coordinator).to_string(), "the port no longer polls the coordinator");
+    }
+
+    /// A coordinator with what it passes down, on trial of nothing; its
+    /// ports from port 1.
+    struct Level<'a> {
+        coordinator: Coordinator,
+        downstream: Downstream<'a>,
+        ports: Vec<poll::Port>,
+    }
+
+    impl<'a> Level<'a> {
+        /// It starts, nothing known of the rollout, as after a restart.
+        fn new(room: &'a [u8], ports: Vec<poll::Port>) -> Level<'a> {
+            let downstream = Downstream::new(RELEASE, None).carry(Board::Pico2, Image::new(room).unwrap());
+            Level { coordinator: Coordinator::new(&BOARD, mapped()), downstream, ports }
+        }
+
+        fn halted(&self) -> bool {
+            self.coordinator.error_flags() & error_flags::UPDATE_FAILED != 0
+        }
+
+        fn ended(&mut self, now_ms: u64, port: u8, outcome: Outcome) {
+            self.downstream.started(port);
+            self.downstream.ended(now_ms, port, outcome);
+        }
+    }
+
+    /// Three coordinators, the root first, each the one before's port 1; the
+    /// last's port 1 polls a room unit on an older release, its port 2 one
+    /// on `RELEASE`.
+    struct Tree<'a> {
+        room: &'a [u8],
+        levels: Vec<Level<'a>>,
+        /// Whether the root's requests get through to its child.
+        root_link: bool,
+        now_ms: u64,
+    }
+
+    /// A child coordinator's port, nothing read yet.
+    fn child_port() -> poll::Port {
+        poll::Port::Coordinator(poll::child::ChildPoller::new(1))
+    }
+
+    /// A room unit that runs [`RELEASE`].
+    fn unit_on_release() -> poll::Port {
+        let config = room_unit::Config { fw_version: RELEASE, commands: &[Command::Reboot], board: Board::Pico2 };
+        let mut b = Bench::new(RoomUnit::new(config, Persistent::DEFAULT), RoomUnit::advance);
+        b.run_until(1_500);
+        poll::Port::RoomUnit(b.poller)
+    }
+
+    impl<'a> Tree<'a> {
+        fn new(room: &'a [u8]) -> Tree<'a> {
+            let last = Level::new(room, vec![unit(), unit_on_release()]);
+            let levels = vec![Level::new(room, vec![child_port()]), Level::new(room, vec![child_port()]), last];
+            let mut tree = Tree { room, levels, root_link: true, now_ms: 0 };
+            tree.run(5_000);
+            tree
+        }
+
+        /// The coordinator at `level`, which has a child, loses what it kept
+        /// in RAM.
+        fn restart(&mut self, level: usize) {
+            self.levels[level] = Level::new(self.room, vec![child_port()]);
+        }
+
+        /// `ms` on, every port watched and every link polled each 100 ms.
+        fn run(&mut self, ms: u64) {
+            let end = self.now_ms + ms;
+            while self.now_ms < end {
+                for Level { coordinator, downstream, ports } in &mut self.levels {
+                    for (port, polled) in (1..).zip(ports) {
+                        downstream.watch(coordinator, polled, port, true, None, self.now_ms);
+                    }
+                }
+                for i in 1..self.levels.len() {
+                    let (above, below) = self.levels.split_at_mut(i);
+                    let poll::Port::Coordinator(child) = &mut above[i - 1].ports[0] else { unreachable!() };
+                    let span = (self.now_ms, self.now_ms + 99);
+                    run(child, &mut below[0].coordinator, &below[0].ports, span, |_| i == 1 && !self.root_link);
+                }
+                self.now_ms += 100;
+            }
+        }
+
+        fn halted(&self) -> [bool; 3] {
+            [0, 1, 2].map(|i| self.levels[i].halted())
+        }
+
+        fn retries(&self) -> [u16; 3] {
+            [0, 1, 2].map(|i| self.levels[i].coordinator.rollout_retry())
+        }
+
+        fn paused(&self) -> [bool; 3] {
+            [0, 1, 2].map(|i| self.levels[i].coordinator.rollout_paused())
+        }
+    }
+
+    const FAILED: Outcome = Outcome::RolledBack(UpdateError::TrialReset);
+
+    #[test]
+    fn a_unit_given_up_on_that_took_the_release_ends_the_halt_of_the_whole_tree() {
+        let room = image(4_000);
+        let mut tree = Tree::new(&room);
+        tree.levels[2].ended(tree.now_ms, 1, Outcome::Failed(SendError::Unconfirmed));
+        tree.run(5_000);
+        assert_eq!((tree.halted(), tree.paused()), ([true; 3], [false, true, true]));
+        tree.run(3 * rollout::STEADY_MS);
+        assert_eq!(tree.halted(), [true; 3], "it answers on its old release");
+        tree.levels[2].ports[0] = poll::Port::RoomUnit(poll::RoomUnitPoller::new(1));
+        tree.run(10_000);
+        tree.levels[2].ports[0] = unit_on_release();
+        tree.run(rollout::STEADY_MS - 1_000);
+        assert_eq!(tree.halted(), [true; 3]);
+        tree.run(6_000);
+        assert_eq!((tree.halted(), tree.paused()), ([false; 3], [false; 3]), "with no retry");
+        assert_eq!(tree.retries(), [0; 3]);
+    }
+
+    #[test]
+    fn a_coordinator_between_that_restarts_makes_no_retry_of_the_counter_it_lost() {
+        let room = image(4_000);
+        // The root reaches it at once, or only after it has polled its own
+        // child for a while.
+        for late_ms in [0, 500, 3_000] {
+            let mut tree = Tree::new(&room);
+            tree.levels[0].coordinator.retry_rollout();
+            tree.run(5_000);
+            assert_eq!(tree.retries(), [1; 3]);
+            tree.levels[2].ended(tree.now_ms, 1, FAILED);
+            tree.run(5_000);
+            assert_eq!(tree.halted(), [true; 3]);
+
+            tree.restart(1);
+            tree.root_link = false;
+            for t in (0..15_000).step_by(100) {
+                tree.root_link |= t >= late_ms;
+                tree.run(100);
+                assert_eq!(tree.levels[2].coordinator.rollout_retry(), 1, "{late_ms} ms late, at {t}");
+                assert!(tree.levels[2].halted(), "the unit offered again, {late_ms} ms late, at {t}");
+            }
+            assert_eq!((tree.halted(), tree.retries()), ([true; 3], [1; 3]));
+
+            tree.levels[0].coordinator.retry_rollout();
+            tree.run(5_000);
+            assert_eq!((tree.halted(), tree.retries()), ([false; 3], [2; 3]), "a retry that is one");
+        }
+    }
+
+    #[test]
+    fn a_root_that_restarts_counts_on_from_what_its_children_hold() {
+        let room = image(4_000);
+        let mut tree = Tree::new(&room);
+        tree.levels[0].coordinator.retry_rollout();
+        tree.run(5_000);
+        tree.levels[2].ended(tree.now_ms, 1, FAILED);
+        tree.run(5_000);
+        // The one between with it, as after a power cut; then the root alone.
+        tree.restart(0);
+        tree.restart(1);
+        tree.run(10_000);
+        assert_eq!((tree.halted(), tree.retries()), ([true; 3], [1; 3]));
+        tree.restart(0);
+        tree.run(10_000);
+        assert_eq!((tree.halted(), tree.retries()), ([true; 3], [1; 3]));
+        tree.levels[0].coordinator.retry_rollout();
+        tree.run(10_000);
+        assert_eq!((tree.halted(), tree.retries()), ([false; 3], [2; 3]), "the first retry after it is one");
+    }
+
+    #[test]
+    fn a_counter_taken_from_a_child_lifts_no_halt() {
+        let room = image(4_000);
+        let mut tree = Tree::new(&room);
+        tree.levels[0].coordinator.retry_rollout();
+        tree.run(5_000);
+        // The root restarted, and its own unit failed before its child's
+        // link came up.
+        tree.restart(0);
+        tree.levels[0].ports.push(unit());
+        tree.levels[0].ended(tree.now_ms, 2, FAILED);
+        tree.run(10_000);
+        assert_eq!((tree.halted(), tree.retries()), ([true, false, false], [1; 3]));
+    }
+
+    #[test]
+    fn a_child_that_restarts_and_forgets_its_failure_leaves_its_parents_halt() {
+        let room = image(4_000);
+        let mut tree = Tree::new(&room);
+        // What failed is the one between's own unit.
+        tree.levels[1].ports.push(unit());
+        tree.levels[1].ended(tree.now_ms, 2, FAILED);
+        tree.run(5_000);
+        assert_eq!(tree.halted(), [true, true, false]);
+        tree.restart(1);
+        tree.levels[1].ports.push(unit());
+        tree.run(3 * rollout::STEADY_MS);
+        assert_eq!((tree.halted(), tree.paused()), ([true, false, false], [false, true, true]), "until a retry");
+        tree.levels[0].coordinator.retry_rollout();
+        tree.run(10_000);
+        assert_eq!((tree.halted(), tree.paused()), ([false; 3], [false; 3]));
     }
 }

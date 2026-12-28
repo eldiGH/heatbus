@@ -1169,7 +1169,7 @@ pub mod enums {
         Sending = 5,
         /// `rollout_pause` holds it: no offer starts, and no device boots an image it holds. A transfer under way goes on to its end.
         Paused = 6,
-        /// A device at or below it failed the image (`update_failed`): nothing more is offered or booted below it, and the halt travels to the root and from there down every branch, until `rollout_retry` (§12.7; owner, 16.12.2026: halt and alert).
+        /// A device at or below it failed the image (`update_failed`): nothing more is offered or booted below it, and the halt travels to the root and from there down every branch, until `rollout_retry` (§12.7; owner, 16.12.2026: halt and alert), or, where the device was only given up on (`silent`), until it has answered on the image for a minute (owner, 28.12.2026).
         Halted = 7,
     }
 
@@ -1187,7 +1187,7 @@ pub mod enums {
                 crate::EnumValue { name: "settling", value: 4, #[cfg(feature = "docs")] doc: "It waits until its mirror shows what the device runs: a minute after the last offer, and while the device's version is not known (not read yet, restarting, or its link down), up to two minutes, after which a device still unknown counts as done." },
                 crate::EnumValue { name: "sending", value: 5, #[cfg(feature = "docs")] doc: "It sends the image to `rollout_device`, or waits for that device's trial (`rollout_progress`)." },
                 crate::EnumValue { name: "paused", value: 6, #[cfg(feature = "docs")] doc: "`rollout_pause` holds it: no offer starts, and no device boots an image it holds. A transfer under way goes on to its end." },
-                crate::EnumValue { name: "halted", value: 7, #[cfg(feature = "docs")] doc: "A device at or below it failed the image (`update_failed`): nothing more is offered or booted below it, and the halt travels to the root and from there down every branch, until `rollout_retry` (§12.7; owner, 16.12.2026: halt and alert)." },
+                crate::EnumValue { name: "halted", value: 7, #[cfg(feature = "docs")] doc: "A device at or below it failed the image (`update_failed`): nothing more is offered or booted below it, and the halt travels to the root and from there down every branch, until `rollout_retry` (§12.7; owner, 16.12.2026: halt and alert), or, where the device was only given up on (`silent`), until it has answered on the image for a minute (owner, 28.12.2026)." },
             ],
         };
 
@@ -1870,7 +1870,7 @@ pub mod enums {
         TrialReset = 7,
         /// `update_begin` was refused: this device takes signed releases only (the root, §12.7), and `update_signature` is not the release key's signature of the image announced (20.12.2026, provisional).
         Signature = 8,
-        /// Told by the parent, not the device (21.12.2026, provisional, as the four after it): the device stopped answering while the image was sent to it, or its ports never came free to take it. No failure of the image: it is offered it again later, and nothing halts.
+        /// Told by the parent, not the device (21.12.2026, provisional, as the four after it): the device stopped answering while the image was sent to it, or its ports never came free to take it. No failure of the image: it is offered the rest once it has answered for a minute, ten minutes later where that was cut off too, and nothing halts.
         CutOff = 9,
         /// Told by the parent: the device booted the image and neither confirmed it nor came back to its old one within two minutes.
         Silent = 10,
@@ -1899,7 +1899,7 @@ pub mod enums {
                 crate::EnumValue { name: "trial_refused", value: 6, #[cfg(feature = "docs")] doc: "As `trial_not_answered`, but the boot ROM refused to confirm it." },
                 crate::EnumValue { name: "trial_reset", value: 7, #[cfg(feature = "docs")] doc: "As `trial_not_answered`, but the device restarted during the trial, before its minute was out: a crash, or its watchdog." },
                 crate::EnumValue { name: "signature", value: 8, #[cfg(feature = "docs")] doc: "`update_begin` was refused: this device takes signed releases only (the root, §12.7), and `update_signature` is not the release key's signature of the image announced (20.12.2026, provisional)." },
-                crate::EnumValue { name: "cut_off", value: 9, #[cfg(feature = "docs")] doc: "Told by the parent, not the device (21.12.2026, provisional, as the four after it): the device stopped answering while the image was sent to it, or its ports never came free to take it. No failure of the image: it is offered it again later, and nothing halts." },
+                crate::EnumValue { name: "cut_off", value: 9, #[cfg(feature = "docs")] doc: "Told by the parent, not the device (21.12.2026, provisional, as the four after it): the device stopped answering while the image was sent to it, or its ports never came free to take it. No failure of the image: it is offered the rest once it has answered for a minute, ten minutes later where that was cut off too, and nothing halts." },
                 crate::EnumValue { name: "silent", value: 10, #[cfg(feature = "docs")] doc: "Told by the parent: the device booted the image and neither confirmed it nor came back to its old one within two minutes." },
                 crate::EnumValue { name: "refused", value: 11, #[cfg(feature = "docs")] doc: "Told by the parent: the device refused the image, or a request of its transfer; one that cannot be updated, or has no room for it." },
                 crate::EnumValue { name: "trial_lost", value: 12, #[cfg(feature = "docs")] doc: "Told by the parent: the device returned to its old image and does not know why, as after a loss of power during the trial." },
@@ -2084,7 +2084,7 @@ pub mod bits {
         pub const PORT_LINK: u16 = 0x0010; // bit 4
         /// A coordinator: a port's device cannot be used, until a compatible one answers.
         pub const PORT_INCOMPATIBLE: u16 = 0x0020; // bit 5
-        /// A coordinator: a device at or below it failed a firmware update, so its rollout is halted, until `rollout_retry` or a restart (§12.7). Raised on the coordinator whose device failed, and on every coordinator above it.
+        /// A coordinator: a device at or below it failed a firmware update, so its rollout is halted, until `rollout_retry` or a restart (§12.7), or until a device given up on as `silent` has answered on the image for a minute. Raised on the coordinator whose device failed, and on every coordinator above it.
         pub const UPDATE_FAILED: u16 = 0x0040; // bit 6
         /// The watchdog reset the device 5 times within 20 minutes: it runs on the firmware's defaults, its stored settings left alone, and takes only `cmd` and an update (other writes get exception 04). A new image, a restart or a loss of power ends it, and the device tries a normal start by itself after an hour. A proposal (17.12.2026).
         pub const SAFE_MODE: u16 = 0x0080; // bit 7
@@ -2104,7 +2104,7 @@ pub mod bits {
                 crate::Bit { name: "bus_errors", bit: 3, #[cfg(feature = "docs")] doc: "A malformed frame arrived in the last 60 s." },
                 crate::Bit { name: "port_link", bit: 4, #[cfg(feature = "docs")] doc: "A coordinator: a port in a master mode has no device answering, its last 3 polls failed (§4.6), found before or not, for as long as that lasts." },
                 crate::Bit { name: "port_incompatible", bit: 5, #[cfg(feature = "docs")] doc: "A coordinator: a port's device cannot be used, until a compatible one answers." },
-                crate::Bit { name: "update_failed", bit: 6, #[cfg(feature = "docs")] doc: "A coordinator: a device at or below it failed a firmware update, so its rollout is halted, until `rollout_retry` or a restart (§12.7). Raised on the coordinator whose device failed, and on every coordinator above it." },
+                crate::Bit { name: "update_failed", bit: 6, #[cfg(feature = "docs")] doc: "A coordinator: a device at or below it failed a firmware update, so its rollout is halted, until `rollout_retry` or a restart (§12.7), or until a device given up on as `silent` has answered on the image for a minute. Raised on the coordinator whose device failed, and on every coordinator above it." },
                 crate::Bit { name: "safe_mode", bit: 7, #[cfg(feature = "docs")] doc: "The watchdog reset the device 5 times within 20 minutes: it runs on the firmware's defaults, its stored settings left alone, and takes only `cmd` and an update (other writes get exception 04). A new image, a restart or a loss of power ends it, and the device tries a normal start by itself after an hour. A proposal (17.12.2026)." },
                 crate::Bit { name: "sensor_wrong", bit: 8, #[cfg(feature = "docs")] doc: "A room unit: its room temperature sensor (SHT4x) answers, yet is not believed: for an hour it has read 3 °C or more from the unit's other thermometers, whenever the two could be compared, or its reading has not moved at all for a day. `temp_air` and `humidity` read not available meanwhile, though `sensor_flags` calls the sensor healthy, and the coordinator runs the zone's safe duty at once (§10.4). It ends by itself once the sensor reads within 2 °C of the others, or moves. A proposal (28.12.2026)." },
             ],
@@ -9044,7 +9044,7 @@ pub mod coordinator {
 
     /// `0x0808` `rollout_retry`: u16, R/W, since protocol 1.1, provisional.
     ///
-    /// A counter: a write that changes it lifts the halt and forgets which devices failed the image, so they are offered it again (`heatbus rollout retry` adds one). A parent keeps its own on its child coordinators, so a retry at the root reaches the whole tree. Kept in RAM; a restart forgets failures too, and a change to 0 is a parent that restarted, which asks for nothing.
+    /// A counter: a write that changes it lifts the halt and forgets which devices failed the image, so they are offered it again (`heatbus rollout retry` adds one). A parent keeps its own on its child coordinators, so a retry at the root reaches the whole tree. Kept in RAM; a restart forgets failures too, so a parent whose own is 0 leaves its child's as it is and takes it for its own, and counts on from there; a change to 0 asks for nothing.
     pub const ROLLOUT_RETRY: crate::Reg = crate::Reg {
         name: "rollout_retry",
         addr: 0x0808,
@@ -9061,7 +9061,7 @@ pub mod coordinator {
         since_minor: 1,
         provisional: true,
         #[cfg(feature = "docs")]
-        doc: "A counter: a write that changes it lifts the halt and forgets which devices failed the image, so they are offered it again (`heatbus rollout retry` adds one). A parent keeps its own on its child coordinators, so a retry at the root reaches the whole tree. Kept in RAM; a restart forgets failures too, and a change to 0 is a parent that restarted, which asks for nothing.",
+        doc: "A counter: a write that changes it lifts the halt and forgets which devices failed the image, so they are offered it again (`heatbus rollout retry` adds one). A parent keeps its own on its child coordinators, so a retry at the root reaches the whole tree. Kept in RAM; a restart forgets failures too, so a parent whose own is 0 leaves its child's as it is and takes it for its own, and counts on from there; a change to 0 asks for nothing.",
     };
 
     /// `0x0809` `rollout_go`: u16, R/W, since protocol 1.1, provisional.

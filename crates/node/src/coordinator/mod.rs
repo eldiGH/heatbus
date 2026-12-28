@@ -1541,6 +1541,18 @@ impl Coordinator {
         self.rollout_retry
     }
 
+    /// Take `retry`, the counter a child coordinator shows, where this one
+    /// has none: it restarted, and the child kept what it was given before.
+    /// So the next retry, here or above, counts on from it and differs from
+    /// what every device below holds. Whether it did.
+    pub const fn take_retry(&mut self, retry: u16) -> bool {
+        let takes = self.rollout_retry == 0 && retry != 0;
+        if takes {
+            self.rollout_retry = retry;
+        }
+        takes
+    }
+
     /// `rollout_go`: the version the parent lets devices boot, 0 for none
     /// (§12.7, [`rollout::go`]).
     pub const fn rollout_go(&self) -> u16 {

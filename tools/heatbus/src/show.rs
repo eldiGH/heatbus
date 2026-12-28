@@ -355,7 +355,7 @@ const fn trial_failure(error: UpdateError) -> &'static str {
         UpdateError::TrialRefused => "its boot ROM refused to confirm the new image",
         UpdateError::TrialReset => "the new image restarted during its trial",
         UpdateError::Signature => "the image is not signed with the release key",
-        UpdateError::CutOff => "it stopped answering during the transfer, which is tried again within 10 minutes",
+        UpdateError::CutOff => "it stopped answering during the transfer, which goes on once it answers steadily again",
         UpdateError::Silent => "it has not answered since it restarted into the new image",
         UpdateError::Refused => "it refused the image",
         UpdateError::TrialLost => "it did not say why; perhaps it lost power during the trial",

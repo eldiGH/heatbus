@@ -743,6 +743,8 @@ pub struct ChildPoller {
     /// hot block showed them.
     hot_error_flags: u16,
     hot_rollout: RolloutKept,
+    /// How many times the child lost what it held of them; wraps.
+    rollout_restarts: u16,
     /// The pause, retry counter and go to keep on the child (§12.7).
     rollout: RolloutKept,
     /// What the child refused of them, not asked again until it changes.
@@ -857,6 +859,7 @@ impl ChildPoller {
             news: false,
             hot_error_flags: 0,
             hot_rollout: [0; 3],
+            rollout_restarts: 0,
             rollout: [0; 3],
             rollout_refused: None,
             valves: Told::NONE,
@@ -962,8 +965,8 @@ impl ChildPoller {
             Request::Board => self.encode_board(out),
             Request::Name(step) => self.encode_name(step, out),
             Request::Rollout => {
-                self.sent_rollout = self.rollout;
-                master::write_multiple(self.unit, co::ROLLOUT_PAUSE.addr, &self.rollout, out)
+                self.sent_rollout = self.wanted_rollout();
+                master::write_multiple(self.unit, co::ROLLOUT_PAUSE.addr, &self.sent_rollout, out)
                     .expect("three registers fit any request")
             }
             Request::Valves => {
@@ -1438,7 +1441,13 @@ impl ChildPoller {
         if self.retry_taken_ms.is_some_and(|at| now_ms.saturating_sub(at) < RETRY_TAKEN_MS) {
             self.hot_error_flags &= !error_flags::UPDATE_FAILED;
         }
-        self.hot_rollout = [word(HOT_PAUSE), word(HOT_PAUSE + 1), word(HOT_PAUSE + 2)];
+        let rollout = [word(HOT_PAUSE), word(HOT_PAUSE + 1), word(HOT_PAUSE + 2)];
+        // Neither what it held nor what was sent last, whose reply may have
+        // been lost: it keeps them in RAM, so it restarted.
+        if rollout != self.hot_rollout && rollout != self.sent_rollout {
+            self.rollout_restarts = self.rollout_restarts.wrapping_add(1);
+        }
+        self.hot_rollout = rollout;
         self.zones_changed([word(HOT_CHANGES), word(HOT_CHANGES + 1), word(HOT_CHANGES + 2)]);
         // Its clock unset (it restarted with no RTC, or its RTC lost
         // the time): written again, if not within the last moments.
@@ -1611,8 +1620,28 @@ impl ChildPoller {
     /// the parent's own pause, or 1 while its rollout is halted, its own
     /// `rollout_retry`, and its go (`crate::update::rollout::go`), so a
     /// pause, a halt, a retry or a go at the root reaches the whole tree.
+    /// A `retry` of 0 is a parent just started, which does not know its
+    /// counter: the child keeps its own, or the counter's return would read
+    /// as a retry nobody asked for.
     pub fn want_rollout(&mut self, paused: bool, retry: u16, go: u16) {
         self.rollout = [u16::from(paused), retry, go];
+    }
+
+    /// The pause, retry counter and go the child is to hold.
+    const fn wanted_rollout(&self) -> RolloutKept {
+        let [pause, retry, go] = self.rollout;
+        [pause, if retry == 0 { self.hot_rollout[1] } else { retry }, go]
+    }
+
+    /// The retry counter the child showed last; 0 while it is not known.
+    pub const fn rollout_retry(&self) -> u16 {
+        self.hot_rollout[1]
+    }
+
+    /// How many times the child restarted, as far as it lost the rollout's
+    /// registers with it; wraps.
+    pub const fn rollout_restarts(&self) -> u16 {
+        self.rollout_restarts
     }
 
     /// Whether the child shows `update_failed`, having taken the parent's
@@ -1621,7 +1650,17 @@ impl ChildPoller {
     pub const fn update_failed(&self) -> bool {
         self.identified
             && self.hot_error_flags & error_flags::UPDATE_FAILED != 0
-            && self.hot_rollout[1] == self.rollout[1]
+            && self.hot_rollout[1] == self.wanted_rollout()[1]
+    }
+
+    /// Whether the child, having taken what the parent keeps of the rollout,
+    /// shows no `update_failed`: not merely that it does not say.
+    pub fn shows_no_failure(&self) -> bool {
+        self.identified
+            && !self.link.is_stale()
+            && !self.in_safe_mode()
+            && self.hot_error_flags & error_flags::UPDATE_FAILED == 0
+            && self.hot_rollout == self.wanted_rollout()
     }
 
     /// Whether the child runs in safe mode ([`crate::safe_mode`]), as its
@@ -1634,7 +1673,8 @@ impl ChildPoller {
     /// Whether the pause, retry counter or go is to be written: the child shows
     /// others, did not refuse these, and takes any.
     fn rollout_due(&self) -> bool {
-        !self.in_safe_mode() && self.hot_rollout != self.rollout && self.rollout_refused != Some(self.rollout)
+        let wanted = self.wanted_rollout();
+        !self.in_safe_mode() && self.hot_rollout != wanted && self.rollout_refused != Some(wanted)
     }
 
     /// Keep `told` on the child: what the parent knows of the zones whose
@@ -2215,6 +2255,7 @@ impl ChildPoller {
         (self.hot_down_pending, self.written_since_hot) = (0, 0);
         (self.zone_changes, self.touched, self.urgent, self.first) = (None, 0, 0, 0);
         (self.hot_error_flags, self.hot_rollout, self.rollout_refused) = (0, [0; 3], None);
+        self.rollout_restarts = self.rollout_restarts.wrapping_add(1);
         (self.valves_held, self.valves_written_ms, self.valves_refused) = (Told::NONE, None, None);
         self.naming.restart();
     }
@@ -2631,7 +2672,7 @@ pub(crate) mod tests {
         k2.set_condition(Condition::UpdateFailed, true);
         let pass = |rollout: &mut Rollout, child: &mut ChildPoller, retry| {
             rollout.retry(retry);
-            rollout.keep_below(child, 0x0102, false, retry, 0);
+            rollout.keep_below(1, child, 0x0102, false, retry, 0);
             rollout.halted()
         };
         run(&mut child, &mut k2, &ports, (2_500, 4_000), |_| false);
@@ -2668,9 +2709,9 @@ pub(crate) mod tests {
         k2.set_condition(Condition::UpdateFailed, true);
         run(&mut child, &mut k2, &ports, (2_500, 4_000), |_| false);
         let mut rollout = Rollout::new(0x0103);
-        rollout.keep_below(&mut child, 0x0103, false, 0, 0);
+        rollout.keep_below(1, &mut child, 0x0103, false, 0, 0);
         assert!(!rollout.halted(), "the child runs 0x0102, and that is what failed below it");
-        rollout.keep_below(&mut child, 0x0102, false, 0, 0);
+        rollout.keep_below(1, &mut child, 0x0102, false, 0, 0);
         assert!(rollout.halted(), "its own release");
     }
 
