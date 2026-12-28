@@ -14,6 +14,7 @@ use embassy_sync::mutex::Mutex;
 use embassy_sync::signal::Signal;
 use embassy_time::{Duration, Instant, Timer, with_timeout};
 use heatbus_registers::{na, room_unit as ru};
+use heatbus_sensors::thermometers::{Doubt, Thermometers};
 use heatbus_sensors::{Event, MAX_READ, Measurements, Op, Sensors};
 
 /// How often the log shows the measurements.
@@ -35,6 +36,9 @@ pub struct Update {
     pub flags: u16,
     /// Whether one found is failing (`Condition::SensorFault`).
     pub fault: bool,
+    /// Why the room's temperature is not believed, where it is not
+    /// (`Condition::SensorWrong`).
+    pub doubt: Option<Doubt>,
 }
 
 /// The latest [`Update`], for the main loop.
@@ -73,25 +77,31 @@ pub async fn run<T: Instance>(bus: &Bus<T>, out: &Updates) -> ! {
         };
         let reply = matches!(outcome, Ok(Ok(()))).then_some(&*read);
         match sensors.done(Instant::now().as_millis(), reply) {
-            Some(e @ Event::Failed(..)) => warn!("{}", Display2Format(&e)),
+            Some(e @ (Event::Failed(..) | Event::Doubted(_))) => warn!("{}", Display2Format(&e)),
             Some(e) => info!("{}", Display2Format(&e)),
             None => {}
         }
 
-        let update = Update { measurements: sensors.measurements(), flags: sensors.flags(), fault: sensors.fault() };
+        let update = Update {
+            measurements: sensors.measurements(),
+            flags: sensors.flags(),
+            fault: sensors.fault(),
+            doubt: sensors.doubt(),
+        };
         if update != last {
             out.signal(update);
             last = update;
         }
         if Instant::now() >= next_log && sensors.probed() {
             next_log += LOG_EVERY;
-            log(&update.measurements);
+            log(&update.measurements, &sensors.thermometers());
         }
     }
 }
 
-/// One line of the log with every measurement, "n/a" where there is none.
-fn log(m: &Measurements) {
+/// One line of the log with every measurement, "n/a" where there is none, and
+/// one with what each thermometer reads, raw: what the room's is judged by.
+fn log(m: &Measurements, t: &Thermometers) {
     let i16_bits = |v: Option<i16>| u32::from(v.unwrap_or(na::I16).cast_unsigned());
     let u16_bits = |v: Option<u16>| u32::from(v.unwrap_or(na::U16));
     info!(
@@ -103,5 +113,12 @@ fn log(m: &Measurements) {
         Display2Format(&ru::VOC_INDEX.display(u16_bits(m.voc_index))),
         Display2Format(&ru::NOX_INDEX.display(u16_bits(m.nox_index))),
         Display2Format(&ru::ILLUMINANCE.display(u16_bits(m.illuminance))),
+    );
+    let temp = |v: Option<i16>| ru::TEMP_AIR.display(i16_bits(v));
+    info!(
+        "thermometers, raw: SHT4x {}, BMP390 {}, SCD4x {}",
+        Display2Format(&temp(t.sht4x)),
+        Display2Format(&temp(t.bmp390)),
+        Display2Format(&temp(t.scd4x)),
     );
 }

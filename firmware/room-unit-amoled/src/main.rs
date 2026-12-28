@@ -495,6 +495,7 @@ impl State {
         });
         self.unit.set_sensor_flags(flags);
         self.unit.set_condition(Condition::SensorFault, self.sensed.fault);
+        self.unit.set_condition(Condition::SensorWrong, self.sensed.doubt.is_some());
     }
 
     /// Where `sensor`'s reading comes from.

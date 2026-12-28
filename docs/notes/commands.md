@@ -22,6 +22,7 @@ cargo run -p heatbus-node-sim -- --root 127.0.0.1:8099   # a simulated house for
                                              # --no-room 3: that room unit is in no room, as a new one is;
                                              # --silent 0,6: those zones' room units never answer (the failsafe);
                                              # with --silent-after 30 they answer for 30 s first (silent since when);
+                                             # --wrong-sensor 1,6: those answer, and do not believe their thermometer;
                                              # --rollout plays a release's rollout, --rollout-fails 1 with that unit
                                              # failing once, for the release's card on the page's Devices
 cargo run -p heatbus-screens -- --out DIR    # the room unit's screens as PNG files

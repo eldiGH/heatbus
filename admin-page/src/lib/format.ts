@@ -115,6 +115,7 @@ const ERRORS: Readonly<Record<string, string>> = {
   port_incompatible: 'A device on one of its ports has firmware it cannot work with',
   update_failed: 'A firmware update failed at or below it',
   safe_mode: 'Kept restarting: in safe mode, on defaults',
+  sensor_wrong: 'Its thermometer is not believed: far from its other sensors for an hour, or stuck for a day',
 };
 
 /** A device's error flags as sentences; a flag this page does not know by its name. */

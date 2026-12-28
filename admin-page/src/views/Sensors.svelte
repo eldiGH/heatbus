@@ -26,7 +26,7 @@
   let opened = $state(false);
   /** What is typed into each field, until it is saved or dropped: it may be no offset yet. */
   let typed: Partial<Record<OffsetKey, string>> = $state({});
-  let rows = $derived(sensorRows(unit.unit));
+  let rows = $derived(sensorRows(unit.unit, unit.errors));
   let form = $derived($draft.shown);
   let editing = $derived(form !== null && (opened || $draft.changed || $draft.saving));
   let wrong = $derived((Object.keys(typed) as OffsetKey[]).filter((key) => offsetOf(key, typed[key] ?? '') === null));
@@ -174,6 +174,7 @@
     font-weight: 550;
   }
   .state.failed,
+  .state.doubted,
   .wrong {
     color: var(--wait);
   }

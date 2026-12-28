@@ -14,7 +14,7 @@
 //! Commands and timings: SCD4x datasheet, §3.
 
 use crate::sensirion::{command, command_with, words};
-use crate::{Fault, Progress, Transaction};
+use crate::{Fault, Progress, Transaction, sht4x};
 
 /// Its I²C address.
 pub const ADDRESS: u8 = 0x62;
@@ -42,8 +42,9 @@ pub const fn data_ready(status: u16) -> bool {
 }
 
 /// The CO₂ in ppm from `read_measurement`'s three words (CO₂, temperature,
-/// humidity); the sensor's own temperature and humidity are not used. `None`
-/// for 0, which the sensor can report before its first real measurement.
+/// humidity). `None` for 0, which the sensor can report before its first
+/// real measurement. Its humidity is not used, its temperature only as a
+/// check on the room's ([`crate::thermometers`]).
 pub fn co2(words: [u16; 3]) -> Option<u16> {
     Some(words[0]).filter(|&ppm| ppm != 0)
 }
@@ -77,11 +78,14 @@ pub(crate) struct Driver {
     /// The pressure last passed on, hPa.
     sent_hpa: Option<u16>,
     co2: Option<u16>,
+    /// The sensor's temperature, 0.01 °C, less the 4 °C it takes off for its
+    /// own heat.
+    temp: Option<i16>,
 }
 
 impl Driver {
     pub(crate) const fn new(due_ms: u64) -> Driver {
-        Driver { step: Step::Stop, due_ms, measured_ms: due_ms, sent_hpa: None, co2: None }
+        Driver { step: Step::Stop, due_ms, measured_ms: due_ms, sent_hpa: None, co2: None, temp: None }
     }
 
     /// The next exchange; `pressure` is the BMP390's, Pa.
@@ -130,8 +134,10 @@ impl Driver {
             }
             Step::Measure => (Step::Read, COMMAND_MS),
             Step::Read => {
-                if let Some(ppm) = co2(words(reply)?) {
+                let measured = words(reply)?;
+                if let Some(ppm) = co2(measured) {
                     self.co2 = Some(ppm);
+                    self.temp = Some(sht4x::temperature(measured[1]));
                     self.measured_ms = now_ms;
                     progress = Progress::Measured;
                 }
@@ -153,6 +159,10 @@ impl Driver {
 
     pub(crate) const fn co2(&self) -> Option<u16> {
         self.co2
+    }
+
+    pub(crate) const fn temp(&self) -> Option<i16> {
+        self.temp
     }
 }
 
@@ -210,6 +220,6 @@ mod tests {
         assert_eq!(d.request(None), Transaction::read(ADDRESS, 9));
         let reply = [word(612), word(0x6667), word(0x5EB9)].concat();
         d.reply(10_504, &reply).unwrap();
-        assert_eq!(d.co2(), Some(612));
+        assert_eq!((d.co2(), d.temp()), (Some(612), Some(2_500)));
     }
 }

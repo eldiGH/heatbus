@@ -56,6 +56,10 @@ struct Args {
     /// holds them and the page shows since when they are silent.
     #[arg(long, value_name = "SECONDS", default_value_t = 0, requires = "silent")]
     silent_after: u64,
+    /// With --root: these room units answer, and do not believe their room
+    /// thermometer (0 the first zone's, as `1,6`).
+    #[arg(long, value_name = "UNITS", value_delimiter = ',', requires = "root")]
+    wrong_sensor: Vec<usize>,
     /// With --root: three ports more on each coordinator, with nothing
     /// connected to them.
     #[arg(long, requires = "root")]
@@ -148,6 +152,11 @@ fn root(address: &str, args: &Args) -> Result<()> {
     }
     if args.spare_ports || !args.no_room.is_empty() {
         simulated.house = House::arranged(args.spare_ports, &args.no_room, args.seed);
+    }
+    for &unit in &args.wrong_sensor {
+        if !simulated.house.doubt(unit) {
+            bail!("--wrong-sensor {unit}: the house has no such room unit");
+        }
     }
     simulated.page.clone_from(&args.page);
     if args.rollout && !simulated.house.play_rollout(args.rollout_fails) {

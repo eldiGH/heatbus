@@ -38,6 +38,24 @@
 
 **The sensors (§7.2, §7.5, §11.2), `heatbus-sensors`:** proposals: the SHT45, BMP390 and APDS-9960 read every second, the SGP41 every second too (Sensirion's gas index is tuned for 1 s; its heater then stays on, about 10 mW by Sensirion's figures, against §7.5's ~5 mW for the four sensors: to measure with the INA226), the SCD41 in low-power periodic mode as §11.2 says. The SCD41 is compensated with the BMP390's pressure (`set_ambient_pressure`, which overrides the altitude) rather than the altitude §11.2 asks for, so the house's altitude stays out of the firmware and its configuration; until the first pressure it assumes sea level. A sensor is looked for four times, a second apart, before it counts as missing (`sensor_flags` low byte), and once a minute after that (17.12.2026; before, never again until a restart); a failing one is retried each second, its values hidden while it fails (high byte), until it has measured again: a command it takes does not count (17.12.2026: a sensor that took every command and answered none showed its last value for 10 ms a second, often enough to keep the coordinator's failsafe ladder (§10.4) from ever seeing it lost). An SCD41 without a measurement for 90 s counts as failing and is started again. Lux from the APDS-9960's channels uses Broadcom's DN40 formula with the TCS3472's coefficients, an approximation to calibrate against a lux meter. The interface bench reads them on the AMOLED board's I²C (`firmware/room-unit-amoled/README.md`, wiring and checks 26–29); first run there 2026-12-10, results in that README.
 
+### A thermometer that reads wrong (28.12.2026, a proposal)
+
+A sensor that failed was noticed; one that answers with a plausible, wrong temperature was not, and would have kept its room hot or cold all winter. The unit now doubts its SHT4x (`heatbus_sensors::thermometers`, run by the hub as each reading comes) where:
+
+- **it reads 3 °C or more from the unit's other thermometers for an hour.** The BMP390 and the SCD41 each measure their own temperature, which nothing used. It is believed again within 2 °C of them;
+- **or its reading has not moved by one step of 0.01 °C for a day.** A working one moves within seconds, by its noise. It is believed again at its next move, or after it failed and came back.
+
+What follows, and why so:
+
+- **Raw readings are compared, before the calibration:** the case's warmth raises all three, and the offset takes it off the SHT4x alone, so a well calibrated unit would have looked wrong. So a wrong offset is not noticed by this.
+- **The BMP390 is the one to compare with,** as every unit has it (§7.5). The SCD41 only speaks for the SHT4x: a reading between the two others, or near either, is believed. Alone it accuses nobody, as it takes 4 °C off for a heat of its own, set for its 5 s mode, and runs in the low-power one; how far that puts it off is not measured. The price: a SHT4x that reads low by as much as the SCD41 does is not noticed.
+- **With two thermometers nobody can say which is wrong.** The room's is not believed then, though the BMP390 may be the bad one: the zone runs its safe duty and somebody looks, which is better than a guess.
+- **Doubted, `temp_air` and `humidity` read not available,** the humidity too as the same chip measures it against its own temperature. `sensor_flags` still calls the sensor healthy, since it answers; `sensor_wrong` (bit 8 of `error_flags`, code 9) says the rest, and `sensors_ok` on MQTT and the feed is false. The coordinator runs the zone's safe duty at once ([`regulation.md`](regulation.md)). The glass shows no temperature, as with a failed sensor.
+- **A restart believes it again for an hour,** or a day: nothing of this is stored.
+- **The log says it** ("SHT4x is not believed: …"), and every 10 s a line with what each thermometer reads, raw.
+
+**Tested on the host only:** the bench's sensors are on the AMOLED unit, which was off. Open: what the three read beside each other on a unit that has run for an hour, on the breadboard and in the case (B9), which decides whether 3 °C is right; whether the SCD41's own correction is to be set for its mode; a wrong humidity alone.
+
 ## The case and the ring
 
 **The room unit's case and ring (§7.3, §7.5; owner, 2026-12-14):** decided: the 1.75" panel in a slim 53 mm brushed aluminium ring that turns, set in a frame of a standard 55 mm switch series. The particle sensor, if fitted at all (its fan's noise decides, B10), shares that unit in a double frame instead of a case of its own. Proposals, to test on a printed prototype (B11): the ring on a thin 6707 bearing behind the glass, its clicks from small magnets passing steel screws, 20, 24 or 30 a turn, and two Hall sensors over the same magnets as the two contacts. A click is then half a quadrature cycle, where the EC11 has a whole one; `heatbus_node::room_unit::knob` already decodes both. The particle sensor has no driver and no registers yet.

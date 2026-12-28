@@ -106,6 +106,7 @@ impl Sim {
         self.ru.advance(u32::try_from(up.as_secs()).unwrap_or(u32::MAX));
         let readings = self.env.sample(up.as_secs_f64());
         self.ru.set_sensor_flags(self.env.sensor_flags());
+        self.ru.set_condition(Condition::SensorWrong, self.env.wrong());
         self.ru.update_readings(readings);
         if self.ru.take_persist_request() {
             self.persist_due = Some(Instant::now() + PERSIST_DEBOUNCE);
@@ -217,7 +218,8 @@ impl Sim {
                     "ok" => SensorState::Ok,
                     "fail" => SensorState::Fail,
                     "off" => SensorState::Off,
-                    _ => return "usage: sensor <name> ok|fail|off".into(),
+                    "wrong" if i == 0 => SensorState::Wrong,
+                    _ => return "usage: sensor <name> ok|fail|off, or sensor sht4x wrong".into(),
                 };
                 self.tick();
                 format!("{name} {state}")
@@ -340,6 +342,7 @@ status                       registers at a glance
 knob <°C>                    turn the knob and confirm (policy and holds apply)
 temp|rh|co2 <value>|auto     pin a measurement, or let it drift again
 sensor <name> ok|fail|off    sht4x, scd4x, sgp4x, bmp390, apds9960
+sensor sht4x wrong           it answers and is not believed (ok ends it)
 fault nvm|supply on|off      raise or clear a condition
 drop <n>                     swallow the next n replies
 corrupt <n>                  break the CRC of the next n replies

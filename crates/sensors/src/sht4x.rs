@@ -30,15 +30,14 @@ pub struct Reading {
 /// RH = −6 + 125 · rh / 65535 %, cropped to 0–100 % as the datasheet
 /// advises.
 pub const fn convert(t: u16, rh: u16) -> Reading {
-    let temp = -4_500 + rounded_ratio(17_500, t);
     let humidity = -600 + rounded_ratio(12_500, rh);
     #[expect(
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,
-        reason = "−4500 to 13000, and the humidity is clamped to 0 to 10000"
+        reason = "the humidity is clamped to 0 to 10000"
     )]
     Reading {
-        temp: temp as i16,
+        temp: temperature(t),
         humidity: if humidity < 0 {
             0
         } else if humidity > 10_000 {
@@ -47,6 +46,13 @@ pub const fn convert(t: u16, rh: u16) -> Reading {
             humidity as u16
         },
     }
+}
+
+/// The temperature in `t` ticks, 0.01 °C: the first half of [`convert`], and
+/// the SCD4x's scale too.
+#[expect(clippy::cast_possible_truncation, reason = "−4500 to 13000")]
+pub const fn temperature(t: u16) -> i16 {
+    (-4_500 + rounded_ratio(17_500, t)) as i16
 }
 
 /// `full · ticks / 65535`, rounded: a share of `full` out of the full scale.

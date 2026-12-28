@@ -23,6 +23,7 @@ const CODES: Readonly<Record<string, string>> = {
   port_incompatible: 'A device on one of its ports has firmware it cannot work with',
   update_failed: 'A firmware update failed at or below it',
   safe_mode: 'It kept restarting, and started in safe mode',
+  sensor_wrong: 'Its thermometer read wrong',
 };
 
 /** A device's last error, in words; one this page does not know by its name. `null` for none since its start. */

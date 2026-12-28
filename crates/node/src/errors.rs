@@ -41,6 +41,9 @@ pub enum Condition {
     /// The device kept crashing, and runs in safe mode
     /// ([`crate::safe_mode`]).
     SafeMode,
+    /// A room unit: its room temperature sensor answers, and is not
+    /// believed (§10.4).
+    SensorWrong,
 }
 
 impl Condition {
@@ -54,6 +57,7 @@ impl Condition {
             Condition::PortIncompatible => error_flags::PORT_INCOMPATIBLE,
             Condition::UpdateFailed => error_flags::UPDATE_FAILED,
             Condition::SafeMode => error_flags::SAFE_MODE,
+            Condition::SensorWrong => error_flags::SENSOR_WRONG,
         }
     }
 
@@ -67,6 +71,7 @@ impl Condition {
             Condition::PortIncompatible => ErrorCode::PortIncompatible,
             Condition::UpdateFailed => ErrorCode::UpdateFailed,
             Condition::SafeMode => ErrorCode::SafeMode,
+            Condition::SensorWrong => ErrorCode::SensorWrong,
         }
     }
 }

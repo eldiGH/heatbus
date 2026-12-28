@@ -275,6 +275,8 @@ pub mod enums {
         UpdateFailed = 7,
         /// The device kept crashing, and started in safe mode (§13.7).
         SafeMode = 8,
+        /// A room unit: its room temperature sensor answers and is not believed (`sensor_wrong` in `error_flags`). A proposal (28.12.2026).
+        SensorWrong = 9,
     }
 
     impl ErrorCode {
@@ -294,6 +296,7 @@ pub mod enums {
                 crate::EnumValue { name: "port_incompatible", value: 6, #[cfg(feature = "docs")] doc: "A coordinator: a port's device answers with a header this coordinator cannot use: another major version, or not the device type the port's mode polls." },
                 crate::EnumValue { name: "update_failed", value: 7, #[cfg(feature = "docs")] doc: "A coordinator: a device at or below it failed a firmware update (§12.7)." },
                 crate::EnumValue { name: "safe_mode", value: 8, #[cfg(feature = "docs")] doc: "The device kept crashing, and started in safe mode (§13.7)." },
+                crate::EnumValue { name: "sensor_wrong", value: 9, #[cfg(feature = "docs")] doc: "A room unit: its room temperature sensor answers and is not believed (`sensor_wrong` in `error_flags`). A proposal (28.12.2026)." },
             ],
         };
 
@@ -309,6 +312,7 @@ pub mod enums {
                 6 => Some(Self::PortIncompatible),
                 7 => Some(Self::UpdateFailed),
                 8 => Some(Self::SafeMode),
+                9 => Some(Self::SensorWrong),
                 _ => None,
             }
         }
@@ -330,6 +334,7 @@ pub mod enums {
                 Self::PortIncompatible => "port_incompatible",
                 Self::UpdateFailed => "update_failed",
                 Self::SafeMode => "safe_mode",
+                Self::SensorWrong => "sensor_wrong",
             }
         }
     }
@@ -2083,6 +2088,8 @@ pub mod bits {
         pub const UPDATE_FAILED: u16 = 0x0040; // bit 6
         /// The watchdog reset the device 5 times within 20 minutes: it runs on the firmware's defaults, its stored settings left alone, and takes only `cmd` and an update (other writes get exception 04). A new image, a restart or a loss of power ends it, and the device tries a normal start by itself after an hour. A proposal (17.12.2026).
         pub const SAFE_MODE: u16 = 0x0080; // bit 7
+        /// A room unit: its room temperature sensor (SHT4x) answers, yet is not believed: for an hour it has read 3 °C or more from the unit's other thermometers, or its reading has not moved at all for a day. `temp_air` and `humidity` read not available meanwhile, though `sensor_flags` calls the sensor healthy, and the coordinator runs the zone's safe duty at once (§10.4). It ends by itself once the sensor reads within 2 °C of the others, or moves. A proposal (28.12.2026).
+        pub const SENSOR_WRONG: u16 = 0x0100; // bit 8
 
         /// The bitfield as the spec describes it.
         pub const DEF: crate::BitfieldDef = crate::BitfieldDef {
@@ -2099,6 +2106,7 @@ pub mod bits {
                 crate::Bit { name: "port_incompatible", bit: 5, #[cfg(feature = "docs")] doc: "A coordinator: a port's device cannot be used, until a compatible one answers." },
                 crate::Bit { name: "update_failed", bit: 6, #[cfg(feature = "docs")] doc: "A coordinator: a device at or below it failed a firmware update, so its rollout is halted, until `rollout_retry` or a restart (§12.7). Raised on the coordinator whose device failed, and on every coordinator above it." },
                 crate::Bit { name: "safe_mode", bit: 7, #[cfg(feature = "docs")] doc: "The watchdog reset the device 5 times within 20 minutes: it runs on the firmware's defaults, its stored settings left alone, and takes only `cmd` and an update (other writes get exception 04). A new image, a restart or a loss of power ends it, and the device tries a normal start by itself after an hour. A proposal (17.12.2026)." },
+                crate::Bit { name: "sensor_wrong", bit: 8, #[cfg(feature = "docs")] doc: "A room unit: its room temperature sensor (SHT4x) answers, yet is not believed: for an hour it has read 3 °C or more from the unit's other thermometers, or its reading has not moved at all for a day. `temp_air` and `humidity` read not available meanwhile, though `sensor_flags` calls the sensor healthy, and the coordinator runs the zone's safe duty at once (§10.4). It ends by itself once the sensor reads within 2 °C of the others, or moves. A proposal (28.12.2026)." },
             ],
         };
     }

@@ -1,6 +1,7 @@
 //! [`Sensors`]: every sensor on one bus, one transaction at a time, and
 //! what they measure in register units.
 
+use crate::thermometers::{Doubt, Thermometers, Watch};
 use crate::{Event, Fault, Progress, Sensor, Transaction, apds9960, bmp390, scd4x, sgp41, sht4x};
 
 /// The first transactions wait this long after start-up: the SCD4x needs
@@ -67,6 +68,8 @@ pub struct Sensors {
     slots: [Slot; 5],
     /// The sensor whose transaction is out.
     pending: Option<Sensor>,
+    /// Whether the SHT4x is to be believed.
+    watch: Watch,
 }
 
 impl Sensors {
@@ -82,6 +85,7 @@ impl Sensors {
             apds: apds9960::Driver::new(start),
             slots: [Slot { presence: Presence::Probing(0), healthy: false }; 5],
             pending: None,
+            watch: Watch::new(),
         }
     }
 
@@ -107,7 +111,7 @@ impl Sensors {
                 let pressure = self.value(Sensor::Bmp390, self.bmp.pressure());
                 self.scd.request(pressure)
             }
-            Sensor::Sgp41 => self.sgp.request(self.value(Sensor::Sht4x, self.sht.reading())),
+            Sensor::Sgp41 => self.sgp.request(self.air()),
             Sensor::Bmp390 => self.bmp.request(),
             Sensor::Apds9960 => self.apds.request(),
         })
@@ -138,7 +142,7 @@ impl Sensors {
             Ok(Progress::Measured) => true,
             Err(_) => false,
         };
-        match (outcome, slot.presence) {
+        let event = match (outcome, slot.presence) {
             (Ok(_), Presence::Probing(_) | Presence::Absent) => {
                 slot.presence = Presence::Present;
                 Some(Event::Found(sensor))
@@ -160,12 +164,23 @@ impl Sensors {
                 self.restart(sensor, now_ms + RETRY_MS);
                 (presence == Presence::Present && was_healthy).then_some(Event::Failed(sensor, fault))
             }
+        };
+        match outcome {
+            Err(_) if sensor == Sensor::Sht4x => self.watch.failed(),
+            // One change at a time: a reading that comes with another event
+            // is judged by the next, a second later.
+            Ok(Progress::Measured) if sensor == Sensor::Sht4x && event.is_none() => {
+                let changed = self.watch.measured(now_ms, &self.thermometers());
+                return changed.then(|| self.watch.doubt().map_or(Event::Believed, Event::Doubted));
+            }
+            _ => {}
         }
+        event
     }
 
     /// What the sensors measure now.
     pub fn measurements(&self) -> Measurements {
-        let air = self.value(Sensor::Sht4x, self.sht.reading());
+        let air = self.air();
         let (voc_index, nox_index) = self.sgp.indices();
         Measurements {
             temp_air: air.map(|a| a.temp),
@@ -176,6 +191,23 @@ impl Sensors {
             nox_index: self.value(Sensor::Sgp41, nox_index),
             illuminance: self.value(Sensor::Apds9960, self.apds.lux()),
         }
+    }
+
+    /// What each thermometer reads, raw, the SHT4x's even while it is not
+    /// believed.
+    pub fn thermometers(&self) -> Thermometers {
+        Thermometers {
+            sht4x: self.value(Sensor::Sht4x, self.sht.reading()).map(|r| r.temp),
+            bmp390: self.value(Sensor::Bmp390, self.bmp.temp()),
+            scd4x: self.value(Sensor::Scd4x, self.scd.temp()),
+        }
+    }
+
+    /// Why the SHT4x's readings are not believed, if they are not: the room
+    /// unit's `sensor_wrong`. No room temperature or humidity is measured
+    /// meanwhile, though the sensor is present and healthy.
+    pub const fn doubt(&self) -> Option<Doubt> {
+        self.watch.doubt()
     }
 
     /// The `sensor_flags` register: the present and healthy bits of each
@@ -225,6 +257,12 @@ impl Sensors {
         }
     }
 
+    /// The room's temperature and humidity, while their sensor works and is
+    /// believed.
+    fn air(&self) -> Option<sht4x::Reading> {
+        self.value(Sensor::Sht4x, self.sht.reading()).filter(|_| self.doubt().is_none())
+    }
+
     /// `value` while `sensor` is present and healthy.
     fn value<T>(&self, sensor: Sensor, value: Option<T>) -> Option<T> {
         let slot = self.slots[index(sensor)];
@@ -265,6 +303,8 @@ mod tests {
         damaged: Vec<u8>,
         /// Whether the SCD4x lost its power and waits to be started.
         scd_idle: bool,
+        /// What the SHT4x measures, in ticks.
+        air: [u16; 2],
         /// The last command written to each Sensirion sensor, which decides
         /// what its next read returns.
         last: Vec<(u8, Vec<u8>)>,
@@ -280,6 +320,7 @@ mod tests {
                 fitted: fitted.to_vec(),
                 damaged: Vec::new(),
                 scd_idle: false,
+                air: AIR_TICKS,
                 last: Vec::new(),
                 pressures: Vec::new(),
                 compensation: Vec::new(),
@@ -324,7 +365,7 @@ mod tests {
                     Some(Vec::new())
                 }
                 Op::Read(_) => Some(match (t.address, self.last(t.address)) {
-                    (sht4x::ADDRESS, [0xFD]) => AIR_TICKS.iter().flat_map(|&w| word(w)).collect(),
+                    (sht4x::ADDRESS, [0xFD]) => self.air.iter().flat_map(|&w| word(w)).collect(),
                     (scd4x::ADDRESS, [0xE4, 0xB8]) => word(if self.scd_idle { 0x8000 } else { 0x8006 }).to_vec(),
                     (scd4x::ADDRESS, [0xEC, 0x05]) => [612, 0x6667, 0x5EB9].iter().flat_map(|&w| word(w)).collect(),
                     (sgp41::ADDRESS, [0x26, 0x12, ..]) => word(30_000).to_vec(),
@@ -521,6 +562,41 @@ mod tests {
         assert_eq!(events, [Event::Recovered(Sensor::Sht4x)]);
         assert_eq!(sensors.measurements().temp_air, Some(AIR.temp));
         assert!(!sensors.fault());
+    }
+
+    #[test]
+    fn a_wrong_thermometer_is_not_believed_and_the_rest_goes_on() {
+        const HOUR: u64 = 3_600_000;
+        let mut sensors = Sensors::new(0);
+        let mut bus = Bus::all();
+        // 20.63 °C, where the BMP390 and the SCD4x read 25 °C.
+        assert_eq!(run(&mut sensors, &mut bus, HOUR), Sensor::ALL.map(Event::Found));
+        assert_eq!(sensors.measurements().temp_air, Some(AIR.temp));
+        let events = run(&mut sensors, &mut bus, HOUR + 5_000);
+        assert_eq!(events, [Event::Doubted(Doubt::Apart)]);
+        let m = sensors.measurements();
+        assert_eq!((m.temp_air, m.humidity), (None, None));
+        assert_eq!((m.pressure, m.co2), (Some(100_025), Some(612)));
+        assert_eq!((sensors.flags(), sensors.fault()), (0x1F1F, false), "it answers: wrong is not failing");
+        let read = Thermometers { sht4x: Some(AIR.temp), bmp390: Some(2_500), scd4x: Some(2_500) };
+        assert_eq!(sensors.thermometers(), read, "what it reads is still told, for the log");
+        let defaults = sgp41::compensation(sht4x::Reading { temp: 2_500, humidity: 5_000 });
+        assert_eq!(bus.compensation.last(), Some(&defaults), "the SGP41 does not go by it either");
+
+        // It fails, and is no more right for working again.
+        bus.fitted.retain(|&a| a != sht4x::ADDRESS);
+        assert_eq!(run(&mut sensors, &mut bus, HOUR + 10_000), [Event::Failed(Sensor::Sht4x, Fault::Bus)]);
+        bus.fitted.push(sht4x::ADDRESS);
+        assert_eq!(run(&mut sensors, &mut bus, HOUR + 20_000), [Event::Recovered(Sensor::Sht4x)]);
+        assert_eq!(sensors.measurements().temp_air, None);
+
+        // 24.8 °C: another one put in its place.
+        bus.air[0] = 26_139;
+        assert_eq!(run(&mut sensors, &mut bus, HOUR + 25_000), [Event::Believed]);
+        assert_eq!(sensors.measurements().temp_air, Some(2_480));
+        // Beside the others, and always the same: a real one has noise.
+        let events = run(&mut sensors, &mut bus, 26 * HOUR);
+        assert_eq!(events, [Event::Doubted(Doubt::Stuck)]);
     }
 
     #[test]

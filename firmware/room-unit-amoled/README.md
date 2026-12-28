@@ -106,7 +106,7 @@ The bus: the board pulls SDA and SCL up with 10 kΩ, and each breakout adds its 
 
 Where things go: the SHT45 away from the board and from the SCD41, both of which warm the air around them; the APDS-9960 facing the room, uncovered.
 
-What to expect: the log's bus scan at start lists every address that answers, the sensors as "not on the board". Within about 4 s comes a line per sensor, "found" or "not found", then every 10 s a line with every measurement ("n/a" where there is none). The glass shows the SHT45's and BMP390's readings within a second, the CO₂ after the first 30 s measurement, and the VOC and NOx indices after about a minute: 10 s of the SGP41 conditioning its NOx heater, then 45 s in which Sensirion's algorithm gives nothing. The VOC index starts low and settles to 100 within minutes; it then learns the room over hours, so its first day says little.
+What to expect: the log's bus scan at start lists every address that answers, the sensors as "not on the board". Within about 4 s comes a line per sensor, "found" or "not found", then every 10 s a line with every measurement ("n/a" where there is none), and one with what each of the three thermometers reads, raw, which the room's is judged by (`docs/notes/room-unit.md`). The glass shows the SHT45's and BMP390's readings within a second, the CO₂ after the first 30 s measurement, and the VOC and NOx indices after about a minute: 10 s of the SGP41 conditioning its NOx heater, then 45 s in which Sensirion's algorithm gives nothing. The VOC index starts low and settles to 100 within minutes; it then learns the room over hours, so its first day says little.
 
 ## The ring: wiring
 

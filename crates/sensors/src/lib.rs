@@ -13,6 +13,7 @@
 //! | [`gas_index`] | | Sensirion's VOC and NOx indices from those signals |
 //! | [`bmp390`] | BMP390 | barometric pressure |
 //! | [`apds9960`] | APDS-9960 | ambient light (§7.2) |
+//! | [`thermometers`] | | whether the room's temperature is to be believed (§10.4) |
 //!
 //! [`bus_clear`] frees a bus that a slave holds after its master's reset.
 //!
@@ -42,6 +43,8 @@ use core::fmt;
 
 use heatbus_registers::bits::sensor_flags;
 
+use crate::thermometers::Doubt;
+
 pub mod apds9960;
 pub mod bmp390;
 pub mod bus_clear;
@@ -49,6 +52,7 @@ pub mod gas_index;
 pub mod scd4x;
 pub mod sgp41;
 pub mod sht4x;
+pub mod thermometers;
 
 mod hub;
 mod sensirion;
@@ -233,6 +237,11 @@ pub enum Event {
     Failed(Sensor, Fault),
     /// A failed sensor works again.
     Recovered(Sensor),
+    /// The SHT4x answers, and is not believed: the room's temperature and
+    /// humidity are not measured until it is.
+    Doubted(Doubt),
+    /// The SHT4x is believed again.
+    Believed,
 }
 
 impl fmt::Display for Event {
@@ -242,6 +251,8 @@ impl fmt::Display for Event {
             Event::Missing(s, fault) => write!(f, "{s} not found: {fault}"),
             Event::Failed(s, fault) => write!(f, "{s} failed: {fault}"),
             Event::Recovered(s) => write!(f, "{s} works again"),
+            Event::Doubted(doubt) => write!(f, "{} is not believed: {doubt}", Sensor::Sht4x),
+            Event::Believed => write!(f, "{} is believed again", Sensor::Sht4x),
         }
     }
 }

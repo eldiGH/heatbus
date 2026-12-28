@@ -49,6 +49,7 @@ use heatbus_registers::enums::{
 };
 
 use crate::broker;
+use crate::env::SensorState;
 use crate::sim::{FW_VERSION, Sim};
 use crate::wifi::{self, Air};
 
@@ -518,6 +519,15 @@ impl House {
     pub fn silence(&mut self, unit: usize) -> bool {
         self.silent.get_mut(unit).is_some_and(|silent| {
             *silent = true;
+            true
+        })
+    }
+
+    /// From now on room unit `unit` (zone `unit`'s) does not believe its
+    /// room thermometer; `false` where the house has no such unit.
+    pub fn doubt(&mut self, unit: usize) -> bool {
+        self.units.get_mut(unit).is_some_and(|unit| {
+            unit.env.sensors[0] = SensorState::Wrong;
             true
         })
     }
@@ -1249,6 +1259,28 @@ mod tests {
         }
         let stale: Vec<_> = tree::held(&house.root_ports, 60_000).filter(|h| h.stale).map(|h| h.path).collect();
         assert_eq!(stale, [Path::from_hops(&[5, 3]).unwrap()]);
+    }
+
+    #[test]
+    fn a_doubted_thermometer_puts_its_zone_on_the_safe_duty_on_both_floors() {
+        use heatbus_node::regulate;
+        use heatbus_registers::bits::zone_flags;
+        let mut house = run(House::at(1, wednesday(11)), 30_000);
+        assert!(!house.doubt(9), "the zone with no unit");
+        for k in [1, 6] {
+            let [flags, ..] = house.root.zone_entry(&house.root_ports, k).unwrap();
+            assert_eq!(flags & zone_flags::LOST, 0, "zone {k}");
+            assert!(house.doubt(k));
+        }
+        for now in (30_000..60_000).step_by(STEP_MS) {
+            house.step(now);
+        }
+        for k in [1, 6] {
+            let entry = house.root.zone_entry(&house.root_ports, k).unwrap();
+            assert_ne!(entry[0] & zone_flags::LOST, 0, "zone {k}: at once, not after 30 minutes");
+            assert_eq!(regulate::duty_pct(&entry), 30, "zone {k}");
+        }
+        assert!(!tree::held(&house.root_ports, 60_000).any(|h| h.stale), "their units still answer");
     }
 
     #[test]

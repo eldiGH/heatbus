@@ -15,7 +15,10 @@
 //!   setpoint. With none for 5 minutes the zone regulates on its last one
 //!   (level 1, `holding`); for 30 minutes, or none since boot, it runs a
 //!   fixed 30 % duty (level 2, `lost`), time-proportional over a
-//!   30-minute cycle whose phase is staggered by zone.
+//!   30-minute cycle whose phase is staggered by zone. A unit that says its
+//!   own temperature is not to be believed (`sensor_wrong`; a proposal,
+//!   28.12.2026) has the zone lost at once: its last temperature was the
+//!   wrong one, and is not held.
 //! - **A duty cycle** (owner, 24.12.2026) in place of all that, for a zone
 //!   meant to have no room unit: open for its share of every
 //!   [`DUTY_CYCLE`], nothing measured, its phase staggered as the safe
@@ -48,7 +51,7 @@ use heatbus_control::hysteresis::{Hysteresis, HysteresisConfig};
 use heatbus_control::schedule::Source;
 use heatbus_control::tpi::{self, TpiConfig};
 use heatbus_control::{CentiCelsius, DeciCelsius};
-use heatbus_registers::bits::zone_flags;
+use heatbus_registers::bits::{error_flags, zone_flags};
 use heatbus_registers::coordinator as co;
 use heatbus_registers::enums::SetpointSource;
 use heatbus_registers::na;
@@ -143,6 +146,9 @@ pub struct Reading {
     pub temperature: Option<CentiCelsius>,
     /// The unit's effective setpoint, if the mirror is fresh and holds one.
     pub setpoint: Option<DeciCelsius>,
+    /// Whether the unit does not believe its own temperature
+    /// (`sensor_wrong`), so that its last one is not to be held either.
+    pub wrong: bool,
     /// The condensation guard's floor, where it runs.
     pub floor: Option<DeciCelsius>,
     /// What sets the setpoint (§8.3).
@@ -159,6 +165,7 @@ impl Reading {
         Reading {
             temperature: None,
             setpoint: None,
+            wrong: false,
             floor: None,
             source: base.own_source(),
             base_flags: Self::base_flags(*base),
@@ -184,6 +191,7 @@ impl Reading {
         Reading {
             temperature: word(&ru::TEMP_AIR).map(CentiCelsius),
             setpoint: word(&ru::SETPOINT_EFFECTIVE).map(DeciCelsius),
+            wrong: unit.word(ru::ERROR_FLAGS.addr).is_some_and(|flags| flags & error_flags::SENSOR_WRONG != 0),
             floor: floor.and_then(Floor::value),
             source: base.source(unit),
             base_flags: Self::base_flags(*base) | capped,
@@ -392,6 +400,11 @@ impl Zone {
                 self.hysteresis.lowered();
             }
         }
+        if reading.wrong {
+            // As if never read: neither its temperature nor what the
+            // hysteresis made of it is of use.
+            (self.hysteresis, self.last, self.warm) = (Hysteresis::new(), None, false);
+        }
         let age_s = self.last.map(|(.., at)| now_s.saturating_sub(at));
         let freshness = failsafe::freshness(&StalenessConfig::DEFAULT, age_s);
         let mut flags = zone_flags::REGULATED | reading.base_flags;
@@ -442,8 +455,14 @@ mod tests {
     use super::*;
 
     /// A reading of nothing, from Normal.
-    const NONE: Reading =
-        Reading { temperature: None, setpoint: None, floor: None, source: SetpointSource::Normal, base_flags: 0 };
+    const NONE: Reading = Reading {
+        temperature: None,
+        setpoint: None,
+        wrong: false,
+        floor: None,
+        source: SetpointSource::Normal,
+        base_flags: 0,
+    };
 
     fn reading(temp: i16, setpoint: i16) -> Reading {
         Reading { temperature: Some(CentiCelsius(temp)), setpoint: Some(DeciCelsius(setpoint)), ..NONE }
@@ -615,6 +634,26 @@ mod tests {
     }
 
     // Owner, 25.12.2026: every loop that time alone switches says when.
+    #[test]
+    fn a_zone_whose_unit_doubts_its_temperature_is_lost_at_once_and_back_with_it() {
+        let mut r = Regulator::new();
+        r.step(0, None, true, &only_zone_0(Some(reading(1900, 210))));
+        assert_eq!(r.zone(0).unwrap().duty_pct, 100, "3.0 °C under its setpoint");
+        let doubted = Reading { temperature: None, wrong: true, ..reading(1900, 210) };
+        r.step(1, None, true, &only_zone_0(Some(doubted)));
+        let state = *r.zone(0).unwrap();
+        assert_eq!(state.flags & (zone_flags::LOST | zone_flags::HOLDING), zone_flags::LOST);
+        assert_eq!((state.duty_pct, state.temperature), (30, None), "the wrong temperature is not shown as held");
+
+        // The unit falls silent, its mirror as it was: still nothing to hold.
+        r.step(100, None, true, &only_zone_0(Some(Reading { wrong: true, ..NONE })));
+        assert_ne!(r.zone(0).unwrap().flags & zone_flags::LOST, 0);
+
+        r.step(200, None, true, &only_zone_0(Some(reading(2200, 210))));
+        let state = *r.zone(0).unwrap();
+        assert_eq!(state.flags & (zone_flags::LOST | zone_flags::OPEN), 0, "believed again, and warm: closed");
+    }
+
     #[test]
     fn the_safe_duty_goes_by_the_clock_and_tells_when_it_switches() {
         let mut r = Regulator::new();

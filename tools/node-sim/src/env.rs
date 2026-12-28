@@ -20,6 +20,9 @@ pub enum SensorState {
     Ok,
     /// Fitted, but reads fail.
     Fail,
+    /// Answers, and is not believed: the room's thermometer alone can be
+    /// (`sensor_wrong`).
+    Wrong,
     /// Not fitted.
     Off,
 }
@@ -65,10 +68,15 @@ impl Environment {
     /// `sensor_flags` as the sensors stand.
     pub fn sensor_flags(&self) -> u16 {
         SENSORS.iter().zip(self.sensors).fold(0, |acc, ((_, present, healthy), state)| match state {
-            SensorState::Ok => acc | present | healthy,
+            SensorState::Ok | SensorState::Wrong => acc | present | healthy,
             SensorState::Fail => acc | present,
             SensorState::Off => acc,
         })
+    }
+
+    /// Whether the room's thermometer is not believed (`sensor_wrong`).
+    pub fn wrong(&self) -> bool {
+        self.sensors[0] == SensorState::Wrong
     }
 
     /// Readings at `t` seconds of simulated time.

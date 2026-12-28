@@ -1025,11 +1025,12 @@ pub(crate) fn measurement_fields(j: &mut Json<'_>, node: Option<Node<'_>>) {
     for (name, reg) in MEASURED {
         j.key(name).register(reg, words(node, reg));
     }
-    let sensors = node.and_then(|n| n.word(ru::SENSOR_FLAGS.addr));
+    let sensors = node.and_then(|n| Some((n.word(ru::SENSOR_FLAGS.addr)?, n.word(ru::ERROR_FLAGS.addr)?)));
     j.key("sensors_ok");
     match sensors {
-        // Low byte: fitted; high byte: healthy. A sensor not fitted is no fault.
-        Some(flags) => j.bool(flags >> 8 == flags & 0x00FF),
+        // Low byte: fitted; high byte: healthy. A sensor not fitted is no
+        // fault; one that answers and is not believed is.
+        Some((flags, errors)) => j.bool(flags >> 8 == flags & 0x00FF && errors & error_flags::SENSOR_WRONG == 0),
         None => j.null(),
     };
 }
@@ -1201,6 +1202,7 @@ mod tests {
     use super::*;
     use crate::config::Config;
     use crate::coordinator::Board;
+    use crate::errors::Condition;
     use crate::network::{MqttChange, Switch};
     use crate::poll::tests::{Line as Wire, bench};
     use crate::text::Text;
@@ -1356,9 +1358,10 @@ mod tests {
     // 23.12.2026: `sensors_ok` was true only where no sensor was healthy.
     #[test]
     fn a_units_sensors_are_ok_where_every_one_it_has_is_healthy() {
-        let measured = |flags: u16| {
+        let measured_wrong = |flags: u16, wrong: bool| {
             let mut b = bench();
             b.device.set_sensor_flags(flags);
+            b.device.set_condition(Condition::SensorWrong, wrong);
             let mut c = root();
             b.run_until(1_500);
             let mut ports = vec![Port::RoomUnit(b.poller)];
@@ -1368,6 +1371,8 @@ mod tests {
             let msgs = drain(&mut p, &c, &ports, 1_500);
             find(&msgs, "heatbus/node/1/measurements").1["sensors_ok"].as_bool()
         };
+        let measured = |flags| measured_wrong(flags, false);
+        assert_eq!(measured_wrong(0x0303, true), Some(false), "both answer, and one is not believed");
         assert_eq!(measured(0x0303), Some(true), "two fitted, both healthy");
         assert_eq!(measured(0x0103), Some(false), "the second fitted and not healthy");
         assert_eq!(measured(0x0003), Some(false), "none healthy");

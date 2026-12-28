@@ -206,7 +206,8 @@ async fn sensor_task(bus: &'static Bus<I2C0>) -> ! {
 }
 
 /// Hand the unit what the sensors last measured, the die's temperature
-/// (0.01 °C), which sensors there are and whether one is failing.
+/// (0.01 °C), which sensors there are, and whether one is failing or not
+/// believed.
 fn measure(unit: &mut RoomUnit, sensed: &sensors::Update, temp_mcu: Option<i16>) {
     let m = sensed.measurements;
     unit.update_readings(Readings {
@@ -222,6 +223,7 @@ fn measure(unit: &mut RoomUnit, sensed: &sensors::Update, temp_mcu: Option<i16>)
     });
     unit.set_sensor_flags(sensed.flags);
     unit.set_condition(Condition::SensorFault, sensed.fault);
+    unit.set_condition(Condition::SensorWrong, sensed.doubt.is_some());
 }
 
 /// A press of the bench knob, which stands in for the ring.

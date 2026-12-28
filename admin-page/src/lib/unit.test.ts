@@ -52,9 +52,9 @@ test('how the unit is, in a word', () => {
 });
 
 test('each sensor works, has failed, or is not fitted', () => {
-  assert.equal(sensorRows(WELL), null, 'a root that does not tell which it has');
-  assert.equal(sensorRows(null), null);
-  const rows = sensorRows({ ...WELL, fitted: 0b01011, healthy: 0b01001 });
+  assert.equal(sensorRows(WELL, []), null, 'a root that does not tell which it has');
+  assert.equal(sensorRows(null, []), null);
+  const rows = sensorRows({ ...WELL, fitted: 0b01011, healthy: 0b01001 }, []);
   assert.deepEqual(
     rows?.map(({ name, state, words }) => [name, state, words]),
     [
@@ -70,8 +70,15 @@ test('each sensor works, has failed, or is not fitted', () => {
     [['cal_temp', 'cal_rh'], ['cal_co2'], [], ['cal_pressure'], []],
   );
   assert.ok(calibrates(rows));
-  assert.ok(!calibrates(sensorRows({ ...WELL, fitted: 0b10100, healthy: 0b10100 }) ?? []), 'none with an offset');
-  assert.ok(!calibrates(sensorRows({ ...WELL, fitted: 0, healthy: 0 }) ?? []), 'a unit with no sensors');
+  assert.ok(!calibrates(sensorRows({ ...WELL, fitted: 0b10100, healthy: 0b10100 }, []) ?? []), 'none with an offset');
+  assert.ok(!calibrates(sensorRows({ ...WELL, fitted: 0, healthy: 0 }, []) ?? []), 'a unit with no sensors');
+});
+
+test('a thermometer that answers and is not believed is said to read wrong', () => {
+  const words = (healthy: number) =>
+    sensorRows({ ...WELL, fitted: 0b01011, healthy }, ['sensor_wrong'])?.map((row) => row.words);
+  assert.deepEqual(words(0b01011), ['Reads wrong: not used', 'Works', 'Not fitted', 'Works', 'Not fitted']);
+  assert.equal(words(0b01010)?.[0], 'Does not answer', 'once it fails too, that is what to look at');
 });
 
 test('an offset is shown and typed in its own unit', () => {

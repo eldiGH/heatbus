@@ -80,8 +80,9 @@ const SENSORS: readonly { name: string; chip: string; offsets: readonly OffsetKe
 export interface SensorRow {
   name: string;
   chip: string;
-  /** Whether it works, has failed, or is not on this unit, which is no fault: a unit may be built without it. */
-  state: 'well' | 'failed' | 'absent';
+  /** Whether it works, has failed, answers without being believed, or is not on this unit, which is no fault: a unit
+   * may be built without it. */
+  state: 'well' | 'failed' | 'doubted' | 'absent';
   words: string;
   /** The offsets added to what it reads. */
   offsets: readonly OffsetKey[];
@@ -90,16 +91,23 @@ export interface SensorRow {
 const SENSOR_WORDS: Readonly<Record<SensorRow['state'], string>> = {
   well: 'Works',
   failed: 'Does not answer',
+  doubted: 'Reads wrong: not used',
   absent: 'Not fitted',
 };
 
-/** A unit's sensors, each with how it is; `null` where the root does not tell which it has. */
-export function sensorRows(state: UnitState | null): SensorRow[] | null {
+/** A unit's sensors, each with how it is, by what the unit tells of them and its `errors`: `sensor_wrong` is of its
+ * thermometer, the first. `null` where the root does not tell which it has. */
+export function sensorRows(state: UnitState | null, errors: readonly string[]): SensorRow[] | null {
   if (state?.fitted === null || state?.healthy === null || state === null) return null;
   const { fitted, healthy } = state;
   const has = (mask: number, bit: number) => ((mask >>> bit) & 1) === 1;
+  const stateOf = (bit: number): SensorRow['state'] => {
+    if (!has(fitted, bit)) return 'absent';
+    if (!has(healthy, bit)) return 'failed';
+    return bit === 0 && errors.includes('sensor_wrong') ? 'doubted' : 'well';
+  };
   return SENSORS.map(({ name, chip, offsets }, bit) => {
-    const sensor: SensorRow['state'] = !has(fitted, bit) ? 'absent' : has(healthy, bit) ? 'well' : 'failed';
+    const sensor = stateOf(bit);
     return { name, chip, state: sensor, words: SENSOR_WORDS[sensor], offsets };
   });
 }

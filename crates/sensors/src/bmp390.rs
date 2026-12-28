@@ -5,7 +5,9 @@
 //! left off. Each measurement is a forced conversion (19 ms at those
 //! settings), then a read of the status and both raw values, compensated
 //! with Bosch's floating-point formulas (BMP390 datasheet, §8.4 and §8.5;
-//! Bosch's BMP3 driver). Doubles, as there: this runs once a second.
+//! Bosch's BMP3 driver). Doubles, as there: this runs once a second. Its
+//! temperature is not the room's, but a check on the sensor that is
+//! ([`crate::thermometers`]).
 //!
 //! Its address is 0x77, or 0x76 where the board ties SDO low; both are
 //! tried at start-up.
@@ -36,6 +38,8 @@ const CONVERSION_MS: u64 = 25;
 const PERIOD_MS: u64 = 1_000;
 /// The pressures the chip measures, Pa.
 const RANGE_PA: core::ops::RangeInclusive<f64> = 30_000.0..=125_000.0;
+/// The temperatures the chip works at, 0.01 °C.
+const RANGE_CENTI: core::ops::RangeInclusive<f64> = -4_000.0..=8_500.0;
 
 /// The chip's calibration, scaled as Bosch's formulas take it.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -98,6 +102,14 @@ impl Calibration {
         RANGE_PA.contains(&pa).then(|| libm::round(pa) as u32)
     }
 
+    /// The chip's temperature in 0.01 °C from its raw 24-bit value, `None`
+    /// outside what it works at.
+    pub fn centi_celsius(&self, raw_temp: u32) -> Option<i16> {
+        let centi = libm::round(self.temperature(raw_temp) * 100.0);
+        #[expect(clippy::cast_possible_truncation, reason = "checked to lie within −4000 to 8500 first")]
+        RANGE_CENTI.contains(&centi).then_some(centi as i16)
+    }
+
     /// The compensated temperature in °C, which the pressure's formula
     /// takes.
     fn temperature(&self, raw_temp: u32) -> f64 {
@@ -137,6 +149,8 @@ pub(crate) struct Driver {
     pub(crate) due_ms: u64,
     calibration: Option<Calibration>,
     pressure: Option<u32>,
+    /// The chip's temperature, 0.01 °C.
+    temp: Option<i16>,
 }
 
 impl Driver {
@@ -149,6 +163,7 @@ impl Driver {
             due_ms,
             calibration: None,
             pressure: None,
+            temp: None,
         }
     }
 
@@ -189,8 +204,10 @@ impl Driver {
                     return Err(Fault::NotReady);
                 }
                 let calibration = self.calibration.ok_or(Fault::NotReady)?;
-                let pressure = calibration.pressure(u24([p0, p1, p2]), u24([t0, t1, t2]));
+                let raw_temp = u24([t0, t1, t2]);
+                let pressure = calibration.pressure(u24([p0, p1, p2]), raw_temp);
                 self.pressure = Some(pressure.ok_or(Fault::OutOfRange)?);
+                self.temp = calibration.centi_celsius(raw_temp);
                 progress = Progress::Measured;
                 (Step::Trigger, self.cycle_ms + PERIOD_MS)
             }
@@ -212,6 +229,10 @@ impl Driver {
 
     pub(crate) const fn pressure(&self) -> Option<u32> {
         self.pressure
+    }
+
+    pub(crate) const fn temp(&self) -> Option<i16> {
+        self.temp
     }
 }
 
@@ -239,6 +260,8 @@ mod tests {
         // 25 · 2¹⁶ counts above that is 25 °C.
         let c = Calibration::from_registers(&registers(100, 16_384, 16_384, 12_500, 64));
         assert_eq!(c.temperature(25_600 + 25 * 65_536), 25.0);
+        assert_eq!(c.centi_celsius(25_600 + 25 * 65_536 + 32_768), Some(2_550));
+        assert_eq!(c.centi_celsius(25_600 + 90 * 65_536), None, "hotter than the chip works");
         // P5 · 8 = 100000 Pa, P6 / 64 = 1 Pa per °C; P1 at its offset adds
         // nothing.
         assert_eq!(c.pressure(0, 25_600 + 25 * 65_536), Some(100_025));
