@@ -124,6 +124,20 @@ enum Command {
         #[arg(long, value_name = "PORT=MODE", value_parser = port_mode)]
         set: Vec<(u16, PortMode)>,
     },
+    /// What the room unit at UNIT adds to its sensors' readings, or change
+    /// it as KEY=VALUE (`heatbus unit --help` lists them): kept by the unit
+    /// itself. UNIT is its path as `status` lists it.
+    #[command(after_help = unit_help())]
+    Unit {
+        #[arg(value_name = "UNIT")]
+        room_unit: Path,
+        #[arg(value_name = "KEY=VALUE", allow_hyphen_values = true)]
+        changes: Vec<String>,
+    },
+    /// Restart the device at DEVICE, a coordinator or a room unit, by its
+    /// path as `status` lists it (2, or 2,1), and wait until it is back;
+    /// without DEVICE, the coordinator at the port.
+    Restart { device: Option<Path> },
     /// Say which zone the room unit at UNIT is in (a number or a name), or
     /// `none`. UNIT is its path as `status` lists it: 1 for port 1 of the
     /// coordinator at the port, 2,1 for port 1 of the coordinator on its
@@ -285,6 +299,8 @@ fn main() -> Result<()> {
             set_ports(&mut net, coordinator, &set)?;
             ports(&mut net, coordinator)
         }
+        Command::Unit { room_unit, changes } => unit(&mut net, room_unit, &changes),
+        Command::Restart { device } => restart(&mut net, device.unwrap_or(Path::HERE)),
         Command::Map { room_unit, zone } => map(&mut net, room_unit, &zone),
         Command::Network(args) => network(&mut net, &args),
         Command::Rollout { action } => {
@@ -631,6 +647,46 @@ fn map(net: &mut Network, unit: Path, zone: &str) -> Result<()> {
     ports(net, coordinator)
 }
 
+/// Change what the room unit at `path` adds to its readings as `changes`
+/// say, wait until it does, then show it.
+fn unit(net: &mut Network, path: Path, changes: &[String]) -> Result<()> {
+    let changes = setting::parse_all(&setting::UNIT, changes)?;
+    let mut wanted = net.offsets_of(path)?;
+    for &(i, word) in &changes {
+        wanted[i] = word;
+        net.set_board(path, setting::UNIT[i].reg, word)?;
+    }
+    if !changes.is_empty() {
+        wait_held(net, path, |net| Ok(net.offsets_of(path)? == wanted))?;
+    }
+    println!("the room unit at {path}");
+    // Every one of them: none is a default of the firmware's to mark.
+    print!("{}", show::settings(&setting::UNIT, &wanted, u16::MAX));
+    Ok(())
+}
+
+/// Restart the device at `path`, and wait until it is seen to run anew.
+fn restart(net: &mut Network, path: Path) -> Result<()> {
+    let which = if path.is_here() { "the coordinator at the port".to_owned() } else { path.to_string() };
+    let before = net.lives(path)?;
+    net.restart(path)?;
+    let started = Instant::now();
+    eprint!("waiting for {which} to be back ");
+    // Meanwhile it, or the coordinator at the port, may not answer.
+    while !net.lives(path).is_ok_and(|now| before.ended_by(now)) {
+        ensure!(
+            started.elapsed() < WAIT,
+            "{which} was asked to restart, but shows no new start after {} s: see `heatbus status`",
+            WAIT.as_secs()
+        );
+        eprint!(".");
+        std::thread::sleep(Duration::from_secs(1));
+    }
+    eprintln!(" after {} s", started.elapsed().as_secs());
+    println!("{which} restarted");
+    Ok(())
+}
+
 /// Wait until what was just changed has reached every device it concerns,
 /// as the coordinator's `down_pending` shows: room units on its ports and
 /// coordinators below, each passing it on. Devices that cannot be reached
@@ -668,11 +724,11 @@ fn wait_down(net: &mut Network) -> Result<()> {
 /// which it does one hop a sweep at worst (`child::SWEEP_MS`).
 const WAIT: Duration = Duration::from_secs(90);
 
-/// Wait until the coordinator at `coordinator` below holds what was just
-/// set, as `held` reads it back.
-fn wait_held(net: &mut Network, coordinator: Path, held: impl Fn(&mut Network) -> Result<bool>) -> Result<()> {
+/// Wait until the device at `path` below holds what was just set, as `held`
+/// reads it back.
+fn wait_held(net: &mut Network, path: Path, held: impl Fn(&mut Network) -> Result<bool>) -> Result<()> {
     let started = Instant::now();
-    eprint!("waiting for {coordinator} to hold it ");
+    eprint!("waiting for {path} to hold it ");
     while !held(net)? {
         ensure!(started.elapsed() < WAIT, "not held after {} s: `heatbus status` shows what answers", WAIT.as_secs());
         eprint!(".");
@@ -913,6 +969,14 @@ fn zone_help() -> String {
     )
 }
 
+/// `heatbus unit --help`'s list.
+fn unit_help() -> String {
+    format!(
+        "{}\nExamples:\n  heatbus unit 2,1\n  heatbus unit 2,1 temperature=-0.35 humidity=1.5",
+        setting::help(SETTINGS, &setting::help_rows(&setting::UNIT, &[0; setting::UNIT.len()]))
+    )
+}
+
 /// `heatbus house --help`'s list.
 fn house_help() -> String {
     format!(
@@ -952,6 +1016,7 @@ const EXAMPLES: &str = "Examples:
   heatbus zone salon                     one zone in full
   heatbus zone --help                    a zone's settings, with their values
   heatbus hold salon 23 2h               23 °C for two hours
+  heatbus restart 2,1                    restart the room unit on port 1 of the coordinator on port 2
   heatbus rollout                        where an update stands
   heatbus rollout wait                   follow it until the devices on its ports run the release";
 
@@ -1122,7 +1187,7 @@ fn save(net: &mut Network, file: &std::path::Path) -> Result<()> {
     );
     std::fs::write(file, text).with_context(|| format!("writing {}", file.display()))?;
     for (path, why) in untold {
-        eprintln!("not in it: the minimum open length of the coordinator at {path}: {why:#}");
+        eprintln!("not in it, of the device at {path}: {why:#}");
     }
     println!("{}: the house, {} ports, {} zones", file.display(), backup.ports.len(), backup.zones.len());
     if backup.network.as_ref().is_some_and(|n| !n.wifi.is_empty() || !n.mqtt.is_empty()) {
@@ -1140,7 +1205,7 @@ fn load(net: &mut Network, file: &std::path::Path) -> Result<()> {
     eprintln!();
     wait_down(net)?;
     for (path, why) in missed {
-        eprintln!("not restored for the coordinator at {path}: {why:#}");
+        eprintln!("not restored for the device at {path}: {why:#}");
     }
     println!("restored from {}", file.display());
     Ok(())

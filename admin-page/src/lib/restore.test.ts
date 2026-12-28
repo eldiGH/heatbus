@@ -6,12 +6,12 @@ import { type Config, noZone, readBackup, writeBackup } from './backup.ts';
 import { base64 } from './base64.ts';
 import { type Command, type Outcome, encode } from './control.ts';
 import { decodeLayout } from './layout.ts';
-import { type Board, type PortMode, channelsIn, lengthsOf } from './messages.ts';
+import { type Board, type Offsets, type PortMode, type UnitState, channelsIn, lengthsOf } from './messages.ts';
 import { Backups, stepsTo } from './restore.ts';
 import { SHARED_WEEKS, followCommand } from './shared.ts';
 import { device } from './testing.ts';
 import { EMPTY, type House } from './tree.ts';
-import { HOUSE, type Value, ZONE } from './values.ts';
+import { HOUSE, type Value, type Values, ZONE } from './values.ts';
 import { BLANK, type Week, decodeWeek, painted, sameWeek, withLevel } from './week.ts';
 
 const SHARED = readFileSync(new URL('../../../tools/heatbus/tests/data/house.toml', import.meta.url), 'utf8');
@@ -41,6 +41,8 @@ class Root {
   answers: (command: Command, dry: boolean) => Outcome | null = () => null;
   /** The coordinators below that answer. */
   readonly boards: Map<string, number | null>;
+  /** The room units that answer, each with its offsets that are not 0; `null` for one that tells none. */
+  readonly units: Map<string, Values | null>;
   /** What those of them with a name are called. */
   readonly names: Map<string, string>;
   saved: { name: string; text: string }[] = [];
@@ -50,6 +52,7 @@ class Root {
   constructor(held: Config, boards: [string, number | null][] = [...held.boards]) {
     this.held = held;
     this.boards = new Map(boards);
+    this.units = new Map(held.units);
     this.names = new Map(held.names);
     this.backups = new Backups({
       ask: (command, dry = false) => Promise.resolve(this.#answer(command, dry)),
@@ -91,6 +94,9 @@ class Root {
           device('root', { kind: 'coordinator', errors: this.errors, name: this.held.name || null }),
           ...[...this.boards.keys()].map((path) =>
             device(path, { kind: 'coordinator', name: this.names.get(path) ?? null }),
+          ),
+          ...[...this.units].map(([path, offsets]) =>
+            device(path, { unit: { ...UNTOLD, offsets: offsets && { ...NO_OFFSETS, ...offsets } } }),
           ),
         ].map((d) => [d.path, d]),
       ),
@@ -153,6 +159,7 @@ class Root {
           'path' in command &&
           command.path !== 'root' &&
           !this.boards.has(command.path) &&
+          !this.units.has(command.path) &&
           Object.keys(command).some((member) => !['type', 'path', 'name'].includes(member))
         ) {
           return { kind: 'refused', reason: 'unreachable' };
@@ -291,6 +298,12 @@ class Root {
       }
       case 'board_settings': {
         const { path, min_open } = command;
+        const given = Object.entries(command).filter(([member]) => member.startsWith('cal_'));
+        if (given.length > 0) {
+          const offsets = { ...this.units.get(path), ...Object.fromEntries(given) };
+          this.units.set(path, Object.fromEntries(Object.entries(offsets).filter(([, value]) => value !== 0)));
+          break;
+        }
         const metres = min_open === 'default' ? 0 : min_open;
         const name = command.name === undefined ? undefined : text(command.name).replaceAll('\0', '');
         if (path !== 'root') {
@@ -326,6 +339,10 @@ class Root {
   }
 }
 
+/** A room unit that tells nothing of itself, and the offsets of one that has none. */
+const UNTOLD: UnitState = { supply: null, chip: null, sensorsOk: null, fitted: null, healthy: null, offsets: null };
+const NO_OFFSETS: Offsets = { cal_temp: 0, cal_rh: 0, cal_co2: 0, cal_pressure: 0 };
+
 const EMPTIED: Config = {
   ...config('[network]\nroot = true\n'),
   network: { ...config('[network]\nroot = true\n').network, root: null },
@@ -358,6 +375,7 @@ test('a restore makes a root what the file says, but its Wi-Fi', async () => {
     ['1', 5],
     ['2-1', 5],
   ]);
+  root.units.set('1-1', { cal_temp: 0.5 }).set('3', { cal_temp: 1, cal_co2: -40 });
   // Something of its own that the file has not.
   root.held = {
     ...root.held,
@@ -374,9 +392,18 @@ test('a restore makes a root what the file says, but its Wi-Fi', async () => {
   const wanted = config(SHARED);
   assert.deepEqual([...root.boards], [...wanted.boards]);
   assert.deepEqual([...root.names], [...wanted.names]);
+  assert.deepEqual([...root.units], [...wanted.units]);
+  assert.deepEqual(
+    root.sent.slice(-2),
+    [
+      { type: 'board_settings', path: '1-1', cal_temp: 0 },
+      { type: 'board_settings', path: '3', cal_temp: -0.35, cal_rh: 1.5, cal_pressure: -5 },
+    ],
+    'what differs, and what the file has none of ended',
+  );
   const network = { ...wanted.network, wifi: 'own' };
-  const { boards, names } = wanted;
-  assert.equal(writeBackup({ ...root.held, boards, names }), writeBackup({ ...wanted, network }));
+  const { boards, names, units } = wanted;
+  assert.equal(writeBackup({ ...root.held, boards, names, units }), writeBackup({ ...wanted, network }));
   // Once more, there is nothing left to do.
   assert.equal((await root.choose(SHARED)).changes, 0);
 });
@@ -537,6 +564,7 @@ test('a file the root would not take changes nothing', async () => {
 
 test('a coordinator below that is away ends no restore, and is told', async () => {
   const root = new Root(blank(), [['1', 5]]);
+  root.units.set('1-1', {}).set('3', {});
   const preview = await root.choose(SHARED);
   assert.match(preview.notes.join('\n'), /^Poddasze does not answer: its least open length is not restored/m);
   await root.backups.restore();
@@ -547,6 +575,52 @@ test('a coordinator below that is away ends no restore, and is told', async () =
   // The review of 24.12.2026: its name went in the message with its length, and was lost with it.
   assert.equal(root.names.get('2-1'), 'Poddasze', 'the root keeps its place’s name all the same');
   assert.equal(root.boards.has('2-1'), false);
+});
+
+test('a room unit that is away, or that something else replaced, ends no restore, and is told', async () => {
+  for (const reason of ['unreachable', 'invalid_payload'] as const) {
+    const root = new Root(blank(), [
+      ['1', 5],
+      ['2-1', 5],
+    ]);
+    root.units.set('1-1', {});
+    root.answers = (command) =>
+      command.type === 'board_settings' && 'cal_temp' in command && command.path === '3'
+        ? { kind: 'refused', reason }
+        : null;
+    const preview = await root.choose(SHARED);
+    const told = /^The room unit on port 3 does not answer: its sensors’ calibration is not restored/m;
+    assert.match(preview.notes.join('\n'), told);
+    await root.backups.restore();
+    const { state } = root.backups;
+    assert.ok(state.kind === 'restored', root.failure);
+    assert.match(state.notes.join('\n'), told);
+  }
+});
+
+test('a room unit that does not tell its calibration is missing from the file; a file without units leaves theirs', async () => {
+  const root = new Root(config(SHARED));
+  root.units.set('1-1', null);
+  await root.backups.save();
+  const { state } = root.backups;
+  assert.ok(state.kind === 'saved');
+  assert.deepEqual(state.notes, [
+    'The room unit on port 1, then port 1 did not tell its sensors’ calibration: it is not in the file.',
+  ]);
+  const held = config(SHARED);
+  assert.deepEqual(stepsTo(held, { ...held, units: new Map() }), []);
+});
+
+test('a root with no room for one more waits for the ones on their way', async () => {
+  const root = new Root(config(SHARED));
+  root.units.set('3', {});
+  let n = 0;
+  root.answers = (command, dry) =>
+    command.type === 'board_settings' && !dry && n++ < 20 ? { kind: 'refused', reason: 'busy' } : null;
+  await root.choose(SHARED);
+  await root.backups.restore();
+  assert.equal(root.backups.state.kind, 'restored', root.failure);
+  assert.deepEqual([...root.units], [...config(SHARED).units]);
 });
 
 test('an answer lost or a busy root is asked again; one that stays silent stops it, and says so', async () => {

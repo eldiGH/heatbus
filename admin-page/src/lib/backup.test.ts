@@ -55,6 +55,13 @@ test('the shared file is read, and written back word for word', () => {
     ],
   );
   assert.deepEqual(
+    [...read.units],
+    [
+      ['1-1', {}],
+      ['3', { cal_co2: -40, cal_rh: 1.5, cal_pressure: -5, cal_temp: -0.35 }],
+    ],
+  );
+  assert.deepEqual(
     read.shared?.map(({ at, name, zones, cells }) => [at, name, zones, cells.filter((level) => level > 0).length]),
     [
       [0, 'Nights', [3, 47], 20],
@@ -154,6 +161,12 @@ test('a file that is no backup is refused, with what is wrong', () => {
     ['[[shared_week]]\nname = "A"\n'.repeat(9), /at most 8/],
     ['[[board]]\npath = "1"\n', /length like/],
     ['[[board]]\npath = "1"\nmin_open = "1 m"\n[[board]]\npath = "1"\nmin_open = "2 m"\n', /twice/],
+    ['[[unit]]\nco2 = "5"\n', /Unit 1: path: .*no path/],
+    ['[[unit]]\npath = "2,1"\ntemperature = "5.01"\n', /unit 2,1: temperature: at most 5 °C either way/],
+    ['[[unit]]\npath = "1"\npressure = "-51 hPa"\n', /pressure: at most 50 hPa/],
+    ['[[board]]\npath = "1"\nmin_open = "1 m"\n[[unit]]\npath = "1"\n', /a coordinator in the file too/],
+    ['[[unit]]\npath = "1"\nlight = "5"\n', /no setting “light”/],
+    ['[[unit]]\npath = "1"\n[[unit]]\npath = "1"\n', /twice/],
   ];
   for (const [text, error] of cases) {
     const read = readBackup(text);

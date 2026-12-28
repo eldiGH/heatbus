@@ -18,7 +18,8 @@ import { type PortMode, channelsIn } from './messages.ts';
 import { certificate } from './mqtt.ts';
 import { nameFault } from './name.ts';
 import { SHARED_WEEKS, type SharedShape } from './shared.ts';
-import { Fault, HOUSE, type Values, ZONE, readAll, readMetres, showAll, showMetres } from './values.ts';
+import { OFFSETS } from './unit.ts';
+import { Fault, HOUSE, UNIT, type Values, ZONE, readAll, readMetres, showAll, showMetres } from './values.ts';
 import { BLANK, type Week, sameWeek } from './week.ts';
 import { readShape, readWeek, showShape, showWeek } from './weektext.ts';
 
@@ -95,6 +96,9 @@ export interface Config {
   boards: ReadonlyMap<string, number>;
   /** What those of them with a name are called, by path. */
   names: ReadonlyMap<string, string>;
+  /** The room units, by path, each with what it adds to its sensors' readings, under the names in `Offsets`: those that
+   * are not 0. */
+  units: ReadonlyMap<string, Values>;
   /** By number. */
   zones: readonly ZoneConfig[];
 }
@@ -199,7 +203,7 @@ function table(head: string, members: readonly (readonly [key: string, value: un
 
 /** `config` as a file's text, in the tool's own order. */
 export function writeBackup(config: Config): string {
-  const { house, ports, name, minOpen, network, groups, shared, boards, names, zones } = config;
+  const { house, ports, name, minOpen, network, groups, shared, boards, names, units, zones } = config;
   const tables: string[] = [];
   const own = table('', [
     ['name', name],
@@ -255,6 +259,9 @@ export function writeBackup(config: Config): string {
         ['min_open', showMetres(metres)],
       ]),
     );
+  }
+  for (const [path, offsets] of units) {
+    tables.push(table('[[unit]]', [['path', showPath(path)], ...showAll(UNIT, offsets)]));
   }
   for (const zone of zones) {
     tables.push(
@@ -475,6 +482,24 @@ function readBoards(tables: readonly Table[]): { boards: Map<string, number>; na
   return { boards, names };
 }
 
+function readUnits(tables: readonly Table[], boards: ReadonlyMap<string, number>): Map<string, Values> {
+  const units = new Map<string, Values>();
+  for (const t of tables) {
+    const path = readPath(t.place('path'), t.text('path') ?? '');
+    if (units.has(path)) throw new Fault(`${t.place('path')}: this room unit is in the file twice.`);
+    if (boards.has(path)) throw new Fault(`${t.place('path')}: this is a coordinator in the file too.`);
+    const offsets = readAll(UNIT, `The room unit ${showPath(path)}`, t.texts());
+    for (const { key, member, shape } of UNIT) {
+      const { limit, scale } = OFFSETS[member];
+      if (Math.abs(Number(offsets[member] ?? 0)) > limit * scale) {
+        throw new Fault(`The room unit ${showPath(path)}: ${key}: at most ${limit} ${shape.slice(1)} either way.`);
+      }
+    }
+    units.set(path, Object.fromEntries(Object.entries(offsets).filter(([, value]) => value !== 0)));
+  }
+  return units;
+}
+
 function readLoops(what: string, value: unknown): Loops {
   const t = new Table(what, value);
   const board = t.text('board') ?? '';
@@ -555,6 +580,7 @@ export function readBackup(text: string): { config: Config } | { error: string }
     const name = readName('name', t.text('name'));
     const minOpen = t.text('min_open');
     const house = t.take('house');
+    const below = readBoards(t.tables('board', (i) => `Board ${i + 1}`));
     const config: Config = {
       house: house === undefined ? {} : readAll(HOUSE, '[house]', new Table('[house]', house).texts()),
       ports: readPorts(t.take('ports')),
@@ -563,7 +589,11 @@ export function readBackup(text: string): { config: Config } | { error: string }
       network: readNetwork(t.take('network')),
       groups: readGroups(t.tables('group', (i) => `Group ${i + 1}`)),
       shared: t.has('shared_week') ? readShared(t.tables('shared_week', (i) => `Shared week ${i + 1}`)) : null,
-      ...readBoards(t.tables('board', (i) => `Board ${i + 1}`)),
+      ...below,
+      units: readUnits(
+        t.tables('unit', (i) => `Unit ${i + 1}`),
+        below.boards,
+      ),
       zones: readZones(t.tables('zone', (i) => `The file’s zone ${i + 1}`)),
     };
     t.end();

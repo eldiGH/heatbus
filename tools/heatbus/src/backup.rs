@@ -26,6 +26,13 @@
 //! keeps its own, and one that does not answer is told
 //! ([`Taken::untold`], [`restore`]) rather than ending the backup.
 //!
+//! What a room unit adds to its sensors' readings is the unit's own too,
+//! and kept the same way (28.12.2026): each unit is in the file, with those
+//! of its offsets that are not 0, and a restore makes the others 0. They
+//! belong to the sensors, not to the place: after a unit was replaced, a
+//! restore gives the new one the old one's. A file without units, as one
+//! from before then, leaves theirs as they are.
+//!
 //! The weeks that rooms share are in every backup, also those the firmware
 //! brought, and an empty list where there are none: so one that was taken
 //! away stays away. A file without them is from before there were any
@@ -86,6 +93,9 @@ pub struct Backup {
     /// The coordinators below, each with what is its own.
     #[serde(default, rename = "board", skip_serializing_if = "Vec::is_empty")]
     pub boards: Vec<BoardBackup>,
+    /// The room units, each with what is its own.
+    #[serde(default, rename = "unit", skip_serializing_if = "Vec::is_empty")]
+    pub units: Vec<UnitBackup>,
     /// The zones with anything set, a name or a week.
     #[serde(default, rename = "zone", skip_serializing_if = "Vec::is_empty")]
     pub zones: Vec<ZoneBackup>,
@@ -171,6 +181,46 @@ pub struct BoardBackup {
     pub name: Option<String>,
     /// Its minimum open pipe length (§10.6): "30.0 m".
     pub min_open: String,
+}
+
+/// A room unit, in a backup.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnitBackup {
+    /// Its path from the coordinator at the port: "2,1".
+    pub path: String,
+    /// What it adds to its sensors' readings, by friendly name
+    /// ([`setting::UNIT`]), those that are not 0.
+    #[serde(flatten)]
+    pub offsets: BTreeMap<String, String>,
+}
+
+/// A room unit's offsets, in the order of [`setting::UNIT`].
+type Offsets = [u16; setting::UNIT.len()];
+
+impl UnitBackup {
+    fn of(path: Path, words: Offsets) -> UnitBackup {
+        let set = (0..words.len()).filter(|&i| words[i] != 0).fold(0, |set, i| set | 1 << i);
+        UnitBackup { path: unit_text(path), offsets: set_settings(&setting::UNIT, &words, set) }
+    }
+}
+
+/// The room units of a backup, checked: where each is, none where one of
+/// `boards` is, and its offsets.
+fn checked_units(units: &[UnitBackup], boards: &[(Path, Name, u16)]) -> Result<Vec<(Path, Offsets)>> {
+    let mut out: Vec<(Path, Offsets)> = Vec::new();
+    for unit in units {
+        let what = || format!("unit {:?}", unit.path);
+        let path = unit.path.parse::<Path>().with_context(what)?;
+        anyhow::ensure!(!path.is_here(), "{}: a room unit's path, as 1 or 2,1", what());
+        anyhow::ensure!(out.iter().all(|&(p, _)| p != path), "{}: in it twice", what());
+        anyhow::ensure!(boards.iter().all(|&(p, ..)| p != path), "{}: a coordinator in it too", what());
+        let mut words = [0; setting::UNIT.len()];
+        for (i, word) in wanted(&setting::UNIT, &unit.offsets, 0).with_context(what)? {
+            words[i] = word;
+        }
+        out.push((path, words));
+    }
+    Ok(out)
 }
 
 /// The name `name` of a backup, checked; none is no name.
@@ -429,26 +479,36 @@ fn not_in_safe_mode(net: &mut Network) -> Result<()> {
 pub struct Taken {
     /// The backup.
     pub backup: Backup,
-    /// The coordinators below whose own settings could not be read, and so
-    /// are not in it, each with why.
+    /// The devices below whose own settings could not be read, and so are
+    /// not in it, each with what is missing and why.
     pub untold: Vec<(Path, anyhow::Error)>,
 }
 
-/// The minimum open pipe length of each coordinator below, and those that
-/// did not tell it.
-fn take_boards(net: &mut Network, taken: &mut Taken) -> Result<()> {
+/// The minimum open pipe length of each coordinator below, the offsets of
+/// each room unit, and those that did not tell them.
+fn take_devices(net: &mut Network, taken: &mut Taken) -> Result<()> {
     for device in net.devices()? {
         let path = device.entry.path;
-        if path.is_here() || device.kind != Some(DeviceType::Coordinator) {
+        if path.is_here() {
             continue;
         }
-        match net.min_open_length_of(path) {
-            Ok(word) => {
-                let min_open = setting::MIN_OPEN.show(word);
-                let name = (!device.name.is_empty()).then(|| device.name.as_str().to_owned());
-                taken.backup.boards.push(BoardBackup { path: unit_text(path), name, min_open });
+        match device.kind {
+            Some(DeviceType::Coordinator) => match net.min_open_length_of(path) {
+                Ok(word) => {
+                    let min_open = setting::MIN_OPEN.show(word);
+                    let name = (!device.name.is_empty()).then(|| device.name.as_str().to_owned());
+                    taken.backup.boards.push(BoardBackup { path: unit_text(path), name, min_open });
+                }
+                Err(why) => taken.untold.push((path, why.context("its minimum open length"))),
+            },
+            Some(DeviceType::RoomUnit) => match net.offsets_of(path) {
+                Ok(words) => taken.backup.units.push(UnitBackup::of(path, words)),
+                Err(why) => taken.untold.push((path, why.context("its sensors' offsets"))),
+            },
+            None => {
+                let why = anyhow::anyhow!("it was not read yet, or is of no kind this tool knows");
+                taken.untold.push((path, why.context("what is its own")));
             }
-            Err(why) => taken.untold.push((path, why)),
         }
     }
     Ok(())
@@ -516,7 +576,7 @@ pub fn take(net: &mut Network, progress: impl FnMut(usize)) -> Result<Taken> {
         });
     }
     let mut taken = Taken { backup, untold: Vec::new() };
-    take_boards(net, &mut taken)?;
+    take_devices(net, &mut taken)?;
     Ok(taken)
 }
 
@@ -616,9 +676,8 @@ fn checked_ports(ports: &BTreeMap<String, PortBackup>, there: &[u16]) -> Result<
 }
 
 /// Make the coordinator behind `net` hold what `backup` says, `progress`
-/// called after each zone. Returns the coordinators below that the file
-/// names and that did not take their settings, each with why: they may be
-/// away, or a new root may not have found them yet, and nothing else of the
+/// called after each zone. Returns the devices below that the file names
+/// and that did not take their settings, each with why: they may be away, or a new root may not have found them yet, and nothing else of the
 /// restore waits for them.
 pub fn restore(
     net: &mut Network,
@@ -635,6 +694,7 @@ pub fn restore(
     let min_open = backup.min_open.as_deref().map(|m| setting::MIN_OPEN.parse(m)).transpose().context("min_open")?;
     let name = checked_name(backup.name.as_deref())?;
     let boards = checked_boards(&backup.boards)?;
+    let units = checked_units(&backup.units, &boards)?;
     let network = backup.network.clone().unwrap_or_default();
     let ca = network.checked().context("[network]")?;
     let layout = checked_groups(&backup.groups)?;
@@ -703,6 +763,12 @@ pub fn restore(
             missed.push((path, why.context(what)));
         }
     }
+    for (path, offsets) in units {
+        if let Err(why) = restore_unit(net, path, offsets) {
+            let what = "its sensors' offsets, which are its own: restore again once `heatbus status` shows it";
+            missed.push((path, why.context(what)));
+        }
+    }
     Ok(missed)
 }
 
@@ -737,6 +803,18 @@ fn restore_name(net: &mut Network, path: Path, name: Name) -> Result<()> {
 fn restore_board(net: &mut Network, path: Path, length: u16) -> Result<()> {
     if net.min_open_length_of(path)? != length {
         net.set_board(path, &co::MIN_OPEN_LENGTH, length)?;
+    }
+    Ok(())
+}
+
+/// Make the room unit at `path` add `offsets` to its readings, unless it
+/// does.
+fn restore_unit(net: &mut Network, path: Path, offsets: Offsets) -> Result<()> {
+    let held = net.offsets_of(path)?;
+    for ((setting, word), held) in setting::UNIT.iter().zip(offsets).zip(held) {
+        if word != held {
+            net.set_board(path, setting.reg, word)?;
+        }
     }
     Ok(())
 }

@@ -6,8 +6,9 @@
 use std::fmt::Write as _;
 
 use anyhow::{Result, anyhow, bail, ensure};
+use heatbus_node::board::UNIT_SETTINGS;
 use heatbus_node::config::{CHANNELS, Zone};
-use heatbus_registers::{Kind, Reg, coordinator as co};
+use heatbus_registers::{Kind, Reg, coordinator as co, room_unit as ru};
 
 /// How a setting's value reads and is written.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -37,6 +38,14 @@ pub enum Shape {
     Metres,
     /// A share: `30 %`.
     Percent,
+    /// What is added to a sensor's readings, the register's value with
+    /// `decimals` in `unit`: `-0.35 °C`.
+    Added {
+        /// The unit.
+        unit: &'static str,
+        /// How many digits of the value come after the point.
+        decimals: u8,
+    },
 }
 
 /// A setting a person changes.
@@ -177,6 +186,45 @@ pub const MIN_OPEN: Setting = Setting {
     about: "the loops' length kept open on the board's manifold; 0 for none",
 };
 
+/// What a room unit adds to its sensors' readings, its own settings in the
+/// order of its registers (`heatbus_node::board::UNIT_SETTINGS`).
+pub const UNIT: [Setting; UNIT_SETTINGS.len()] = [
+    Setting {
+        key: "temperature",
+        reg: &ru::CAL_TEMP_OFFSET,
+        shape: Shape::Added { unit: "°C", decimals: 2 },
+        about: "added to the thermometer's reading",
+    },
+    Setting {
+        key: "humidity",
+        reg: &ru::CAL_RH_OFFSET,
+        shape: Shape::Added { unit: "%", decimals: 2 },
+        about: "added to the humidity",
+    },
+    Setting {
+        key: "co2",
+        reg: &ru::CAL_CO2_OFFSET,
+        shape: Shape::Added { unit: "ppm", decimals: 0 },
+        about: "added to the CO₂",
+    },
+    // The register's Pa, as hPa.
+    Setting {
+        key: "pressure",
+        reg: &ru::CAL_PRESSURE_OFFSET,
+        shape: Shape::Added { unit: "hPa", decimals: 2 },
+        about: "added to the air pressure",
+    },
+];
+
+const _: () = {
+    let mut i = 0;
+    while i < UNIT.len() {
+        assert!(UNIT[i].reg.addr == UNIT_SETTINGS[i].addr, "a unit's settings in the order of its registers");
+        assert!(i == 0 || UNIT[i].reg.addr == UNIT[i - 1].reg.addr + 1, "which follow one another");
+        i += 1;
+    }
+};
+
 #[expect(clippy::cast_possible_truncation, reason = "a page holds at most 16 settings")]
 const _: () = {
     let mut i = 0;
@@ -252,6 +300,10 @@ impl Setting {
             Shape::Difference => vec![range("K")],
             Shape::Metres => vec![range("m")],
             Shape::Percent => one("0 (closed) to 100 (always open), %"),
+            Shape::Added { unit, decimals } => {
+                let of = |raw: i32| decimal(raw.into(), decimals);
+                self.reg.range.map_or_else(|| one(unit), |(lo, hi)| vec![format!("{} to {} {unit}", of(lo), of(hi))])
+            }
             Shape::Duration => one("forever, or a length: 30m, 2h, 1h30m"),
             Shape::Switch => one("on, off"),
             Shape::Choice => match self.reg.kind {
@@ -298,6 +350,7 @@ impl Setting {
             Shape::Rule => rule(raw),
             Shape::Metres => format!("{} m", tenths(raw)),
             Shape::Percent => format!("{raw} %"),
+            Shape::Added { unit, decimals } => format!("{} {unit}", decimal(raw, decimals)),
         }
     }
 
@@ -309,7 +362,9 @@ impl Setting {
         let text = text.trim();
         let word = |bits: u32| u16::try_from(bits).map_err(|_| anyhow!("{}: a 16-bit register", reg.name));
         if text == "default" {
-            return word(reg.na.ok_or_else(|| anyhow!("{} cannot be reset", self.key))?);
+            // An offset has no "not available": its default is none.
+            let none = matches!(self.shape, Shape::Added { .. }).then_some(0);
+            return word(reg.na.or(none).ok_or_else(|| anyhow!("{} cannot be reset", self.key))?);
         }
         let plain =
             |text: &str| -> Result<u16> { word(reg.parse(text).map_err(|e| anyhow!("{}: {text:?}: {e}", self.key))?) };
@@ -354,6 +409,12 @@ impl Setting {
             Shape::Minutes => plain(text.trim_end_matches("min").trim()),
             Shape::Metres => plain(&text.trim_end_matches(['m', ' ']).replace(',', ".")),
             Shape::Percent => plain(text.trim_end_matches(['%', ' '])),
+            Shape::Added { unit, decimals } => {
+                let number = text.strip_suffix(unit).unwrap_or(text).trim().replace(',', ".").replace('−', "-");
+                let raw = undecimal(&number, decimals).and_then(|raw| i16::try_from(raw).ok()).map(i16::cast_unsigned);
+                raw.filter(|&word| reg.accepts(word.into()))
+                    .ok_or_else(|| anyhow!("{}: {text:?}: expected {}", self.key, self.values().join(", ")))
+            }
             Shape::Rule => {
                 let parts: Vec<_> = text.trim_start_matches('M').split('.').collect();
                 let [month, week, day] = parts[..] else { bail!("{}: a rule is M<month>.<week>.<weekday>", self.key) };
@@ -386,8 +447,29 @@ pub fn parse_all(settings: &'static [Setting], changes: &[String]) -> Result<Vec
 
 /// Tenths as a decimal: 215 → `21.5`.
 fn tenths(raw: i64) -> String {
+    decimal(raw, 1)
+}
+
+/// `raw` with its last `decimals` digits after a point: -35 → `-0.35`.
+fn decimal(raw: i64, decimals: u8) -> String {
     let sign = if raw < 0 { "-" } else { "" };
-    format!("{sign}{}.{}", raw.abs() / 10, raw.abs() % 10)
+    let one = 10u64.pow(decimals.into());
+    let (whole, rest) = (raw.unsigned_abs() / one, raw.unsigned_abs() % one);
+    if decimals == 0 { format!("{sign}{whole}") } else { format!("{sign}{whole}.{rest:0w$}", w = decimals.into()) }
+}
+
+/// What [`decimal`] writes, read back, with fewer decimals or a plus sign
+/// too: `None` where `text` is no such number.
+fn undecimal(text: &str, decimals: u8) -> Option<i64> {
+    let (sign, digits) = match text.strip_prefix('-') {
+        Some(digits) => (-1, digits),
+        None => (1, text.strip_prefix('+').unwrap_or(text)),
+    };
+    let (whole, rest) = digits.split_once('.').unwrap_or((digits, ""));
+    let plain = |digits: &str| digits.bytes().all(|b| b.is_ascii_digit());
+    let sound = !whole.is_empty() && plain(whole) && plain(rest) && rest.len() <= decimals.into();
+    let all = format!("{whole}{rest:0<w$}", w = decimals.into());
+    all.parse::<i64>().ok().filter(|_| sound).map(|raw| sign * raw)
 }
 
 /// Seconds as `2h`, `1h30m`, `45m`, `90s`.
@@ -555,6 +637,34 @@ mod tests {
         round_trip(&HOUSE, "summer-from-time", "02:00", "02:00");
         round_trip(&HOUSE, "summer-adds", "60", "60 min");
         round_trip(&HOUSE, "actuators", "normally-closed", "normally_closed");
+    }
+
+    #[test]
+    fn a_units_offsets_read_in_their_units_as_far_as_their_registers_take() {
+        round_trip(&UNIT, "temperature", "-0.35", "-0.35 °C");
+        round_trip(&UNIT, "temperature", "−0,3°C", "-0.30 °C");
+        round_trip(&UNIT, "temperature", "+5", "5.00 °C");
+        round_trip(&UNIT, "humidity", "1.5 %", "1.50 %");
+        round_trip(&UNIT, "co2", "-40ppm", "-40 ppm");
+        round_trip(&UNIT, "pressure", "1.5", "1.50 hPa");
+        let pressure = find(&UNIT, "pressure").unwrap();
+        assert_eq!(pressure.parse("1.5").unwrap(), 150, "the register's Pa");
+        assert_eq!(find(&UNIT, "temperature").unwrap().values(), ["-5.00 to 5.00 °C"]);
+        assert_eq!(pressure.parse("default").unwrap(), 0);
+        for (key, bad) in [
+            ("temperature", "5.01"),
+            ("temperature", "-0.355"),
+            ("temperature", "warm"),
+            ("temperature", ""),
+            ("temperature", "-"),
+            ("temperature", "0.-5"),
+            ("co2", "1.5"),
+            ("co2", "1001"),
+            ("pressure", "-50.01 hPa"),
+            ("humidity", "99999999999999999999"),
+        ] {
+            assert!(find(&UNIT, key).unwrap().parse(bad).is_err(), "{key}={bad}");
+        }
     }
 
     #[test]

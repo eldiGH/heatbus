@@ -56,8 +56,8 @@
 <section class="card">
   <div class="label">Backup</div>
   <p class="hint">
-    Every room, its week, the groups and these settings as a file you can read, edit and restore. The passwords are not
-    in it: a restore leaves them as they are.
+    Every room, its week, the groups, these settings and the room units’ calibration as a file you can read, edit and
+    restore. The passwords are not in it: a restore leaves them as they are.
   </p>
   <input
     bind:this={input}

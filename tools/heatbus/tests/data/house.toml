@@ -70,6 +70,16 @@ path = "2,1"
 name = "Poddasze"
 min_open = "42.5 m"
 
+[[unit]]
+path = "1,1"
+
+[[unit]]
+path = "3"
+co2 = "-40 ppm"
+humidity = "1.50 %"
+pressure = "-0.05 hPa"
+temperature = "-0.35 °C"
+
 [[zone]]
 number = 0
 name = "Living room"

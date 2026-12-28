@@ -21,6 +21,10 @@ test('a value reads as the tool writes it, and back', () => {
     ['clock', 120, '02:00'],
     ['minutes', 60, '60 min'],
     ['rule', 1050, 'M10.5.0'],
+    ['+°C', -0.35, '-0.35 °C'],
+    ['+%', 1.5, '1.50 %'],
+    ['+ppm', -40, '-40 ppm'],
+    ['+hPa', -5, '-0.05 hPa'],
   ] as const;
   for (const [shape, value, text] of cases) {
     assert.equal(show(shape, value), text);
@@ -37,7 +41,14 @@ test('the other forms the tool takes are taken, and nothing else', () => {
   assert.equal(read('choice', 'it', 'normally-open'), 'normally_open');
   assert.equal(read('offset', 'it', '05:45'), 345);
   assert.equal(read('rule', 'it', '3.5.0'), 350);
+  assert.equal(read('+°C', 'it', '+0,3'), 0.3);
+  assert.equal(read('+hPa', 'it', '−1.5hPa'), -150);
+  assert.ok(Object.is(read('+hPa', 'it', '-0'), 0));
   const wrong = [
+    ['+°C', '0.355'],
+    ['+°C', '-'],
+    ['+ppm', '1.5'],
+    ['+%', '1.5 °C'],
     ['temperature', 'warm'],
     ['temperature', '21.55'],
     ['temperature', ''],

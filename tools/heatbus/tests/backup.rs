@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use heatbus::backup::{self, Backup, BoardBackup};
+use heatbus::backup::{self, Backup, BoardBackup, UnitBackup};
 use heatbus::net::Network;
 use heatbus::{cert, setting};
 use heatbus_control::levels::Week;
@@ -20,6 +20,7 @@ use heatbus_node::errors::Condition;
 use heatbus_node::layout::Layout;
 use heatbus_node::name::Name;
 use heatbus_node::network;
+use heatbus_node::poll::child::CLOCK_LEAD_MS;
 use heatbus_node::safe_mode::Guarded;
 use heatbus_node::shared_weeks::{SharedWeek, WEEKS};
 use heatbus_node_sim::house::House;
@@ -47,6 +48,9 @@ struct Drops {
     left: u32,
 }
 
+/// One step of the simulated house, ms.
+const STEP_MS: u64 = 20;
+
 /// What the pseudo-terminal leads to.
 enum Served {
     /// A coordinator with nothing on its ports.
@@ -67,8 +71,8 @@ impl Served {
     /// Run the house on by `ms`.
     fn run(&mut self, ms: u64) {
         if let Served::House(house, now) = self {
-            for _ in 0..ms / 20 {
-                *now += 20;
+            for _ in 0..ms / STEP_MS {
+                *now += STEP_MS;
                 house.step(*now);
             }
         }
@@ -98,7 +102,12 @@ impl Rig {
 
     /// The simulated house, run until its root holds the coordinator below.
     fn house() -> Rig {
-        let mut house = Served::House(Box::new(House::new(1)), 0);
+        // In December 2026, and the few ms past a second that let the root's
+        // clock go down at one of its steps: it is written on the ms or a
+        // second later, and one that never went would hold up the sweep of
+        // the devices below.
+        let start = 850_000_000_000 + (1_000 - CLOCK_LEAD_MS) % STEP_MS;
+        let mut house = Served::House(Box::new(House::at(1, start)), 0);
         house.run(30_000);
         Rig::of(house)
     }
@@ -274,7 +283,15 @@ fn a_restore_makes_another_coordinator_the_same_though_the_line_loses_replies() 
 fn a_file_that_is_no_backup_is_refused() {
     let cargo = include_str!("../Cargo.toml");
     let misspelt = "[[zones]]\nnumber = 0\nname = \"Living room\"\n";
-    for text in ["", "# nothing\n", cargo, misspelt, "[network]\nssid = \"home\"\n", "[ports.1]\nmodus = \"x\"\n"] {
+    for text in [
+        "",
+        "# nothing\n",
+        cargo,
+        misspelt,
+        "[network]\nssid = \"home\"\n",
+        "[[unit]]\nco2 = \"5\"\n",
+        "[ports.1]\nmodus = \"x\"\n",
+    ] {
         assert!(Backup::parse(text).is_err(), "{text}");
     }
 }
@@ -305,6 +322,11 @@ fn a_mistake_anywhere_in_the_file_is_found_before_anything_is_written() {
         "[ports.9]\nmode = \"room_unit\"\n",
         "[[board]]\npath = \"0\"\nmin_open = \"30 m\"\n",
         "[[board]]\npath = \"1\"\nmin_open = \"far\"\n",
+        "[[unit]]\npath = \"0\"\n",
+        "[[unit]]\npath = \"1\"\n[[board]]\npath = \"1\"\nmin_open = \"30 m\"\n",
+        "[[unit]]\npath = \"1\"\ntemperature = \"5.01 °C\"\n",
+        "[[unit]]\npath = \"1\"\nlight = \"5\"\n",
+        "[[unit]]\npath = \"1\"\n[[unit]]\npath = \"1\"\n",
         "[[board]]\npath = \"1\"\nmin_open = \"30 m\"\n[[board]]\npath = \"1\"\nmin_open = \"20 m\"\n",
         &long,
     ] {
@@ -426,6 +448,7 @@ fn a_coordinator_below_has_its_own_length_kept() {
     // place. (The review of 24.12.2026: such a name stopped it part way.)
     let away =
         |path: &str| BoardBackup { path: path.to_owned(), name: Some("x".to_owned()), min_open: "5 m".to_owned() };
+    backup.units.clear();
     backup.boards.insert(0, away("9"));
     backup.boards.insert(1, away("1"));
     let missed = backup::restore(&mut net, &backup, |_| {}).unwrap();
@@ -444,6 +467,61 @@ fn a_coordinator_below_has_its_own_length_kept() {
     assert_eq!(net.min_open_length_of(path).unwrap(), 123);
 }
 
+/// Wait until `done`, at most 20 s.
+fn until(what: &str, mut done: impl FnMut() -> bool) {
+    let started = Instant::now();
+    while !done() {
+        assert!(started.elapsed() < Duration::from_secs(20), "never: {what}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// More offsets than the root has room for at once, on units on both
+/// floors, and a unit that is not there.
+#[test]
+fn the_room_units_offsets_are_backed_up_and_restored_and_one_away_is_told() {
+    let rig = Rig::house();
+    let mut net = rig.net();
+    let taken = backup::take(&mut net, |_| {}).unwrap();
+    assert!(taken.untold.is_empty(), "{:?}", taken.untold);
+    let none = taken.backup;
+    assert!(none.units.len() > 4 && none.units.iter().all(|unit| unit.offsets.is_empty()), "{:?}", none.units);
+    let mut wanted = none.clone();
+    let offsets = [("temperature", "-0.35 °C"), ("humidity", "1.50 %"), ("co2", "-40 ppm"), ("pressure", "0.50 hPa")];
+    for unit in &mut wanted.units {
+        unit.offsets = offsets.map(|(key, value)| (key.to_owned(), value.to_owned())).into();
+    }
+    let mut file = wanted.clone();
+    file.units.insert(0, UnitBackup { path: "9".to_owned(), ..wanted.units[0].clone() });
+    let missed = backup::restore(&mut net, &file, |_| {}).unwrap();
+    assert_eq!(missed.iter().map(|(path, _)| path.to_string()).collect::<Vec<_>>(), ["[9]"], "{missed:?}");
+    until("the units hold them", || backup::take(&mut net, |_| {}).unwrap().backup == wanted);
+    // A file from before them leaves them; one that names the units without any ends them.
+    backup::restore(&mut net, &Backup { units: Vec::new(), ..none.clone() }, |_| {}).unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(backup::take(&mut net, |_| {}).unwrap().backup, wanted);
+    backup::restore(&mut net, &none, |_| {}).unwrap();
+    until("the units have none", || backup::take(&mut net, |_| {}).unwrap().backup == none);
+}
+
+/// Any device below is restarted by its path, also twice at once, and is
+/// seen to run anew.
+#[test]
+fn a_device_below_is_restarted_by_its_path() {
+    let rig = Rig::house();
+    let mut net = rig.net();
+    for path in ["1", "5", "5,1", "5,1"].map(|path| path.parse::<Path>().unwrap()) {
+        let before = net.lives(path).unwrap();
+        net.restart(path).unwrap();
+        until("it runs anew", || net.lives(path).is_ok_and(|now| before.ended_by(now)));
+    }
+    for (path, why) in [("9", "[9]"), ("1,1", "[1,1]")] {
+        let refused = net.lives(path.parse().unwrap()).unwrap_err();
+        assert!(refused.to_string().contains(why), "{refused:#}");
+        assert!(net.restart(path.parse().unwrap()).is_err());
+    }
+}
+
 /// The file that the admin page's tests read and write too
 /// (`admin-page/src/lib/backup.test.ts`): what this tool makes of it, word
 /// for word, is what the page must make of the same house.
@@ -454,9 +532,10 @@ fn the_shared_file_is_restored_and_written_back_word_for_word() {
     let mut net = rig.net();
     let backup = Backup::parse(shared).unwrap();
     let missed = backup::restore(&mut net, &backup, |_| {}).unwrap();
-    assert_eq!(missed.len(), backup.boards.len(), "nothing is on its ports");
+    assert_eq!(missed.len(), backup.boards.len() + backup.units.len(), "nothing is on its ports");
     let mut taken = backup::take(&mut net, |_| {}).unwrap().backup;
     taken.boards.clone_from(&backup.boards);
+    taken.units.clone_from(&backup.units);
     let written = toml::to_string(&taken).unwrap();
     assert_eq!(written, shared, "the tool writes:\n{written}");
 }

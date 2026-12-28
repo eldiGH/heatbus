@@ -6,8 +6,8 @@
 // message whether it would take it (`dry`). What the house holds already is not sent.
 //
 // What a restore leaves: the passwords, which are in no file; the Wi-Fi and whether this is the root, since a page
-// that changed those would cut itself off; and coordinators below that the file does not name. One it names that does
-// not answer is said, and nothing else waits for it.
+// that changed those would cut itself off; and coordinators and room units below that the file does not name. One it
+// names that does not answer is said, and nothing else waits for it.
 //
 // Plain TypeScript with its effects passed in, and a Svelte store: `$backups` is its `State`.
 
@@ -40,7 +40,8 @@ import {
   sharedWeekCommand,
 } from './shared.ts';
 import type { House } from './tree.ts';
-import { HOUSE, type Setting, type Value, type Values, ZONE } from './values.ts';
+import { unitSettings } from './unit.ts';
+import { HOUSE, type Setting, UNIT, type Value, type Values, ZONE } from './values.ts';
 import { BLANK, sameWeek, weekCommand, weekOf } from './week.ts';
 
 /** What a backup asks: reads of what was set, and what the settings' own forms never send. */
@@ -58,15 +59,18 @@ export interface Step {
   /** What it sets, for a reader: "Living room". */
   what: string;
   command: Command;
-  /** The coordinator below that it goes to; one that does not answer ends no restore. */
+  /** The coordinator or room unit below that it goes to; one that does not answer ends no restore. */
   board?: string;
 }
 
 /** What the root could not be asked or did not take, in words for the page. */
 class Failed extends Error {}
 
-/** How often an ask that got no answer, or came to a busy root, is sent again: all of them can be. */
+/** How often an ask is sent that gets no answer: all of them can be sent again. */
 const TRIES = 4;
+/** The same of one that comes to a busy root: it has room for only so many settings on their way to the devices below,
+ * and each is there in some seconds. */
+const BUSY_TRIES = 30;
 /** How long to wait before that, ms. */
 export const AGAIN_MS = 1000;
 
@@ -119,6 +123,14 @@ function called({ name, number }: ZoneConfig): string {
 /** The coordinator at `path`, for a reader: by its name among `names`, else by where it is. */
 function coordinator(path: string, names: ReadonlyMap<string, string>): string {
   return names.get(path) ?? `The coordinator on port ${path.replaceAll('-', ', then port ')}`;
+}
+
+/** The room unit at `path`, for a reader: by its room among `zones`, else by where it is. */
+function roomUnit(path: string, zones: readonly ZoneConfig[]): string {
+  const zone = zones.find(({ unit }) => unit === path);
+  return zone === undefined
+    ? `The room unit on port ${path.replaceAll('-', ', then port ')}`
+    : `The room unit of ${called(zone)}`;
 }
 
 /** An object's members, none where it is not one. */
@@ -304,6 +316,14 @@ export function stepsTo(held: Config, wanted: Config): Step[] {
       steps.push({ what, command: { type: 'board_settings', path, min_open: metres }, board: path });
     }
   }
+  for (const [path, offsets] of wanted.units) {
+    const has = held.units.get(path);
+    // All of them where the root does not know the unit's.
+    const other = UNIT.filter(({ member }) => has === undefined || (has[member] ?? 0) !== (offsets[member] ?? 0));
+    if (other.length === 0) continue;
+    const change = Object.fromEntries(other.map(({ member }) => [member, Number(offsets[member] ?? 0)]));
+    steps.push({ what: roomUnit(path, wanted.zones), command: unitSettings(path, change), board: path });
+  }
   return steps;
 }
 
@@ -324,9 +344,12 @@ function notesOn(held: Config, wanted: Config): string[] {
   return notes;
 }
 
-/** A coordinator that did not take its least open length, for a reader; `names` are the file's. */
-function missed(path: string, names: ReadonlyMap<string, string>): string {
-  return `${coordinator(path, names)} does not answer: its least open length is not restored. Restore the file again once it does.`;
+/** A device below that did not take what is its own by `file`, for a reader. */
+function missed(path: string, file: Config): string {
+  const again = 'Restore the file again once it does.';
+  return file.boards.has(path)
+    ? `${coordinator(path, file.names)} does not answer: its least open length is not restored. ${again}`
+    : `${roomUnit(path, file.zones)} does not answer: its sensors’ calibration is not restored. ${again}`;
 }
 
 /** The date and time as the file and its name have them. */
@@ -396,7 +419,7 @@ export class Backups {
           file: name,
           rooms: wanted.zones.map(called),
           cleared: held.zones.filter((zone) => !inFile.has(zone.number)).map(called),
-          notes: [...notesOn(held, wanted), ...[...away].map((path) => missed(path, wanted.names))],
+          notes: [...notesOn(held, wanted), ...[...away].map((path) => missed(path, wanted))],
           changes: steps.length - away.size,
         },
       });
@@ -433,7 +456,7 @@ export class Backups {
         const began = done === 0 ? 'Nothing was restored' : 'The restore stopped part way: choose the file again';
         throw new Failed(`${began}. At ${step.what}: ${outcomeWords(outcome)}`);
       }
-      this.#set({ kind: 'restored', notes: [...away].map((path) => missed(path, wanted.names)) });
+      this.#set({ kind: 'restored', notes: [...away].map((path) => missed(path, wanted)) });
     });
   }
 
@@ -506,6 +529,15 @@ export class Backups {
         }),
       );
     const names = named(below.map(([path]) => path));
+    const fitted = [...devices.values()]
+      .filter(({ kind }) => kind === 'room_unit')
+      .sort((a, b) => (a.path < b.path ? -1 : 1));
+    const units = fitted.flatMap(({ path, unit }) => {
+      const offsets = unit?.offsets ?? null;
+      if (offsets === null) return [];
+      return [[path, Object.fromEntries(Object.entries(offsets).filter(([, value]) => value !== 0))] as const];
+    });
+    const silent = fitted.filter(({ unit }) => (unit?.offsets ?? null) === null);
     return {
       config: {
         house,
@@ -517,11 +549,17 @@ export class Backups {
         shared,
         boards: new Map(lengths),
         names: named(lengths.map(([path]) => path)),
+        units: new Map(units),
         zones,
       },
-      notes: untold.map(
-        ([path]) => `${coordinator(path, names)} did not tell its least open length: it is not in the file.`,
-      ),
+      notes: [
+        ...untold.map(
+          ([path]) => `${coordinator(path, names)} did not tell its least open length: it is not in the file.`,
+        ),
+        ...silent.map(
+          ({ path }) => `${roomUnit(path, zones)} did not tell its sensors’ calibration: it is not in the file.`,
+        ),
+      ],
     };
   }
 
@@ -571,7 +609,10 @@ export class Backups {
     for (const { what, command, board } of steps) {
       const outcome = await this.#asked(command, true);
       if (outcome.kind === 'done') continue;
-      if (outcome.kind === 'refused' && outcome.reason === 'unreachable' && board !== undefined) {
+      // A room unit's offsets were checked as the file was read: refused, there is something else on its port now.
+      const calibrates = command.type === 'board_settings' && UNIT.some(({ member }) => member in command);
+      const missing = ['unreachable', ...(calibrates ? ['invalid_payload'] : [])];
+      if (outcome.kind === 'refused' && missing.includes(outcome.reason) && board !== undefined) {
         away.add(board);
         continue;
       }
@@ -588,8 +629,8 @@ export class Backups {
   async #asked(command: Command, dry = false): Promise<Outcome> {
     for (let tried = 1; ; tried += 1) {
       const outcome = await this.#effects.ask(command, dry);
-      const again = outcome.kind === 'lost' || (outcome.kind === 'refused' && outcome.reason === 'busy');
-      if (!again || tried === TRIES) return outcome;
+      const busy = outcome.kind === 'refused' && outcome.reason === 'busy';
+      if ((outcome.kind !== 'lost' && !busy) || tried >= (busy ? BUSY_TRIES : TRIES)) return outcome;
       await new Promise<void>((resolve) => {
         this.#effects.after(AGAIN_MS, resolve);
       });

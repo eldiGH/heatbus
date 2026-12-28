@@ -21,7 +21,19 @@ type Shape =
   | 'minutes'
   | 'rule'
   | 'metres'
-  | 'percent';
+  | 'percent'
+  | Added;
+
+/** What is added to a sensor's readings, by the unit a file has it in. */
+type Added = '+°C' | '+%' | '+ppm' | '+hPa';
+
+/** How each of those is written: with how many digits after the point, and how many of the feed's units make one. */
+const ADDED: Readonly<Record<Added, { digits: number; scale: number }>> = {
+  '+°C': { digits: 2, scale: 1 },
+  '+%': { digits: 2, scale: 1 },
+  '+ppm': { digits: 0, scale: 1 },
+  '+hPa': { digits: 2, scale: 100 },
+};
 
 /** A setting in a file. */
 export interface Setting {
@@ -67,6 +79,14 @@ export const HOUSE: readonly Setting[] = [
   { key: 'summer-to-time', register: 'dst_end_time', member: 'dst_end_time', shape: 'clock' },
   { key: 'actuators', register: 'actuator_type', member: 'actuator_type', shape: 'choice' },
 ];
+
+/** What a room unit adds to its sensors' readings, its own (`setting::UNIT`). */
+export const UNIT = [
+  { key: 'temperature', register: 'cal_temp_offset', member: 'cal_temp', shape: '+°C' },
+  { key: 'humidity', register: 'cal_rh_offset', member: 'cal_rh', shape: '+%' },
+  { key: 'co2', register: 'cal_co2_offset', member: 'cal_co2', shape: '+ppm' },
+  { key: 'pressure', register: 'cal_pressure_offset', member: 'cal_pressure', shape: '+hPa' },
+] as const satisfies readonly Setting[];
 
 /** `n` in two digits. */
 function two(n: number): string {
@@ -119,6 +139,13 @@ export function show(shape: Shape, value: Value): string {
       return `M${Math.floor(value / 100)}.${Math.floor(value / 10) % 10}.${value % 10}`;
     case 'percent':
       return `${value} %`;
+    case '+°C':
+    case '+%':
+    case '+ppm':
+    case '+hPa': {
+      const { digits, scale } = ADDED[shape];
+      return `${(value / scale).toFixed(digits)} ${shape.slice(1)}`;
+    }
     case 'choice':
       return String(value);
   }
@@ -127,6 +154,17 @@ export function show(shape: Shape, value: Value): string {
 /** `text` as a number of tenths at most; `null` where it is none. */
 function tenths(text: string): number | null {
   return /^-?\d+([.,]\d)?$/.test(text) ? Number(text.replace(',', '.')) : null;
+}
+
+/** `text`, as `show` writes it for `shape`, or without the unit; `null` where it is none. */
+function added(shape: Added, text: string): number | null {
+  const { digits, scale } = ADDED[shape];
+  const unit = shape.slice(1);
+  const plain = (text.endsWith(unit) ? text.slice(0, -unit.length) : text).trim().replace(',', '.').replace('−', '-');
+  const [, whole, rest = ''] = /^([+-]?\d+)(?:\.(\d+))?$/.exec(plain) ?? [];
+  if (whole === undefined || rest.length > digits) return null;
+  const value = scale === 1 ? Number(plain) : Math.round(Number(plain) * scale);
+  return value === 0 ? 0 : value;
 }
 
 /** `06:30` in minutes; `null` where it is no time. */
@@ -154,6 +192,10 @@ const FORMS: Readonly<Record<Shape, string>> = {
   difference: 'a difference like 5.0 K',
   metres: 'a length like 42.5 m',
   percent: 'a share like 30 %',
+  '+°C': 'an offset like -0.35 °C',
+  '+%': 'an offset like 1.50 %',
+  '+ppm': 'an offset like -40 ppm',
+  '+hPa': 'an offset like 0.50 hPa',
   duration: 'a length like 1h30m, or forever',
   switch: 'on or off',
   choice: 'a name',
@@ -177,6 +219,11 @@ function parse(shape: Shape, text: string): Value | null {
       const n = text.replace(/[% ]+$/, '');
       return /^\d+$/.test(n) ? Number(n) : null;
     }
+    case '+°C':
+    case '+%':
+    case '+ppm':
+    case '+hPa':
+      return added(shape, text);
     case 'duration': {
       if (text === 'forever' || text === 'for good' || text === '0') return 0;
       const s = seconds(text);

@@ -9,6 +9,8 @@
 //! (`zone_unit`), set on the coordinator at the port whatever coordinator
 //! below has the unit's port.
 
+use std::time::{Duration, Instant};
+
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use heatbus_control::levels::{Others, Week};
 use heatbus_modbus_cli::{Entry, Master, ZoneEntry, inventory, read, read_week, write_week, write_words, zones};
@@ -122,6 +124,35 @@ pub struct DeviceInfo {
     /// place; empty for none, and for a room unit.
     pub name: Name,
 }
+
+/// What tells one run of a device from the next: read before and after a
+/// restart.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Lives {
+    /// For how long it runs, as last read, in seconds.
+    pub uptime_s: u32,
+    /// Its bit in the `port_restarts` of the coordinator it hangs on, which
+    /// turns over as it restarts; `false` for the one at the port, and from
+    /// a firmware older than that.
+    pub told: bool,
+}
+
+impl Lives {
+    /// Whether the device restarted between `self` and `later`.
+    pub const fn ended_by(self, later: Lives) -> bool {
+        later.uptime_s < self.uptime_s || later.told != self.told
+    }
+}
+
+/// A 32-bit register's words as its value.
+fn joined(words: &[u16]) -> u32 {
+    words.iter().fold(0, |value, &word| value << 16 | u32::from(word))
+}
+
+/// For how long a coordinator with no room for another board's setting is
+/// asked again, and how often: each goes down in a cycle or two.
+const ROOM_FOR_ONE: Duration = Duration::from_secs(30);
+const BUSY_AGAIN: Duration = Duration::from_millis(500);
 
 /// What the coordinator says of itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -372,18 +403,63 @@ impl Network {
         Ok(Some(u32::from(words[0]) << 16 | u32::from(words[1])).filter(|&s| s != heatbus_registers::na::U32))
     }
 
-    /// Set `reg`, a setting of a board's own, to `word` on the coordinator at
-    /// `coordinator`, passed down to it (`board_path`).
-    pub fn set_board(&mut self, coordinator: Path, reg: &Reg, word: u16) -> Result<()> {
-        let setting = BoardSetting::of(coordinator, reg.addr, word)
+    /// Set `reg`, a setting of the own of the coordinator or room unit at
+    /// `path`, to `word` there, passed down to it (`board_path`). Waits a
+    /// while where too many are on their way already.
+    pub fn set_board(&mut self, path: Path, reg: &Reg, word: u16) -> Result<()> {
+        let setting = BoardSetting::of(path, reg.addr, word)
             .ok_or_else(|| anyhow!("{} cannot be {}", reg.name, reg.display(word.into())))?;
-        write_words(&mut self.master, co::BOARD_PATH.addr, &setting.registers()).with_context(|| {
-            format!(
-                "{} of {coordinator}: it must be a coordinator that answers, and take that value; \
-                 the port that answers its parent stays as it is",
-                reg.name
-            )
-        })
+        let started = Instant::now();
+        let busy = |e: &anyhow::Error| {
+            e.downcast_ref::<MasterError>().and_then(MasterError::exception) == Some(Exception::ServerDeviceBusy)
+        };
+        loop {
+            match write_words(&mut self.master, co::BOARD_PATH.addr, &setting.registers()) {
+                Err(e) if busy(&e) && started.elapsed() < ROOM_FOR_ONE => std::thread::sleep(BUSY_AGAIN),
+                Ok(()) => return Ok(()),
+                Err(e) => {
+                    return Err(e.context(format!(
+                        "{} of {path}: the device there must answer, have that setting and take that value; \
+                         the port that answers a coordinator's parent stays as it is",
+                        reg.name
+                    )));
+                }
+            }
+        }
+    }
+
+    /// What the room unit at `path` adds to its sensors' readings, in the
+    /// order of [`setting::UNIT`], as the coordinator at the port last read
+    /// it.
+    pub fn offsets_of(&mut self, path: Path) -> Result<[u16; setting::UNIT.len()]> {
+        let words = self.of_device(path, Some(DeviceType::RoomUnit), |m, base| {
+            read(m, base + setting::UNIT[0].reg.addr, u16::try_from(setting::UNIT.len())?)
+        })?;
+        words.try_into().map_err(|_| anyhow!("a short read"))
+    }
+
+    /// Restart the device at `path`, [`Path::HERE`] for the coordinator at
+    /// the port. Sent once: whether it did, [`Network::lives`] tells.
+    pub fn restart(&mut self, path: Path) -> Result<()> {
+        self.set_board(path, &co::CMD, heatbus_registers::enums::Command::Reboot.raw())
+            .with_context(|| format!("restarting {path}"))
+    }
+
+    /// What tells one run of the device at `path` from the next.
+    pub fn lives(&mut self, path: Path) -> Result<Lives> {
+        if path.is_here() {
+            let uptime_s = joined(&read(&mut self.master, co::UPTIME.addr, 2)?);
+            return Ok(Lives { uptime_s, told: false });
+        }
+        let (above, port) = split_unit(path)?;
+        // At the same address on every device type.
+        let uptime_s = joined(&self.of_device(path, None, |m, base| read(m, base + co::UPTIME.addr, 2))?);
+        let bits = if above.is_here() {
+            read(&mut self.master, co::PORT_RESTARTS.addr, 1)?
+        } else {
+            self.of_coordinator(above, |m, base| read(m, base + co::PORT_RESTARTS.addr, 1))?
+        };
+        Ok(Lives { uptime_s, told: bits[0] & 1 << (port - 1) != 0 })
     }
 
     /// Write where zone `k`'s actuators are, then their loops' lengths and the normally open ones.
@@ -447,9 +523,25 @@ impl Network {
         coordinator: Path,
         read_it: impl FnOnce(&mut Master, u16) -> Result<T>,
     ) -> Result<T> {
+        self.of_device(coordinator, Some(DeviceType::Coordinator), read_it)
+    }
+
+    /// The same of the device at `path` below, which has to be a `wanted`;
+    /// of any kind for `None`.
+    fn of_device<T>(
+        &mut self,
+        path: Path,
+        wanted: Option<DeviceType>,
+        read_it: impl FnOnce(&mut Master, u16) -> Result<T>,
+    ) -> Result<T> {
+        let what = match wanted {
+            Some(DeviceType::Coordinator) => "coordinator",
+            Some(DeviceType::RoomUnit) => "room unit",
+            None => "device",
+        };
         let m = &mut self.master;
         write_words(m, co::WINDOW_BASE.addr, &[0]).context("setting window_base")?;
-        write_words(m, co::SELECTOR.addr, &coordinator.to_words())?;
+        write_words(m, co::SELECTOR.addr, &path.to_words())?;
         let ready = read(m, co::SELECTOR_STATUS.addr, 1)?[0] == SelectorStatus::Ready.raw();
         let kind = if ready {
             DeviceType::from_raw(read(m, co::RANGE_WINDOW.first + co::DEVICE_TYPE.addr, 1)?[0])
@@ -457,8 +549,8 @@ impl Network {
             None
         };
         let found = match kind {
-            Some(DeviceType::Coordinator) => read_it(m, co::RANGE_WINDOW.first),
-            _ => Err(anyhow!("no coordinator at {coordinator}: `heatbus status` lists the devices")),
+            Some(kind) if wanted.is_none_or(|wanted| kind == wanted) => read_it(m, co::RANGE_WINDOW.first),
+            _ => Err(anyhow!("no {what} at {path}: `heatbus status` lists the devices")),
         };
         write_words(m, co::SELECTOR.addr, &Path::HERE.to_words())?;
         found

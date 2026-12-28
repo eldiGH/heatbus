@@ -103,7 +103,7 @@ Open: a name stays with the path when a coordinator is moved to another port (th
 
 On the bench (28.12.2026, release 0.266, a root, a child, one room unit below it): the rollout as before, the copies 2 to 4 s old, a zone's setting on the child within a second. What was wrong needs a house of many units, or temperatures that move, and the bench's one unit has no sensors, so it was seen on the host only. With the review's fixes (0.267, the same day) the child, restarted five times from the root, cost it one failed poll each time, the hot block's while it started, and no more.
 
-Open: a device whose window is lost twice waits for the next sweep, so at one frame in twenty lost the oldest copy of 48 is about twice as old.
+Open: a device whose window is lost twice waits for the next sweep, so at one frame in twenty lost the oldest copy of 48 is about twice as old. And a clock's write that never starts within 1 ms of its moment, every second anew, starves the sweep as well: the cycle that waited for it has no time left for a device (found 28.12.2026 in a test whose simulated house stepped 20 ms at a time past every such moment; a slip now and then costs one cycle's devices).
 
 **Changes do not wait for the next second (owner, 17.12.2026: pass them on as soon as they arrive, both ways; reliability first, so a child still never speaks unasked), provisional in 1.1:**
 
