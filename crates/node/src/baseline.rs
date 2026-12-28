@@ -201,7 +201,8 @@ impl ZoneCommand {
 
 /// How long after a change made at the unit was first seen it is
 /// acknowledged, ms: what it came to is in flash by then, which takes 2 s
-/// after the last change, or longer on a busy line.
+/// after the last change, 4 s where they do not pause, and up to 3 s more
+/// for a busy line to go quiet.
 pub const STORED_MS: u64 = 10_000;
 /// How long a coordinator just started waits for the time, ms, before it
 /// takes a change made at the unit for Normal's, as without a clock: a child

@@ -1,4 +1,5 @@
-//! When to save: a while after the last change, so that a run of changes
+//! When to save: a while after the last change, but no later than
+//! [`LATEST_WAITS`] such whiles after the first one not saved, so that a run of changes
 //! (a turn of the ring, a coordinator writing several groups) costs one
 //! record, and the flash is erased once in a sector's worth of them.
 //!
@@ -15,12 +16,20 @@ const RETRY_MS: u64 = 60_000;
 /// The longest wait between tries: at most 24 a day.
 const RETRY_MAX_MS: u64 = 3_600_000;
 
+/// Changes that never pause put the save off no longer than this many times
+/// its wait, from the first of them: whoever counts on a change being in
+/// flash after a known time (`heatbus_node::baseline::STORED_MS`) may.
+pub const LATEST_WAITS: u64 = 2;
+
 /// The time of the save a change asks for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct Debounce {
     after_ms: u64,
     due_ms: Option<u64>,
+    /// When the save is due at the latest, where a change waits for it that
+    /// came since the last try.
+    latest_ms: Option<u64>,
     /// The saves that failed since one succeeded, up to
     /// [`Debounce::MOST_FAILURES`].
     failures: u32,
@@ -32,13 +41,14 @@ impl Debounce {
 
     /// Save `after_ms` after the last change.
     pub const fn new(after_ms: u64) -> Debounce {
-        Debounce { after_ms, due_ms: None, failures: 0 }
+        Debounce { after_ms, due_ms: None, latest_ms: None, failures: 0 }
     }
 
     /// Something to save changed at `now_ms`: the save waits `after_ms`
-    /// from now.
-    pub const fn changed(&mut self, now_ms: u64) {
-        self.due_ms = Some(now_ms.saturating_add(self.after_ms));
+    /// from now, within [`LATEST_WAITS`] of the first change.
+    pub fn changed(&mut self, now_ms: u64) {
+        let latest = *self.latest_ms.get_or_insert_with(|| now_ms.saturating_add(LATEST_WAITS * self.after_ms));
+        self.due_ms = Some(now_ms.saturating_add(self.after_ms).min(latest));
     }
 
     /// When the save is due, if a change waits for it: the platform's
@@ -67,7 +77,7 @@ impl Debounce {
     pub fn take_due(&mut self, now_ms: u64) -> bool {
         let due = self.due_ms.is_some_and(|at| now_ms >= at);
         if due {
-            self.due_ms = None;
+            (self.due_ms, self.latest_ms) = (None, None);
         }
         due
     }
@@ -75,6 +85,7 @@ impl Debounce {
     /// Whether a change waits for its save, due yet or not: for a platform
     /// about to restart, which would lose it.
     pub const fn take_waiting(&mut self) -> bool {
+        self.latest_ms = None;
         self.due_ms.take().is_some()
     }
 }
@@ -102,6 +113,22 @@ mod tests {
         assert!(!d.take_due(7_999) && d.due() == Some(8_000));
         assert!(d.take_due(8_000));
         assert!(!d.take_due(9_000) && d.due().is_none(), "once");
+    }
+
+    /// Review, 28.12.2026: changes less than the wait apart put the save off
+    /// for as long as they came.
+    #[test]
+    fn changes_that_never_pause_are_saved_all_the_same() {
+        let mut d = Debounce::new(2_000);
+        let mut saves = Vec::new();
+        for now in (0..20_000).step_by(500) {
+            if d.take_due(now) {
+                saves.push(now);
+                d.saved();
+            }
+            d.changed(now);
+        }
+        assert_eq!(saves, [4_000, 8_000, 12_000, 16_000]);
     }
 
     #[test]

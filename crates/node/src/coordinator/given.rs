@@ -16,6 +16,7 @@
 use crate::baseline::STORED_MS;
 use crate::hold::Passing;
 use crate::owed::Owed;
+#[cfg(doc)]
 use crate::poll::child::ChildPoller;
 
 /// How long a child has to store what it took, s: as long as a room unit is
@@ -34,20 +35,29 @@ const REMEMBERED_S: i32 = 60;
 pub(super) struct Given {
     passing: Option<Passing>,
     levels: Owed,
-    /// When it last took any, in seconds on this coordinator's clock.
-    at_s: i32,
+    /// When it took the first of these, and the last, in seconds on this
+    /// coordinator's clock: a restart may show only after a later take.
+    first_s: i32,
+    last_s: i32,
 }
 
 impl Given {
     /// Nothing.
-    pub(super) const NONE: Given = Given { passing: None, levels: Owed::NONE, at_s: 0 };
+    pub(super) const NONE: Given = Given { passing: None, levels: Owed::NONE, first_s: 0, last_s: 0 };
 
     /// The child took `levels` and, where there is one, `passing`, at
     /// `uptime_s` on this coordinator's clock.
     pub(super) fn took(&mut self, levels: Owed, passing: Option<Passing>, uptime_s: u32) {
+        if !levels.any() && passing.is_none() {
+            return;
+        }
+        let now_s = i32::try_from(uptime_s).unwrap_or(i32::MAX);
+        if !self.any() {
+            self.first_s = now_s;
+        }
+        self.last_s = now_s;
         self.levels = self.levels.union(levels);
         self.passing = passing.or(self.passing);
-        self.at_s = i32::try_from(uptime_s).unwrap_or(i32::MAX);
     }
 
     /// Whether anything is remembered.
@@ -55,22 +65,58 @@ impl Given {
         self.passing.is_some() || self.levels.any()
     }
 
-    /// What `child` lost of it by a restart, seen at `uptime_s`: the levels,
+    /// What the child, which started at `started_s`
+    /// ([`ChildPoller::started_s`]), lost of it by a restart, at `uptime_s`: the levels,
     /// and the hold or its end. It is then forgotten here, as it is once the
     /// child had time to store it.
-    pub(super) fn lost(&mut self, child: &ChildPoller, uptime_s: u32) -> Option<(Owed, Option<Passing>)> {
+    pub(super) fn lost(&mut self, started_s: Option<i32>, uptime_s: u32) -> Option<(Owed, Option<Passing>)> {
         if !self.any() {
             return None;
         }
-        let since = self.at_s - NOTED_S..=self.at_s.saturating_add(STORED_S);
-        if child.started_s().is_some_and(|start| since.contains(&start)) {
+        let since = self.first_s - NOTED_S..=self.last_s.saturating_add(STORED_S);
+        if started_s.is_some_and(|start| since.contains(&start)) {
             let lost = (self.levels, self.passing);
             *self = Given::NONE;
             return Some(lost);
         }
-        if i32::try_from(uptime_s).unwrap_or(i32::MAX).saturating_sub(self.at_s) > REMEMBERED_S {
+        if i32::try_from(uptime_s).unwrap_or(i32::MAX).saturating_sub(self.last_s) > REMEMBERED_S {
             *self = Given::NONE;
         }
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use heatbus_control::levels::Level;
+
+    use super::*;
+
+    fn levels(numbers: &[u8]) -> Owed {
+        let mut owed = Owed::NONE;
+        for &n in numbers {
+            owed.mark(Level::new(n).unwrap());
+        }
+        owed
+    }
+
+    /// Review, 28.12.2026: a later take, or one of nothing, moved the time of
+    /// all, and what was taken before a restart seen only after it was lost.
+    #[test]
+    fn a_restart_seen_after_a_later_take_still_loses_what_was_taken_before_it() {
+        let mut given = Given::NONE;
+        given.took(levels(&[0]), None, 100);
+        assert_eq!(given.lost(Some(20), 101), None, "it has not restarted");
+        given.took(levels(&[2]), Some(Passing::End), 105);
+        given.took(Owed::NONE, None, 112);
+        assert_eq!(given.lost(Some(101), 113), Some((levels(&[0, 2]), Some(Passing::End))));
+        assert_eq!(given.lost(Some(101), 114), None, "once");
+        // Started once it had time to store the last: nothing is lost.
+        given.took(levels(&[0]), None, 200);
+        given.took(Owed::NONE, None, 209);
+        assert_eq!(given.lost(Some(211), 212), None);
+        // Nor is anything remembered for ever.
+        assert_eq!(given.lost(Some(211), 261), None);
+        assert!(!given.any());
     }
 }

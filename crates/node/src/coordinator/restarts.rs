@@ -12,6 +12,7 @@ use super::{Coordinator, LEVEL_1, WEEK};
 use crate::baseline::ZoneCommand;
 use crate::changed::By;
 use crate::config::{Config, Zone};
+use crate::hold::{Hold, Passing};
 
 /// Tuesday 15.12.2026, 12:00 CET, in seconds since 2000 UTC.
 const NOON: u32 = 0x32B3_DA30;
@@ -401,4 +402,20 @@ fn the_end_of_a_hold_not_yet_on_the_unit_outlives_a_restart_of_its_coordinator()
     restart_child(&mut t, &stored, 3_000);
     t.run(30_000);
     assert_eq!((held(&t), t.k[1].config().zones[0].hold, t.k[1].config().zones[0].passing), (None, None, None));
+}
+
+/// Review, 28.12.2026: a hold whose end passed while it waited at its unit's
+/// own coordinator, as for a unit in safe mode, was ended there again and
+/// again, and with it every hold begun at the wall.
+#[test]
+fn a_hold_whose_end_passed_at_its_units_coordinator_is_done_with() {
+    let mut t = tree(0);
+    let mut stored = stored_and_read(t.k[1].config());
+    stored.zones[0].passing = Some(Passing::Hold(Hold { value: DeciCelsius(160), end_utc_s: NOON + 5 }));
+    restart_child(&mut t, &stored, 1_500);
+    t.run(30_000);
+    assert_eq!(t.k[1].config().zones[0].passing, None);
+    t.unit.apply_local_hold(DeciCelsius(210), 2 * HOUR);
+    t.run(30_000);
+    assert_eq!(held(&t).map(|(value, _)| value), Some(210));
 }

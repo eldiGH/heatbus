@@ -760,7 +760,7 @@ impl Coordinator {
                 *given = Given::NONE;
                 continue;
             };
-            let Some((levels, passing)) = given.lost(child, self.uptime_s) else { continue };
+            let Some((levels, passing)) = given.lost(child.started_s(), self.uptime_s) else { continue };
             zone.owed = zone.owed.union(levels);
             if zone.passing.is_none() && passing.is_some() {
                 zone.passing = passing;
@@ -796,6 +796,11 @@ impl Coordinator {
                 continue;
             }
             let Some(command) = passing.command(utc_s) else { continue };
+            if command == ZoneCommand::EndHold && passing != Passing::End {
+                // Its end passed as it waited: what is asked now is that end.
+                self.config.zones[k].passing = Some(Passing::End);
+                self.changes = self.changes.union(Changes::of_zone(k));
+            }
             // A `set` that waits goes first: the hold after it.
             let still =
                 |waiting: ZoneCommand| matches!(waiting, ZoneCommand::Set(_)) || Passing::still(waiting, command);
