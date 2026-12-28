@@ -178,6 +178,8 @@ A coordinator saves two seconds after the last change, and answers its parent at
 
 Tested on the host through the wire (`coordinator::restarts`), and in houses at random (`coordinator::lossy`, `every_change_stands_though_the_coordinators_restart_on_such_lines`): a coordinator loses its power every 20 s at any moment, is away for 0.2 to 4 s and has only what it saved, with none, 5 % or 15 % of the frames lost. 24 houses run with `cargo test`; `HEATBUS_HOUSES=3000 cargo test --release -p heatbus-node every_change_stands_though` ran 400 hours of them in 22 s, with every change in place.
 
+**On the bench (28.12.2026, releases 0.267 and 0.268;** a root, a coordinator below it, a room unit below that**):** the power cut was a reset through the board's probe, which saves nothing. A press of the unit's bench knob with the child reset within a second: on 0.267 the unit was back at 20.0 °C, on 0.268 the 20.5 °C stood on the unit and at the root. A hold ended from the root, which the tool called ended, the child reset at once: on 0.267 it ran again, on 0.268 it stayed ended. A hold of ten minutes asked while the child was deaf and the root then reset: gone on 0.267; on 0.268 it was on the unit once the child heard again, its end within the 30 s allowed. Core 0's stack had 9,704 of 31,068 B never used on the child, some 3,400 less than before, as every zone's state grew.
+
 ## What a parent still owes below (built 27.12.2026)
 
 A parent tells its own change of a level from its child's by what both last agreed on, which it knew in RAM alone. Three ways it lost a change, each shown by a test before the fix:
