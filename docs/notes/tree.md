@@ -101,7 +101,7 @@ Open: a name stays with the path when a coordinator is moved to another port (th
 - **The clock could be kept out for good** ([`clock.md`](clock.md)).
 - **A poller read the hot block again and again** where a zone had changed below and a job or a page waited, until its coordinator advanced. In the firmware it advances at once, so there it was a request or two; in node-sim's house, which answered in no time, it never ended (20.12.2026).
 
-On the bench (28.12.2026, release 0.266, a root, a child, one room unit below it): the rollout as before, the copies 2 to 4 s old, a zone's setting on the child within a second. What was wrong needs a house of many units, or temperatures that move, and the bench's one unit has no sensors, so it was seen on the host only.
+On the bench (28.12.2026, release 0.266, a root, a child, one room unit below it): the rollout as before, the copies 2 to 4 s old, a zone's setting on the child within a second. What was wrong needs a house of many units, or temperatures that move, and the bench's one unit has no sensors, so it was seen on the host only. With the review's fixes (0.267, the same day) the child, restarted five times from the root, cost it one failed poll each time, the hot block's while it started, and no more.
 
 Open: a device whose window is lost twice waits for the next sweep, so at one frame in twenty lost the oldest copy of 48 is about twice as old.
 
