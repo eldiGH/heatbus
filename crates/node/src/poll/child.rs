@@ -1443,8 +1443,11 @@ impl ChildPoller {
         }
         let rollout = [word(HOT_PAUSE), word(HOT_PAUSE + 1), word(HOT_PAUSE + 2)];
         // Neither what it held nor what was sent last, whose reply may have
-        // been lost: it keeps them in RAM, so it restarted.
-        if rollout != self.hot_rollout && rollout != self.sent_rollout {
+        // been lost: it keeps them in RAM, so it restarted. A counter where
+        // it had none is one it took from its own child, no restart.
+        let [pause, retry, go] = self.hot_rollout;
+        let held = [pause, if retry == 0 { rollout[1] } else { retry }, go];
+        if rollout != held && rollout != self.sent_rollout {
             self.rollout_restarts = self.rollout_restarts.wrapping_add(1);
         }
         self.hot_rollout = rollout;
@@ -1639,7 +1642,9 @@ impl ChildPoller {
     }
 
     /// How many times the child restarted, as far as it lost the rollout's
-    /// registers with it; wraps.
+    /// registers with it; wraps. One too many where the replies to a write
+    /// and the request of the next were both lost: its parent's halt then
+    /// waits for a retry.
     pub const fn rollout_restarts(&self) -> u16 {
         self.rollout_restarts
     }
@@ -2661,6 +2666,25 @@ pub(crate) mod tests {
         let (mut child, mut k2, ports) = online();
         run(&mut child, &mut k2, &ports, (2_500, 30_000), |r| r == Request::Own);
         assert!(child.is_stale(), "read whole once, and no more");
+    }
+
+    /// Review, 28.12.2026: a child that takes its own child's counter was
+    /// taken for one that restarted, so its halt no longer ended by itself.
+    #[test]
+    fn a_child_that_only_takes_a_counter_did_not_restart() {
+        let (mut child, mut k2, ports) = online();
+        child.want_rollout(true, 0, 0x0102);
+        run(&mut child, &mut k2, &ports, (2_500, 5_000), |_| false);
+        assert!(k2.rollout_paused());
+        let before = child.rollout_restarts();
+        assert!(k2.take_retry(3));
+        run(&mut child, &mut k2, &ports, (5_000, 8_000), |_| false);
+        assert_eq!((child.rollout_retry(), child.rollout_restarts()), (3, before));
+        // It restarts, and has a counter again before it is read.
+        let mut k2 = Coordinator::new(&BOARD, mapped());
+        assert!(k2.take_retry(3));
+        run(&mut child, &mut k2, &ports, (8_000, 11_000), |_| false);
+        assert_ne!(child.rollout_restarts(), before, "its pause is gone");
     }
 
     #[test]

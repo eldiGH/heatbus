@@ -290,7 +290,7 @@ test('a transfer that broke off says that it is sent again, not that the device 
   assert.deepEqual(of(h, '1'), { kind: 'cut_off' });
   assert.equal(
     standingWords(of(h, '1'), '0.2'),
-    'Stopped answering while it was sent 0.2: it is sent the rest by itself once it answers steadily again',
+    'Stopped answering while it was sent 0.2: it is sent the rest by itself, at most ten minutes after it answers again',
   );
   assert.equal(overview(h).phase, 'rolling', 'another device is still sent it');
   assert.deepEqual(updateTroubles(h), [], 'the silent device is in the list itself');
@@ -298,7 +298,7 @@ test('a transfer that broke off says that it is sent again, not that the device 
   assert.equal(overview(alone).phase, 'waiting');
   assert.equal(
     phaseWords(overview(alone)),
-    'The room unit on port 1 stopped answering while being sent 0.2, and gets the rest once it answers steadily again.',
+    'The room unit on port 1 stopped answering while being sent 0.2, and gets the rest by itself, at most ten minutes after it answers again.',
   );
 });
 
