@@ -54,7 +54,7 @@ What follows, and why so:
 - **A restart believes it again for an hour,** or a day: nothing of this is stored.
 - **The log says it** ("SHT4x is not believed: …"), and every 10 s a line with what each thermometer reads, raw.
 
-**Tested on the host only:** the bench's sensors are on the AMOLED unit, which was off. Open: what the three read beside each other on a unit that has run for an hour, on the breadboard and in the case (B9), which decides whether 3 °C is right; whether the SCD41's own correction is to be set for its mode; a wrong humidity alone.
+**Tested on the host only:** the bench's sensors are on the AMOLED unit, which was off. Release 0.259 (28.12.2026) ran on both coordinators and the Pico 2 unit 2 min 41 s after the PC began, no problems, and that unit, with no sensors, raises nothing. Open: what the three read beside each other on a unit that has run for an hour, on the breadboard and in the case (B9), which decides whether 3 °C is right; whether the SCD41's own correction is to be set for its mode; a wrong humidity alone.
 
 ## The case and the ring
 
