@@ -11,8 +11,10 @@ use crate::poll::child::ChildPoller;
 use crate::poll::tests::bench;
 use crate::poll::{Failure, REPLY_TIMEOUT_MS};
 use crate::room_unit::{Readings, RoomUnit};
+use crate::update::rollout::View;
 use heatbus_protocol::rtu::MAX_ADU;
 use heatbus_protocol::units::DeciCelsius;
+use heatbus_registers::enums::RolloutState;
 use std::format;
 use std::string::String;
 use std::vec;
@@ -306,6 +308,21 @@ impl House {
         let ages = self.paths.iter().map(|&path| tree::at(&self.nodes[0].ports, path)?.age_ms(now));
         ages.collect::<Option<Vec<_>>>()?.into_iter().max()
     }
+
+    /// The own block of the coordinator below the root, as the root holds it.
+    fn own(&self) -> &[u16] {
+        let Port::Coordinator(child) = &self.nodes[0].ports[0] else { unreachable!() };
+        child.own().unwrap()
+    }
+
+    /// How long until that block is as `wanted`, ms, 20 s at the most.
+    fn until_own(&mut self, wanted: impl Fn(&[u16]) -> bool) -> u64 {
+        let from = self.now;
+        while !wanted(self.own()) && self.now < from + 20_000 {
+            self.step();
+        }
+        self.now - from
+    }
 }
 
 impl House {
@@ -490,6 +507,37 @@ fn the_clock_goes_down_whatever_part_of_the_second_it_ticks_in() {
                 h.run(50);
             }
             h.run(1_000);
+        }
+    }
+}
+
+/// Review, 28.12.2026: with the zone state read in every cycle, what the
+/// child's own block had to show waited for the next sweep.
+#[test]
+fn what_changes_on_the_child_itself_shows_soon_whatever_moves() {
+    for shape in [(3, 0, 0), (8, 0, 0)] {
+        let mut h = House::new(1, shape);
+        h.settle();
+        h.drift = 1_000;
+        h.run(30_000);
+        for i in 1..=20 {
+            // Its configuration, then how far an image it sends has come,
+            // which it shows as it does what its channels do.
+            let length = 100 + i;
+            let setting = BoardSetting::of(Path::HERE, co::MIN_OPEN_LENGTH.addr, length).unwrap();
+            let Node { k: k2, ports, .. } = &mut h.nodes[1];
+            k2.board_command(ports, setting, 0).unwrap();
+            let took = h.until_own(|own| own[usize::from(co::OWN_MIN_OPEN_LENGTH.addr)] == length);
+            assert!(took < 2_500, "{shape:?}: its configuration after {took} ms");
+            // The sweep that comes with it ends.
+            h.run(5_370);
+            let progress = |own: &[u16]| own[usize::from(co::ROLLOUTS_PROGRESS_1_4.addr)..][..2].to_vec();
+            let before = progress(h.own());
+            let sending = View { state: RolloutState::Sending, progress_pct: Some(2 * i), ..View::NONE };
+            h.nodes[1].k.set_rollout(1, sending);
+            let took = h.until_own(|own| progress(own) != before);
+            assert!(took < 2_500, "{shape:?}: its image's progress after {took} ms");
+            h.run(1_370);
         }
     }
 }

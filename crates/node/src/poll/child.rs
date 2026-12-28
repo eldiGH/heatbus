@@ -740,6 +740,9 @@ pub struct ChildPoller {
     /// When the next clock write is to start, the platform's ms; only while
     /// the child is identified.
     clock_at: Option<u64>,
+    /// The parent's clock jumped since its last write was sent, which
+    /// carried the time before.
+    clock_jumped: bool,
     /// Setpoint commands to pass on, by zone.
     commands: [Option<ZoneCommand>; ZONES],
     /// Settings of boards' own to pass on, each board's path from the child;
@@ -856,6 +859,7 @@ impl ChildPoller {
             clock: None,
             clock_synced_ms: None,
             clock_at: None,
+            clock_jumped: false,
             commands: [None; ZONES],
             boards: board::Queue::NONE,
             sent_board: None,
@@ -993,7 +997,7 @@ impl ChildPoller {
                 // The second the write lands on, as the parent counts it.
                 let lands_ms = self.clock.and_then(|clock| clock.utc_ms(now_ms)).unwrap_or(0) + CLOCK_LEAD_MS;
                 let second = u32::try_from(lands_ms / 1_000).unwrap_or(na::U32);
-                self.clock_at = None;
+                (self.clock_at, self.clock_jumped) = (None, false);
                 let [a, b, c, d] = second.to_be_bytes();
                 let words = [u16::from_be_bytes([a, b]), u16::from_be_bytes([c, d])];
                 master::write_multiple(self.unit, co::UTC_TIME.addr, &words, out)
@@ -1283,7 +1287,7 @@ impl ChildPoller {
         }
         if request == Request::Clock {
             // Not again before the next sync.
-            self.clock_synced_ms = Some(now_ms);
+            self.clock_answered(now_ms);
             self.step = Step::Wait;
             return Event::ChildRefused { kept: Kept::Clock, code };
         }
@@ -1617,7 +1621,7 @@ impl ChildPoller {
             Request::Status(i) | Request::Window(i) => self.next_device(i + 1, now_ms),
             Request::Clock => {
                 bump(&mut self.link.counters.writes);
-                self.clock_synced_ms = Some(now_ms);
+                self.clock_answered(now_ms);
                 self.resume_sweep(now_ms)
             }
             Request::Command(k) => {
@@ -1628,9 +1632,11 @@ impl ChildPoller {
             }
             Request::Board => {
                 bump(&mut self.link.counters.writes);
+                let restarts = self.restarts_child();
                 self.board_done();
                 self.written_since_hot |= down_pending::BOARD;
-                self.resume_sweep(now_ms)
+                // A child that restarts now would miss what came next.
+                if restarts { Step::Wait } else { self.resume_sweep(now_ms) }
             }
             // The coordinator says first what to read of what it found.
             Request::Look if self.touched != 0 => Step::Wait,
@@ -1899,9 +1905,16 @@ impl ChildPoller {
         };
         let before = self.clock.and_then(|before| before.utc_ms(now_ms));
         if before.is_none_or(|before| before.abs_diff(utc_ms) > CLOCK_JUMP_MS) {
-            self.clock_synced_ms = None;
+            (self.clock_synced_ms, self.clock_jumped) = (None, true);
         }
         self.clock = Some(*clock);
+        self.schedule_clock(now_ms);
+    }
+
+    /// The child answered the clock's write: the next is due with the next
+    /// sync, or at once where the clock jumped while this one was on its way.
+    fn clock_answered(&mut self, now_ms: u64) {
+        self.clock_synced_ms = (!self.clock_jumped).then_some(now_ms);
         self.schedule_clock(now_ms);
     }
 
@@ -2115,10 +2128,11 @@ impl ChildPoller {
     /// The zone state, if its version moved, else a zone's page or job,
     /// else the sweep if it is due. The zone state takes more than half a
     /// cycle, and in a big house some zone's temperature moves each second:
-    /// while a sweep is under way it is read every other cycle.
+    /// while a sweep, or a read of the child's own block, is under way or
+    /// due, it is read every other cycle.
     fn zone_state_or_sweep(&mut self, now_ms: u64) -> Step {
         let moved = self.zone_state_version != Some(self.hot_zone_state_version);
-        let sweeping = self.sweep_next.is_some() || now_ms >= self.next_sweep_ms;
+        let sweeping = self.sweep_next.is_some() || now_ms >= self.next_sweep_ms || self.refresh || self.own_due;
         self.zones_last = moved && !(self.zones_last && sweeping);
         if self.zones_last { Step::Send(Request::ZoneState(0)) } else { self.zone_or_sweep(now_ms) }
     }
@@ -2906,5 +2920,58 @@ pub(crate) mod tests {
         let at = |wanted: Request| sent.iter().find(|&&(_, request)| request == wanted).map(|&(at, _)| at);
         let seen = at(Request::Own).expect("its own block, read every few seconds, shows it restarted");
         assert!(at(Request::Valves).is_some_and(|at| at > seen && at - seen <= CYCLE_MS + 100), "{sent:?}");
+    }
+
+    /// Review, 28.12.2026: the sweep went on, to a board that was restarting.
+    #[test]
+    fn a_child_told_to_restart_is_asked_nothing_more_in_that_cycle() {
+        let mut swept = 0;
+        for offset in (0..1_000).step_by(20) {
+            let (mut child, mut k2, ports) = online();
+            let one = child.devices[0];
+            child.count = 55;
+            child.devices[..55].fill(one);
+            child.next_sweep_ms = 3_000;
+            let from = 5_000 + offset;
+            run(&mut child, &mut k2, &ports, (2_500, from), |_| false);
+            swept += u32::from(child.sweep_next.is_some());
+            assert!(child.set_board(BoardSetting::restart(Path::HERE)));
+            let sent = run(&mut child, &mut k2, &ports, (from, from + 2_500), |_| false);
+            let after = sent.iter().map(|&(_, request)| request).skip_while(|&request| request != Request::Board);
+            let cycle: Vec<_> = after.skip(1).take_while(|&request| request != Request::Hot).collect();
+            assert!(cycle.iter().all(|&request| request == Request::Look), "at {offset} ms: {cycle:?}");
+        }
+        assert!(swept > 15, "a sweep is under way: {swept}");
+    }
+
+    /// Review, 28.12.2026: the reply to a write that carried the time before
+    /// the jump counted as the new time's, for the next ten minutes.
+    #[test]
+    fn a_clock_that_jumps_while_its_write_is_on_the_wire_is_written_again_and_no_other_is() {
+        for jump_ms in [0, 86_400_000] {
+            let (mut child, mut k2, ports) = online();
+            let mut clock = Clock::NEW;
+            clock.set_ms(2_500, 1_790_000_000_000);
+            child.want_clock(&clock, 2_500);
+            let (mut now, mut req) = (2_500, [0u8; MAX_ADU]);
+            let reply = loop {
+                now = now.max(child.due_ms());
+                let Some((request, n)) = child.request(now, &mut req) else { continue };
+                let reply = bus(&mut k2.bank(&ports, now), &req[..n]);
+                if request == Request::Clock {
+                    break reply;
+                }
+                now += 30;
+                child.reply(now, Ok(adu(&reply)));
+            };
+            let utc_ms = clock.utc_ms(now + 10).unwrap() + jump_ms;
+            clock.set_ms(now + 10, utc_ms);
+            child.want_clock(&clock, now + 10);
+            now += 26;
+            child.reply(now, Ok(adu(&reply)));
+            let sent = run(&mut child, &mut k2, &ports, (now, now + 5_000), |_| false);
+            let clocks = sent.iter().filter(|&&(_, request)| request == Request::Clock).count();
+            assert_eq!(clocks, usize::from(jump_ms > 0), "after a jump of {jump_ms} ms");
+        }
     }
 }
