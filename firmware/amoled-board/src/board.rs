@@ -22,7 +22,8 @@
 //! released once its interrupts are off.
 //!
 //! Contract: [`detect`] once the bus exists, then on the 1.75" board
-//! [`quiet`] before the ring is read. Neither waits on a bus held low.
+//! [`log_power`], and [`quiet`] before the ring is read. None waits on a bus
+//! held low.
 
 use defmt::{info, warn};
 use embassy_rp::i2c::{AbortReason, Error};
@@ -39,6 +40,25 @@ const AXP2101_ID: u8 = 0x4a;
 /// from here (a 1 written clears a flag).
 const AXP2101_INTEN: u8 = 0x40;
 const AXP2101_INTSTS: u8 = 0x48;
+/// Why it last powered on, a bit a cause, and why it last powered off,
+/// which it keeps until it loses its own supply (datasheet V1.4, REG 20 and
+/// 21).
+const AXP2101_ON_CAUSE: u8 = 0x20;
+const AXP2101_OFF_CAUSE: u8 = 0x21;
+/// [`AXP2101_ON_CAUSE`]'s bits, from bit 0.
+const ON_CAUSES: [&str; 6] =
+    ["the button", "its interrupt pin", "USB plugged in", "the battery charged", "a battery put in", "its enable pin"];
+/// [`AXP2101_OFF_CAUSE`]'s bits, from bit 0.
+const OFF_CAUSES: [&str; 8] = [
+    "the button held",
+    "software",
+    "its enable pin",
+    "its input too low",
+    "USB's voltage too high",
+    "a rail 15 % too low (a short, an overload, or a weak supply)",
+    "a rail too high",
+    "its own heat",
+];
 /// The PCF85063 RTC's address, and its `Control_2` register: 0x07 enables no
 /// interrupt and stops CLKOUT.
 const PCF85063: u8 = 0x51;
@@ -92,6 +112,37 @@ pub async fn detect(bus: &Bus) -> Option<Board> {
             return None;
         }
     })
+}
+
+/// Logs why the 1.75" board's AXP2101 last powered on and off: it switches
+/// every rail off for a fault, 3V3 on the header included, and stays off
+/// until its button is pressed, which looks like a dead board (bench,
+/// 23.12.2026). Gives up after [`QUIET`], on a bus held low.
+pub async fn log_power(bus: &Bus) {
+    let read = async {
+        cause(bus, "on", AXP2101_ON_CAUSE, &ON_CAUSES).await;
+        cause(bus, "off", AXP2101_OFF_CAUSE, &OFF_CAUSES).await;
+    };
+    if with_timeout(QUIET, read).await.is_err() {
+        warn!("I2C1 does not finish a transaction: why the board last powered off is not known");
+    }
+}
+
+/// Logs each of `causes` whose bit is set in the AXP2101's register `reg`.
+async fn cause(bus: &Bus, way: &str, reg: u8, causes: &[&str]) {
+    let mut bits = [0u8; 1];
+    if let Err(e) = bus.lock().await.write_read_async(AXP2101, [reg], &mut bits).await {
+        warn!("why the board last powered {=str}: {}", way, e);
+        return;
+    }
+    if bits[0] == 0 {
+        info!("the board last powered {=str}: no cause kept", way);
+    }
+    for (bit, what) in causes.iter().enumerate() {
+        if bits[0] & (1 << bit) != 0 {
+            info!("the board last powered {=str} by {=str}", way, *what);
+        }
+    }
 }
 
 /// Switches the 1.75" board's AXP2101 and RTC interrupts off and clears

@@ -234,6 +234,7 @@ async fn main_task(spawner: Spawner) {
             sensors: sensors::Wired::Board(bus),
         },
         Board::Amoled175 => {
+            board::log_power(bus).await;
             board::quiet(bus).await;
             let mut i2c0 = p.I2C0;
             let (mut pin28, mut pin29) = (p.PIN_28, p.PIN_29);
