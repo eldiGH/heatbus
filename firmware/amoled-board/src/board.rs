@@ -117,13 +117,14 @@ pub async fn detect(bus: &Bus) -> Option<Board> {
 /// Logs why the 1.75" board's AXP2101 last powered on and off: it switches
 /// every rail off for a fault, 3V3 on the header included, and stays off
 /// until its button is pressed, which looks like a dead board (bench,
-/// 23.12.2026). Gives up after [`QUIET`], on a bus held low.
+/// 23.12.2026). Its two reads take under 1 ms each; gives up after
+/// [`TRANSACTION`], on a bus held low.
 pub async fn log_power(bus: &Bus) {
     let read = async {
         cause(bus, "on", AXP2101_ON_CAUSE, &ON_CAUSES).await;
         cause(bus, "off", AXP2101_OFF_CAUSE, &OFF_CAUSES).await;
     };
-    if with_timeout(QUIET, read).await.is_err() {
+    if with_timeout(TRANSACTION, read).await.is_err() {
         warn!("I2C1 does not finish a transaction: why the board last powered off is not known");
     }
 }
