@@ -337,3 +337,5 @@ A long run, 2026-12-11/12, the struck-through build. 16.7 h were logged, from Fr
 The edit timeout, 2026-12-14 (owner: 8 s after turning was too long; then 5 s still a tad). ADJUST, DURATION and TIMER then ended 4 s after the last input, and since 2026-12-15 (owner) 3 s. From the console, four detents and then nothing: the last detent at 4.88 s, applied and back to home at 8.88 s, dark 10 s later.
 
 A finger on the glass, 17.12.2026, the unit on a coordinator: the ring turned, a finger put down about 2 s later and held until the screen closed: the setpoint stayed as it was, three times of three. Before, the 3 s timeout applied the new value under the finger.
+
+The ring beside the sensors, 30.12.2026 (owner, by hand; the EC11 on a microSD sniffer in the 1.75" board's card slot, the sensors on its header; a build of the branch `ring-card-slot` as 0.272): all five sensors found within 1.3 s of start, "ring: A true B true", clockwise warmer, every click registered; 247 detents both ways in the log while the sensors measured, with no warning in it (check 37).
