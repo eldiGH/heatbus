@@ -12,7 +12,7 @@ and the room unit's interface:
 - the room unit's register model (`heatbus_node::room_unit`);
 - the room unit's sensors (`heatbus-sensors`), those wired to the board's I²C: what they measure replaces the simulated readings (wiring below);
 - the executor every firmware runs (`heatbus_rp::executor`), under which core 0 sleeps while its tasks wait; every 10 s the log gives the die's temperature and how many times core 0 woke (`src/die.rs`), so that the heat the board adds can be compared with the room's air;
-- the ring: an EC11 on the board's UART connector, J10, decoded by `heatbus_node::room_unit::knob`, read on its own executor in a software interrupt so that drawing never delays it. Each click is a detent, 20 to the turn, clockwise warmer. A turn while the screen is dark wakes it straight into ADJUST, the first click showing the setpoint as it is; a tap wakes it to home (owner, 2026-12-11). With a real ring, a drag on the glass is a swipe or nothing (`gesture::Ring::Knob`); keys typed into the log's serial port also turn it (below);
+- the ring: an EC11 in the 1.75" board's microSD slot or on the 1.43" board's UART connector, J10 (wiring below), decoded by `heatbus_node::room_unit::knob`, read on its own executor in a software interrupt so that drawing never delays it. Each click is a detent, 20 to the turn, clockwise warmer. A turn while the screen is dark wakes it straight into ADJUST, the first click showing the setpoint as it is; a tap wakes it to home (owner, 2026-12-11). With a real ring, a drag on the glass is a swipe or nothing (`gesture::Ring::Knob`); keys typed into the log's serial port also turn it (below);
 - the interaction state machine of §9.5 (`interaction`): IDLE; DISPLAY with its pages (home, humidity, CO₂, air, pressure); ADJUST; DURATION; TIMER for a running hold; with their timeouts;
 - the screens (`heatbus-display`), drawn into a 4-bit frame (§7.1), with the clock at the top and the date below it on home. Each screen is a list of what it draws (`scene`), and a change is drawn and sent only where the new list differs from the one on the panel. Both cores draw, every other row each (`src/painter.rs`): core 1 into a frame of its own, whose rows core 0 then copies into its frame;
 - the glass's appearance, which the coordinator chooses (all provisional, protocol 1.1): the language (`language`: Polish or English), whether the clock and the date show (`clock_show`), how they are written (`time_format`, `date_format`, by default as the language writes them), and the accent colour (`accent`: amber, blue, green, rose, violet). The accent is applied as rows go to the panel (`heatbus_display::palette`), so a new one only resends what is lit;
@@ -43,22 +43,32 @@ With the spec's defaults, a tap in ADJUST keeps the change for good (during a ho
 
 ## The 1.75" board
 
-Its only free pins are on its 8-pin 2.54 mm header (H2 on Waveshare's schematic, whose labels give the order below; the wiki gives the GPIOs' functions but not the header's order). Three of them share lines with the board's chips, so the inputs go there and nothing drives a line a chip can pull low; the firmware switches the AXP2101's and the RTC's interrupts off at start, and makes sure the IMU's interrupt pins are high-impedance, as they are from reset (`board::quiet`).
+Its free pins are on its 8-pin 2.54 mm header and in its microSD slot (H2 and SD1 on Waveshare's schematic, whose labels give the header's order below; the wiki gives the GPIOs' functions but not that order). Three of the header's share lines with the board's chips, so the inputs go there and nothing drives a line a chip can pull low; the firmware switches the AXP2101's and the RTC's interrupts off at start, and makes sure the IMU's interrupt pins are high-impedance, as they are from reset (`board::quiet`).
 
-The link takes two of the five GPIOs, so the header carries **the ring or the sensors**, not both: GPIO28 and GPIO29 are I²C0's SDA and SCL. At start the firmware writes an SHT4x's harmless "serial number" command there (`src/sensors.rs`): where one answers, the sensors run on I²C0 and the ring is off; else the ring takes GPIO27 and 29. Moving the wires is all it takes, no other build. The whole unit, with an RS-485 direction pin too, waits for its own board (§7).
+The link takes two of the header's five GPIOs and the sensors two more, GPIO28 and GPIO29 as I²C0's SDA and SCL. The ring goes in the microSD slot, whose four lines nothing else uses, through a breakout shaped as a card with 2.54 mm pins (a "microSD sniffer"), its own card socket empty (30.12.2026; until then the ring or the sensors were on the header, whichever was wired):
+
+| Card's line | GPIO | Bench use |
+|---|---|---|
+| CLK | 18 | the ring, the EC11's A |
+| VSS (GND) | — | the ring's common pin |
+| DAT0 | 20 | the ring, the EC11's B |
+| CMD, DAT3 | 19, 21 | — |
+| VDD (3V3) | — | nothing: keep it from touching its neighbours |
+
+The board pulls each of the four up with 10 kΩ, so the ring needs no resistors, and with nothing in the slot it never turns. DAT1 and DAT2 are not connected. An RS-485 direction pin would find room too, on a spare one (not tried).
 
 | Header pin | Signal | Bench use |
 |---|---|---|
 | 1 | VBUS (5 V while USB is plugged in) | — |
-| 2 | GND | the ring's common pin; the link's ground |
-| 3 | 3V3 | — |
+| 2 | GND | the sensors' and the link's ground |
+| 3 | 3V3 | the sensors' supply |
 | 4 | GPIO26 (TXD1) | the link to the coordinator: to its RX (K1's GP17, port 2) |
 | 5 | GPIO25 (RXD1) | the link to the coordinator: from its TX (K1's GP16) |
-| 6 | GPIO27, the RTC's interrupt | the ring, A (with the sensors: nothing) |
-| 7 | GPIO28, the IMU's INT1 | the sensors' SDA (with the ring: nothing) |
-| 8 | GPIO29, the IMU's INT2 and the AXP2101's IRQ | the ring, B; or the sensors' SCL |
+| 6 | GPIO27, the RTC's interrupt | — |
+| 7 | GPIO28, the IMU's INT1 | the sensors' SDA |
+| 8 | GPIO29, the IMU's INT2 and the AXP2101's IRQ | the sensors' SCL |
 
-The board's own I²C is not on the header; with the ring wired, the unit has no sensors. The sensors on the header (3V3 and GND from pins 3 and 2) run at 100 kHz, as on the Pico 2 room unit, with the board's pull-up on GPIO29, the chip's own, and the breakouts'. Each I²C bus is cleared before its first use (`heatbus_rp::i2c`): a sensor that a reset caught in a read holds SDA low until clocked free, and would otherwise pass the probe for the ring. The touch controller is a CST9217 (0x5a), whose axes the driver turns to the panel's. On the bench (17.12.2026) the board was found, its chips' interrupts went off, touch tapped and swiped through the pages, and the ring set the temperature; a whole screen drew in 10.2 ms and was sent in 21 ms, as on the 1.43" board.
+The board's own I²C is not on the header. The sensors on the header (3V3 and GND from pins 3 and 2) run at 100 kHz, as on the Pico 2 room unit, with the board's pull-up on GPIO29, the chip's own, and the breakouts'. Each I²C bus is cleared before its first use (`heatbus_rp::i2c`): a sensor that a reset caught in a read holds SDA low until clocked free. The touch controller is a CST9217 (0x5a), whose axes the driver turns to the panel's. On the bench (17.12.2026) the board was found, its chips' interrupts went off, touch tapped and swiped through the pages, and the ring set the temperature; a whole screen drew in 10.2 ms and was sent in 21 ms, as on the 1.43" board.
 
 **The link** (`heatbus_rp::room_unit`): on this board the firmware is a Modbus RTU slave on UART1, 9600 8N1, unit 1, wired as plain UART to the coordinator beside it, with no transceivers and their grounds joined: the Pico 2 room unit's own code, which answers from the model and the `update` block, takes `cmd` reboot and the line's speed, and saves the settings between the coordinator's cycles. With a link there is no stand-in coordinator, so the glass warns once the real one has been silent for 10 s. The unit reports `board` = `amoled_175`, and the coordinator sends it the AMOLED image of its release, never the Pico 2 unit's (`firmware/coordinator/README.md`, "A release"); USB is needed only to put it on the partition table, or for a build outside a release. The coordinator finds it on its port 2 by itself while it has heard a parent within 5 minutes (§4.9; for K1 the PC on its upstream port counts), or set the mode from the PC: `heatbus-modbus-cli -d PATH write port_2_mode=room_unit`.
 
@@ -110,7 +120,7 @@ What to expect: the log's bus scan at start lists every address that answers, th
 
 ## The ring: wiring
 
-The EC11 goes on J10, the board's UART connector, with the box's second SH1.0 cable; find its wires by measuring, as for J8. Its two signal pins are read as plain inputs, as nothing on this board uses the UART.
+On the 1.75" board the EC11 goes in the microSD slot (above). On the 1.43" board it goes on J10, the board's UART connector, with the box's second SH1.0 cable; find its wires by measuring, as for J8. Its two signal pins are read as plain inputs, as nothing on this board uses the UART.
 
 | EC11 pin | To |
 |---|---|
@@ -118,7 +128,7 @@ The EC11 goes on J10, the board's UART connector, with the box's second SH1.0 ca
 | A, B, the outer two | RXD (GPIO1) and TXD (GPIO0), A on RXD on the bench |
 | the switch's two pins | nothing: the ring has no press |
 
-A 10 kΩ resistor from each of A and B to 3V3 makes the contacts' edges cleaner than the chip's own pull-ups alone. The decoder ignores contact bounce, so no capacitors are needed. Which contact leads clockwise is the part's: the bench's leads with B, so the firmware hands GPIO0 to the decoder as its A (`src/knob.rs`); for a part that turns the other way, swap the two there. The log's start shows both contacts at rest ("A true B true", open).
+A 10 kΩ resistor from each of A and B to 3V3 makes the contacts' edges cleaner than the chip's own pull-ups alone. The decoder ignores contact bounce, so no capacitors are needed. Which contact leads clockwise is the part's: the bench's leads with B, so the firmware hands B's pin, GPIO0 or GPIO20, to the decoder as its A (`src/main.rs`); for a part that turns the other way, swap its two wires. The log's start shows both contacts at rest ("A true B true", open).
 
 ## Flash, watch the log, drive it
 
@@ -231,7 +241,7 @@ INFO  die: 26.31 °C, core 0 woke 152 times in 10 s
 
 | 35 | Change the setpoint or the language (`g`); restart the board (`picotool reboot -f`, or unplug it) | "settings: record N" at start, and the glass as it was left, before the coordinator writes anything. |
 | 36 | Five crashes within 20 minutes (a build that panics a few seconds after start) | Each start counts one more ("resets counted"); after the fifth the panel stays dark, the unit answers its coordinator, which shows SAFE MODE (`heatbus status`). `picotool load -f` still reaches it. |
-| 37 | Wire the sensors on the header (pins 3, 2, 7, 8), the ring's B off pin 8; start | "header: the sensors on I2C0", the sensors found as on the 1.43" board, no ring. |
+| 37 | Wire the sensors on the header (pins 3, 2, 7, 8) and the ring in the microSD slot; start; turn the ring | The sensors found as on the 1.43" board, "ring: A true B true at start", and a detent a click, clockwise warmer, while the sensors measure. |
 | 38 | Hold I²C1's SDA low (J8's SDA to GND) and start | "I2C1 does not finish a transaction" in the log, no touch, and the unit answers its coordinator: the link does not wait on the bus. |
 
 ## Results

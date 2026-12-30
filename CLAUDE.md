@@ -104,7 +104,7 @@ heatbus/
     │                        #   (`room_unit`: link, settings, updates, safe mode, watchdog), which both room-unit firmwares run
     ├── amoled-board/        # heatbus-amoled-board: Waveshare's RP2350-Touch-AMOLED-1.43 and -1.75: panel, touch, USB log
     ├── display-bench/       # heatbus-display-bench: step 2 bench, panel, touch, frame times (B8)
-    └── room-unit-amoled/    # heatbus-room-unit-amoled: the room unit on the AMOLED board: screens, touch, ring or sensors, the link
+    └── room-unit-amoled/    # heatbus-room-unit-amoled: the room unit on the AMOLED board: screens, touch, ring, sensors, the link
 ```
 
 `heatbus-node` is not in the §12.2 sketch. It exists so the firmware and `node-sim` run the *same* room-unit model: a simulator with its own copy of the register semantics would drift from the device, the problem the spec file exists to prevent. Firmware is a thin I/O shell around it.

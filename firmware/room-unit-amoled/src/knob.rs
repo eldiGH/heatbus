@@ -1,11 +1,14 @@
-//! The ring on the bench: an EC11 on J10, the board's UART connector, its
-//! two pins read as plain inputs (the part's A on GPIO1, RX; its B on GPIO0,
-//! TX; the common to GND), each pulled up. `heatbus_node::room_unit::knob`
-//! turns their changes into detents, which go to the main loop.
+//! The ring on the bench: an EC11, its two pins read as plain inputs, each
+//! pulled up, its common to GND. On the 1.75" board it is in the microSD
+//! slot, through a breakout that fits it (the part's A on GPIO18, the card's
+//! CLK; its B on GPIO20, DAT0), each also pulled up by 10 kΩ on the board;
+//! on the 1.43" board on J10, the UART connector (A on GPIO1, RX; B on
+//! GPIO0, TX). `heatbus_node::room_unit::knob` turns their changes into
+//! detents, which go to the main loop.
 //!
 //! The bench's part closes B first when turned clockwise, the other way
 //! round from the decoder's A and B (bench, 2026-12-11), so the platform
-//! hands GPIO0 to the decoder as its A.
+//! hands GPIO20 or GPIO0 to the decoder as its A.
 //!
 //! The reader runs on its own executor, in a software interrupt above
 //! thread mode, so drawing a frame (up to about 36 ms, in thread mode)

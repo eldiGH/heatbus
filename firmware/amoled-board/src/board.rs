@@ -10,19 +10,21 @@
 //!   (TXD1), 25 (RXD1), 27, 28, 29, three of which the board's chips share:
 //!   GPIO 27 the RTC's interrupt (open drain), 28 the IMU's INT1, 29 the
 //!   IMU's INT2 and the AXP2101's IRQ (open drain, pulled up). The bench
-//!   puts the ring on 27 and 29 and the link to its coordinator on 25/26.
+//!   puts the link to its coordinator on 25/26 and the sensors' I²C0 on
+//!   28/29. The microSD slot carries GPIO 18 (CLK), 19 (CMD), 20 (DAT0) and
+//!   21 (DAT3), each pulled up by 10 kΩ and shared with nothing: the ring on
+//!   18 and 20.
 //!
 //! Both put I²C1 on GPIO 6/7. The 1.75" board's AXP2101 power manager
 //! (0x34) is on it, the 1.43" board has none, so its answer tells them
-//! apart. Its interrupt line and the RTC's are inputs of the bench's ring:
-//! [`quiet`] switches both chips' interrupts off, so neither pulls a contact
-//! low. It also leaves the IMU's two interrupt pins high-impedance (the
+//! apart. [`quiet`] keeps the board's chips off the header's lines: it
+//! switches the AXP2101's and the RTC's interrupts off, both open drain and
+//! so released, and leaves the IMU's two interrupt pins high-impedance (the
 //! QMI8658's reset default, made sure of), so that GPIO 28 and 29 can carry
-//! I²C0 instead of the ring: the AXP2101's IRQ on 29 is open drain, and
-//! released once its interrupts are off.
+//! I²C0 and 27 stays free.
 //!
 //! Contract: [`detect`] once the bus exists, then on the 1.75" board
-//! [`log_power`], and [`quiet`] before the ring is read. None waits on a bus
+//! [`log_power`], and [`quiet`] before the header's I²C0 is used. None waits on a bus
 //! held low.
 
 use defmt::{info, warn};

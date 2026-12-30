@@ -10,14 +10,12 @@
 //! (`firmware/room-unit`) runs them.
 //!
 //! The ring is an EC11 on the 1.43" board's UART connector or the 1.75"
-//! board's header (`knob`). The glass taps, holds and swipes
+//! board's microSD slot, through a breakout that fits it (`knob`). The glass taps, holds and swipes
 //! (`heatbus_node::room_unit::gesture`: a tap presses, a still touch of 2 s
 //! is a long press, a swipe across turns the page), and keys typed into the
 //! log's serial port stand in for both (`console`). The 1.75" board's
-//! header has one GPIO to spare beside the link, so it carries the ring or
-//! the sensors, not both: the sensors where one answers there at start,
-//! else the ring (`sensors`). A sensor not wired reads not available on
-//! a unit with a link, so its coordinator sees it missing; without a link,
+//! header carries the sensors beside the link (`sensors`). A sensor not
+//! wired reads not available on a unit with a link, so its coordinator sees it missing; without a link,
 //! or after the console's `s`, it is simulated, as if the full variant were
 //! fitted, and the room temperature and CO₂ then move from the console. The
 //! chip's own temperature is measured too (`die`). Every I²C bus is cleared
@@ -211,9 +209,9 @@ async fn main_task(spawner: Spawner) {
     spawner.spawn(console::task(console, KEYS.sender()).expect("the console task is spawned once"));
 
     let Pio { mut common, sm0, .. } = Pio::new(p.PIO2, Irqs);
-    // Each board's pins (`heatbus_amoled_board::board`). On the 1.43"
-    // board the decoder's A is the part's B, on GPIO0: the part leads with
-    // B clockwise (`knob`).
+    // Each board's pins (`heatbus_amoled_board::board`). The decoder's A is
+    // the part's B, on GPIO0 or GPIO20: the part leads with B clockwise
+    // (`knob`).
     let mut pins = match board {
         Board::Amoled143 => Pins {
             panel: QspiPins {
@@ -230,20 +228,12 @@ async fn main_task(spawner: Spawner) {
             power: Some(Output::new(p.PIN_19, Level::Low)),
             touch_reset: Output::new(p.PIN_17, Level::High),
             touch_int: Input::new(p.PIN_20, Pull::Up),
-            ring: Some((Input::new(p.PIN_0, Pull::Up), Input::new(p.PIN_1, Pull::Up))),
+            ring: (Input::new(p.PIN_0, Pull::Up), Input::new(p.PIN_1, Pull::Up)),
             sensors: sensors::Wired::Board(bus),
         },
         Board::Amoled175 => {
             board::log_power(bus).await;
             board::quiet(bus).await;
-            let mut i2c0 = p.I2C0;
-            let (mut pin28, mut pin29) = (p.PIN_28, p.PIN_29);
-            let header = sensors::on_header(i2c0.reborrow(), pin29.reborrow(), pin28.reborrow(), Irqs).await;
-            let (ring, sensors) = if header {
-                (None, sensors::Wired::Header(sensors::header(i2c0, pin29, pin28, Irqs)))
-            } else {
-                (Some((Input::new(p.PIN_27, Pull::Up), Input::new(pin29, Pull::Up))), sensors::Wired::None)
-            };
             Pins {
                 panel: QspiPins {
                     sclk: common.make_pio_pin(p.PIN_11),
@@ -259,8 +249,8 @@ async fn main_task(spawner: Spawner) {
                 power: None,
                 touch_reset: Output::new(p.PIN_23, Level::High),
                 touch_int: Input::new(p.PIN_22, Pull::Up),
-                ring,
-                sensors,
+                ring: (Input::new(p.PIN_20, Pull::Up), Input::new(p.PIN_18, Pull::Up)),
+                sensors: sensors::Wired::Header(sensors::header(p.I2C0, p.PIN_29, p.PIN_28, Irqs)),
             }
         }
     };
@@ -270,11 +260,8 @@ async fn main_task(spawner: Spawner) {
     let adc = adc::Adc::new(p.ADC, Irqs, adc::Config::default());
     let die_sensor = adc::Channel::new_temp_sensor(p.ADC_TEMP_SENSOR);
     spawner.spawn(die::task(adc, die_sensor).expect("the die task is spawned once"));
-    if let Some((a, b)) = pins.ring {
-        knob::start(a, b, TURNS.sender());
-    } else {
-        info!("ring: none, as the header carries the sensors");
-    }
+    let (a, b) = pins.ring;
+    knob::start(a, b, TURNS.sender());
 
     let mut panel = Co5300::new(&mut common, sm0, dma::Channel::new(p.DMA_CH0, Irqs), pins.panel, pins.cs);
     light(&mut panel, pins.power.as_mut(), &mut pins.reset).await;
@@ -386,8 +373,9 @@ struct Pins {
     power: Option<Output<'static>>,
     touch_reset: Output<'static>,
     touch_int: Input<'static>,
-    /// The ring's contacts, the decoder's A then B, where they are wired.
-    ring: Option<(Input<'static>, Input<'static>)>,
+    /// The ring's contacts, the decoder's A then B. With no ring wired the
+    /// pull-ups hold both open, and it never turns.
+    ring: (Input<'static>, Input<'static>),
     /// Where the sensors are wired.
     sensors: sensors::Wired,
 }
