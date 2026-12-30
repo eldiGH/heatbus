@@ -24,8 +24,8 @@
 //! I²C0 and 27 stays free.
 //!
 //! Contract: [`detect`] once the bus exists, then on the 1.75" board
-//! [`log_power`], and [`quiet`] before the header's I²C0 is used. None waits on a bus
-//! held low.
+//! [`log_power`], and [`quiet`] before the header's I²C0 is used. None waits
+//! on a bus held low.
 
 use defmt::{info, warn};
 use embassy_rp::i2c::{AbortReason, Error};

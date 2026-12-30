@@ -10,14 +10,14 @@
 //! (`firmware/room-unit`) runs them.
 //!
 //! The ring is an EC11 on the 1.43" board's UART connector or the 1.75"
-//! board's microSD slot, through a breakout that fits it (`knob`). The glass taps, holds and swipes
-//! (`heatbus_node::room_unit::gesture`: a tap presses, a still touch of 2 s
-//! is a long press, a swipe across turns the page), and keys typed into the
-//! log's serial port stand in for both (`console`). The 1.75" board's
-//! header carries the sensors beside the link (`sensors`). A sensor not
-//! wired reads not available on a unit with a link, so its coordinator sees it missing; without a link,
-//! or after the console's `s`, it is simulated, as if the full variant were
-//! fitted, and the room temperature and CO₂ then move from the console. The
+//! board's microSD slot, through a breakout that fits it (`knob`). The glass
+//! taps, holds and swipes (`heatbus_node::room_unit::gesture`: a tap
+//! presses, a still touch of 2 s is a long press, a swipe across turns the
+//! page), and keys typed into the log's serial port stand in for both
+//! (`console`). The 1.75" board's header carries the sensors beside the link
+//! (`sensors`). A sensor not wired reads not available on a unit with a
+//! link, so its coordinator sees it missing; without a link, or after the
+//! console's `s`, it is simulated, as if the full variant were fitted, and the room temperature and CO₂ then move from the console. The
 //! chip's own temperature is measured too (`die`). Every I²C bus is cleared
 //! before its first use (`heatbus_rp::i2c`). The console also writes the policy, the clock and
 //! the glass's appearance through the model, as the coordinator would. On
