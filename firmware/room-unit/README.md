@@ -170,6 +170,18 @@ The firmware with the defmt-rtt fix answered 122 transactions, every reply type,
 
 Every metric passes. The gap is the RX timeout (32 bit-times, 3.3 ms) plus the firmware's t3.5 wait. The release time is the BUSY poll period, 1/8 character, so it ranges up to about 130 µs.
 
+**Since 0.274 (2026-12-31) a task on an interrupt executor sends the replies** (`heatbus_rp::rs485`). Measured again on 2026-12-31, both ends of the 30 m cable at 1 MHz, so each figure to about 1 µs:
+
+| | 9600 baud, polls | 115200 baud, taking a release |
+| --- | --- | --- |
+| Replies, all sent whole | 60 | 406 |
+| Direction high before the first start bit | 13–40 µs | 15–43 µs |
+| Direction low after the last stop bit | 14–88 µs | 2–14 µs |
+| K2 off until the unit is on | 6.3 ms or more | 1.6 ms or more |
+| The unit off until K2 is on | 4.7 ms or more | 1.9 ms or more |
+
+No request went without a reply, the gaps between a reply's characters were under 1 µs, and the two drivers were never on at once.
+
 **Since 2026-12-11 the firmware sleeps when idle.** It runs `heatbus_rp::executor` (`firmware/rp`) instead of embassy's thread executor, which never slept on the RP2350. The measurements above were made before that change. It ran on the bench on 2026-12-14, after B2, answering the coordinator of step 3 at protocol 1.1. Its reply came 7.01–7.12 ms after each request (median 7.02), against 6.99–7.06 ms before the change, so sleeping costs the reply next to nothing. That was measured from the coordinator's side (`firmware/coordinator/README.md`), since the analyser's room-unit channels were no longer wired. The other step 1 metrics (the driver's release, gaps inside replies) were not repeated.
 
 ## Settings in flash
