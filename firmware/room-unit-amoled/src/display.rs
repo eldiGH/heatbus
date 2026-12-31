@@ -228,8 +228,9 @@ fn log_changes(shown: &View, view: &View) {
     if view.screen != shown.screen {
         info!("screen {}", view.screen);
     }
-    if view.setpoint != shown.setpoint || view.hold_remaining_min > shown.hold_remaining_min {
-        info!("setpoint {} (0.1 °C), hold {=u32} min", view.setpoint.0, view.hold_remaining_min);
+    let home = matches!(view.screen, Screen::Display { .. });
+    if view.setpoint != shown.setpoint || home && view.ends != shown.ends {
+        info!("setpoint {} (0.1 °C), a hold ends {}", view.setpoint.0, view.ends);
     }
     if view.link_lost != shown.link_lost {
         info!("link to the coordinator {=str}", if view.link_lost { "lost" } else { "back" });

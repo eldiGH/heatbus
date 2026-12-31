@@ -295,7 +295,8 @@ mod tests {
     const RED: Palette = Palette::new(Tint::Alert);
     use crate::motion::Pose;
     use crate::screen::scene;
-    use heatbus_node::room_unit::interaction::{HoldButton, Span};
+    use heatbus_node::room_unit::ends::Span;
+    use heatbus_node::room_unit::interaction::HoldButton;
     use heatbus_protocol::units::{CentiCelsius, DeciCelsius};
 
     fn view(screen: Screen) -> View {
@@ -304,18 +305,16 @@ mod tests {
             temp_air: Some(CentiCelsius(2_140)),
             setpoint: DeciCelsius(210),
             baseline: DeciCelsius(200),
-            then: Some(DeciCelsius(200)),
-            press_ends_min: None,
+            held: false,
+            ends: None,
+            then: None,
             next: None,
             hold_button: HoldButton::Active,
-            hold_remaining_min: 0,
-            hold_end_min: None,
             clock_min: Some(21 * 60 + 47),
             date: Some(9_840),
             appearance: Persistent::DEFAULT.appearance,
             link_lost: false,
             floor: None,
-            default_hold_min: 0,
             min: DeciCelsius(50),
             max: DeciCelsius(300),
             sensors: 0x0F0F,
@@ -369,7 +368,7 @@ mod tests {
         let fade = Some(Kind::Fade);
         assert_eq!(Kind::between(&page(Page::Co2), &adjust(210)), fade);
         assert_eq!(Kind::between(&adjust(210), &page(Page::Home)), fade);
-        let duration = view(Screen::Duration { value: DeciCelsius(180), span: Some(Span::For(7_200)) });
+        let duration = view(Screen::Duration { value: DeciCelsius(180), span: Some(Span::Until(0)) });
         assert_eq!(Kind::between(&adjust(180), &duration), fade);
         assert_eq!(Kind::between(&adjust(210), &adjust(215)), None);
         assert_eq!(Kind::between(&page(Page::Home), &page(Page::Home)), None);

@@ -72,6 +72,7 @@ use crate::errors::{Condition, Errors};
 use crate::request;
 use crate::stored::Set;
 
+pub mod ends;
 pub mod gesture;
 pub mod interaction;
 pub mod knob;
@@ -392,11 +393,6 @@ impl RoomUnit {
     pub fn local_s(&self) -> Option<u32> {
         let c = self.clock?;
         c.local_s.checked_add(self.uptime_s.saturating_sub(c.at_s)).filter(|&s| s != na::U32)
-    }
-
-    /// Local time in seconds since midnight; `None` without a clock.
-    pub fn local_time_s(&self) -> Option<u32> {
-        self.local_s().map(|s| s % DAY_S)
     }
 
     /// The local date in days since 2000-01-01; `None` without a clock.
@@ -1277,11 +1273,11 @@ mod tests {
         let cc = ru.change_counter();
         // 2026-12-10 is day 9840 since 2000-01-01.
         write(&mut ru, ru::LOCAL_TIME.addr, &clock(9_840, 86_400 - 30)).unwrap();
-        assert_eq!((ru.local_date(), ru.local_time_s()), (Some(9_840), Some(86_400 - 30)), "to the second");
+        assert_eq!((ru.local_date(), ru.local_s()), (Some(9_840), Some(9_841 * 86_400 - 30)), "to the second");
         ru.advance(129);
         assert_eq!(ru.image().local_time, 9_840 * 86_400 + 86_400 - 1);
         ru.advance(130);
-        assert_eq!((ru.local_date(), ru.local_time_s()), (Some(9_841), Some(0)), "past midnight");
+        assert_eq!((ru.local_date(), ru.local_s()), (Some(9_841), Some(9_841 * 86_400)), "past midnight");
         ru.advance(130 + 2 * 86_400);
         assert_eq!(ru.local_date(), Some(9_843));
         assert_eq!(ru.change_counter(), cc, "the clock is not a change");

@@ -172,11 +172,12 @@ mod tests {
     use super::*;
     use crate::frame::{Frame, Rows};
     use crate::scene::Scene;
-    use crate::screen::scene;
+    use crate::screen::{End, scene};
     use heatbus_control::setpoint::Limit;
     use heatbus_node::room_unit::Appearance;
     use heatbus_node::room_unit::Persistent;
-    use heatbus_node::room_unit::interaction::{HoldButton, Page, Screen, Span};
+    use heatbus_node::room_unit::ends::Span;
+    use heatbus_node::room_unit::interaction::{HoldButton, Page, Screen};
     use heatbus_protocol::units::{CentiCelsius, DeciCelsius};
     use heatbus_registers::enums::Language;
 
@@ -186,18 +187,16 @@ mod tests {
             temp_air: Some(CentiCelsius(2_140)),
             setpoint: DeciCelsius(210),
             baseline: DeciCelsius(210),
-            then: Some(DeciCelsius(210)),
-            press_ends_min: None,
+            held: false,
+            ends: None,
+            then: None,
             next: None,
             hold_button: HoldButton::Active,
-            hold_remaining_min: 0,
-            hold_end_min: None,
             clock_min: Some(21 * 60 + 47),
             date: Some(9_840),
             appearance: Persistent::DEFAULT.appearance,
             link_lost: false,
             floor: None,
-            default_hold_min: 0,
             min: DeciCelsius(50),
             max: DeciCelsius(300),
             sensors: 0x0F0F,
@@ -335,12 +334,19 @@ mod tests {
     fn partial_redraws_match_whole_ones() {
         let home =
             |room: i16| View { temp_air: Some(CentiCelsius(room)), ..view(Screen::Display { page: Page::Home }) };
-        let duration = |span| view(Screen::Duration { value: DeciCelsius(180), span: Some(span) });
+        // Ends on the day itself, at an hour, and one three weeks on.
+        let at = |days: u32, hour: u32| Some(End::At((9_840 + days) * 1_440 + hour * 60));
+        let duration = |span, ends| View {
+            ends,
+            then: ends.and(Some(DeciCelsius(210))),
+            ..view(Screen::Duration { value: DeciCelsius(180), span: Some(span) })
+        };
         // During a hold of 23.0 until 00:37, back to 21.0 then.
         let in_hold = |screen| View {
             setpoint: DeciCelsius(230),
-            hold_remaining_min: 170,
-            hold_end_min: Some(37),
+            held: true,
+            ends: at(1, 1),
+            then: Some(DeciCelsius(210)),
             ..view(screen)
         };
         let mut co2 = view(Screen::Display { page: Page::Co2 });
@@ -354,16 +360,16 @@ mod tests {
             adjusting(225),
             adjusting(95),
             view(Screen::Adjust { candidate: DeciCelsius(300), limit: Some(Limit::Max) }),
-            duration(Span::For(7_200)),
-            duration(Span::For(9_000)),
-            duration(Span::For(1_800)),
-            duration(Span::End),
-            duration(Span::Always),
+            duration(Span::Until(0), at(0, 23)),
+            duration(Span::Until(0), at(1, 6)),
+            duration(Span::Until(0), at(3, 16)),
+            duration(Span::Until(0), at(24, 0)),
+            duration(Span::Always, None),
             in_hold(Screen::Adjust { candidate: DeciCelsius(230), limit: None }),
             in_hold(Screen::Adjust { candidate: DeciCelsius(220), limit: None }),
             in_hold(Screen::Adjust { candidate: DeciCelsius(210), limit: None }),
             in_hold(Screen::Duration { value: DeciCelsius(210), span: None }),
-            in_hold(Screen::Duration { value: DeciCelsius(210), span: Some(Span::For(10_800)) }),
+            in_hold(Screen::Duration { value: DeciCelsius(210), span: Some(Span::Until(0)) }),
             co2,
             {
                 co2.co2 = Some(1_012);

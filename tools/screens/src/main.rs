@@ -13,8 +13,9 @@ use clap::Parser;
 use heatbus_control::setpoint::Limit;
 use heatbus_display::frame::{Frame, SIZE};
 use heatbus_display::palette::Palette;
-use heatbus_display::screen::{self, View};
-use heatbus_node::room_unit::interaction::{HoldButton, Page, Screen, Span};
+use heatbus_display::screen::{self, End, View};
+use heatbus_node::room_unit::ends::Span;
+use heatbus_node::room_unit::interaction::{HoldButton, Page, Screen};
 use heatbus_node::room_unit::{Appearance, Persistent};
 use heatbus_protocol::units::{CentiCelsius, DeciCelsius};
 use heatbus_registers::bits::sensor_flags as sensors;
@@ -53,19 +54,17 @@ fn views() -> impl IntoIterator<Item = (&'static str, View)> {
         temp_air: Some(CentiCelsius(2_143)),
         setpoint: DeciCelsius(215),
         baseline: DeciCelsius(215),
+        held: false,
+        ends: None,
         then: None,
-        press_ends_min: None,
         next: None,
         hold_button: HoldButton::Active,
-        hold_remaining_min: 0,
-        hold_end_min: None,
         clock_min: Some(21 * 60 + 47),
         // Thursday 10 December 2026.
         date: Some(9_840),
         appearance: Persistent::DEFAULT.appearance,
         link_lost: false,
         floor: None,
-        default_hold_min: 0,
         min: DeciCelsius(50),
         max: DeciCelsius(300),
         // The full variant's sensors (§7.5), all present and healthy.
@@ -83,23 +82,42 @@ fn views() -> impl IntoIterator<Item = (&'static str, View)> {
         nox: Some(1),
         pressure: Some(101_320),
     };
-    let child = View { min: DeciCelsius(180), max: DeciCelsius(220), ..base };
-    // A hold of 2h50 from 21:47.
+    // `day` days on, at `hour`:`minute`.
+    let at = |day: u32, hour: u32, minute: u32| Some(End::At((9_840 + day) * 1_440 + hour * 60 + minute));
+    // A room whose changes go back after 3 h, its ring from 18 to 22 °C.
+    let child = View {
+        min: DeciCelsius(180),
+        max: DeciCelsius(220),
+        ends: at(1, 0, 47),
+        hold_button: HoldButton::Absent,
+        ..base
+    };
+    // A hold until 00:37.
     let held = View {
         setpoint: DeciCelsius(230),
         baseline: DeciCelsius(200),
+        held: true,
+        ends: at(1, 0, 37),
         then: Some(DeciCelsius(200)),
-        hold_remaining_min: 170,
-        hold_end_min: Some(37),
         ..base
     };
-    let child = View { default_hold_min: 180, hold_button: HoldButton::Absent, ..child };
     let page = |page| View { screen: Screen::Display { page }, ..base };
-    let duration = |span| View { screen: Screen::Duration { value: DeciCelsius(180), span }, ..held };
+    // The end chosen, by itself: the span matters only where there is none.
+    let duration = |ends: Option<End>| View {
+        screen: Screen::Duration {
+            value: DeciCelsius(170),
+            span: Some(if ends.is_some() { Span::Until(0) } else { Span::Always }),
+        },
+        ends,
+        then: ends.and(held.then),
+        ..base
+    };
     // A change during that hold: a press keeps its end.
     let in_hold =
         |candidate| View { screen: Screen::Adjust { candidate: DeciCelsius(candidate), limit: None }, ..held };
+    let in_hold_back = View { ends: None, hold_button: HoldButton::Idle, ..in_hold(200) };
     let timer = |span| View { screen: Screen::Timer { span }, ..held };
+    let no_clock = |view| View { clock_min: None, date: None, ..view };
     let look = |appearance: Appearance, view: View| View { appearance, ..view };
     // A bedroom set back at night in damp air: 17,0° wanted, the guard's
     // floor at 19,5° (17,8° at 80 %RH: dew point 14,3°, a 5 K margin, up
@@ -116,9 +134,10 @@ fn views() -> impl IntoIterator<Item = (&'static str, View)> {
         |candidate, limit| View { screen: Screen::Adjust { candidate: DeciCelsius(candidate), limit }, ..damp };
     let default = base.appearance;
     let english = Appearance { language: Language::English, ..default };
+    let english_12h = Appearance { time_format: TimeFormat::H12, ..english };
     let dated = |date_format| look(Appearance { date_format, ..default }, base);
     let accent = |accent| look(Appearance { accent, ..default }, held);
-    let scheduled = View { next: Some((22 * 60, DeciCelsius(180))), ..base };
+    let scheduled = View { next: at(0, 22, 0).map(|end| (end, DeciCelsius(180))), ..base };
     let adjust_at =
         |candidate| View { screen: Screen::Adjust { candidate: DeciCelsius(candidate), limit: None }, ..scheduled };
     [
@@ -126,13 +145,10 @@ fn views() -> impl IntoIterator<Item = (&'static str, View)> {
         ("02-home", base),
         ("02-home-cold", View { temp_air: Some(CentiCelsius(1_820)), ..base }),
         ("03-home-hold", held),
-        ("03-home-hold-no-clock", View { clock_min: None, hold_end_min: None, ..held }),
-        // A hold of days: the time left, as its hour alone would mislead.
-        ("03-home-hold-days", View { hold_remaining_min: 3 * 1_440 - 215, hold_end_min: None, ..held }),
-        (
-            "03-home-hold-days-english",
-            look(english, View { hold_remaining_min: 3 * 1_440, hold_end_min: None, ..held }),
-        ),
+        ("03-home-hold-no-clock", no_clock(View { ends: Some(End::In(170)), ..held })),
+        ("03-home-hold-sunday", View { ends: at(3, 16, 0), ..held }),
+        ("03-home-hold-weeks", View { ends: at(24, 0, 0), ..held }),
+        ("03-home-hold-sunday-english", look(english_12h, View { ends: at(3, 16, 0), ..held })),
         ("04-home-no-sensor", View { temp_air: None, sensors: 0, ..base }),
         ("05-humidity", page(Page::Humidity)),
         ("06-co2", page(Page::Co2)),
@@ -140,7 +156,8 @@ fn views() -> impl IntoIterator<Item = (&'static str, View)> {
         ("08-pressure", page(Page::Pressure)),
         ("09-co2-stuffy", View { co2: Some(1_200), ..page(Page::Co2) }),
         ("10-adjust", View { screen: Screen::Adjust { candidate: DeciCelsius(220), limit: None }, ..base }),
-        // The first detent shows the baseline, which is never held.
+        // The first detent shows the baseline, which is never held in a week
+        // without a change.
         (
             "10-adjust-baseline",
             View {
@@ -152,11 +169,11 @@ fn views() -> impl IntoIterator<Item = (&'static str, View)> {
         ("11-adjust-hold", View { screen: Screen::Adjust { candidate: DeciCelsius(200), limit: None }, ..child }),
         (
             "11-adjust-hold-baseline",
-            View { screen: Screen::Adjust { candidate: DeciCelsius(215), limit: None }, ..child },
+            View { screen: Screen::Adjust { candidate: DeciCelsius(215), limit: None }, ends: None, ..child },
         ),
         ("11-adjust-in-hold", in_hold(240)),
-        ("11-adjust-in-hold-baseline", View { hold_button: HoldButton::Idle, ..in_hold(200) }),
-        ("11-adjust-in-hold-no-clock", View { clock_min: None, hold_end_min: None, ..in_hold(240) }),
+        ("11-adjust-in-hold-baseline", in_hold_back),
+        ("11-adjust-in-hold-no-clock", no_clock(View { ends: Some(End::In(170)), ..in_hold(240) })),
         (
             "12-adjust-max",
             View { screen: Screen::Adjust { candidate: DeciCelsius(220), limit: Some(Limit::Max) }, ..child },
@@ -174,16 +191,16 @@ fn views() -> impl IntoIterator<Item = (&'static str, View)> {
                 ..child
             },
         ),
-        ("14-duration", duration(Some(Span::For(7_200)))),
-        ("14-duration-in-hold", duration(None)),
-        ("15-duration-night", duration(Some(Span::For(8 * 3_600)))),
-        ("16-duration-30m", duration(Some(Span::For(1_800)))),
-        ("16-duration-no-clock", View { clock_min: None, ..duration(Some(Span::For(8 * 3_600))) }),
-        ("16-duration-always", duration(Some(Span::Always))),
+        ("14-duration", View { then: Some(DeciCelsius(180)), ..duration(at(0, 22, 0)) }),
+        ("14-duration-in-hold", View { screen: Screen::Duration { value: DeciCelsius(240), span: None }, ..held }),
+        ("15-duration-night", duration(at(1, 6, 0))),
+        ("15-duration-sunday", duration(at(3, 16, 0))),
+        ("15-duration-weeks", duration(at(24, 0, 0))),
+        ("16-duration-no-clock", no_clock(duration(Some(End::In(8 * 60))))),
+        ("16-duration-for-good", duration(None)),
         ("17-timer", timer(None)),
-        ("18-timer-turned", timer(Some(Span::For(3_600)))),
+        ("18-timer-turned", View { ends: at(0, 23, 0), ..timer(Some(Span::Until(0))) }),
         ("19-timer-end", timer(Some(Span::End))),
-        ("20-timer-always", timer(Some(Span::Always))),
         ("21-home-time-only", look(Appearance { clock_show: ClockShow::Time, ..default }, base)),
         ("21-home-no-clock", look(Appearance { clock_show: ClockShow::Hidden, ..default }, held)),
         ("22-date-weekday-day-month", dated(DateFormat::WeekdayDayMonth)),
@@ -193,15 +210,19 @@ fn views() -> impl IntoIterator<Item = (&'static str, View)> {
         ("22-date-weekday-month-name-day", dated(DateFormat::WeekdayMonthNameDay)),
         ("23-link-lost-home", View { link_lost: true, ..held }),
         ("23-link-lost-co2", View { link_lost: true, ..page(Page::Co2) }),
-        ("23-link-lost-no-clock", View { link_lost: true, clock_min: None, hold_end_min: None, ..held }),
+        ("23-link-lost-no-clock", no_clock(View { link_lost: true, ends: Some(End::In(170)), ..held })),
         ("24-english-home", look(english, held)),
-        ("24-english-home-12h", look(Appearance { time_format: TimeFormat::H12, ..english }, held)),
+        ("24-english-home-12h", look(english_12h, held)),
         ("24-english-humidity", look(english, page(Page::Humidity))),
         (
             "24-english-adjust",
             look(english, View { screen: Screen::Adjust { candidate: DeciCelsius(200), limit: None }, ..child }),
         ),
-        ("24-english-timer-12h", look(Appearance { time_format: TimeFormat::H12, ..english }, timer(None))),
+        ("24-english-timer-12h", look(english_12h, timer(None))),
+        ("24-english-adjust-for-good", look(english, adjust_at(225))),
+        ("24-english-adjust-in-hold", look(english_12h, View { ends: at(3, 16, 0), ..in_hold(240) })),
+        ("24-english-duration-12h", look(english_12h, duration(at(3, 16, 0)))),
+        ("24-english-duration-for-good", look(english, duration(None))),
         ("24-english-link-lost", look(english, View { link_lost: true, ..base })),
         ("26-far-off-co2", View { co2: Some(1_650), ..page(Page::Co2) }),
         ("26-far-off-humidity-dry", View { humidity: Some(2_600), ..page(Page::Humidity) }),
@@ -231,16 +252,16 @@ fn views() -> impl IntoIterator<Item = (&'static str, View)> {
         ("25-accent-green", accent(Accent::Green)),
         ("25-accent-rose", accent(Accent::Rose)),
         ("25-accent-violet", accent(Accent::Violet)),
-        // The schedule ahead (§8.6): 18,0° from 22:00.
+        // The week goes on to 18,0° at 22:00 (§8.6).
         ("28-home-next-change", scheduled),
         ("28-home-next-change-english", look(english, scheduled)),
+        ("28-home-next-change-monday", View { next: at(4, 6, 0).map(|end| (end, DeciCelsius(210))), ..base }),
         // A press goes back at the change, and what follows is the schedule's.
         (
             "28-adjust-until-next-change",
             View {
-                press_ends_min: Some(22 * 60),
+                ends: at(0, 22, 0),
                 then: Some(DeciCelsius(180)),
-                default_hold_min: 180,
                 hold_button: HoldButton::Absent,
                 ..adjust_at(225)
             },
@@ -248,7 +269,6 @@ fn views() -> impl IntoIterator<Item = (&'static str, View)> {
         // The baseline, held past the change.
         ("28-adjust-baseline-past-next-change", adjust_at(215)),
         ("28-home-hold-then-scheduled", View { then: Some(DeciCelsius(180)), ..held }),
-        ("28-home-hold-then-unknown", View { then: None, ..held }),
         (
             "25-accent-violet-adjust",
             look(

@@ -18,18 +18,16 @@ pub struct Words {
     pub air: &'static str,
     /// The barometric pressure page's name.
     pub pressure: &'static str,
-    /// Before a length: "NA 2h" above ADJUST's candidate where a press
-    /// holds for the zone's default.
+    /// Before a length, where there is no clock to say until when: "NA 2h".
     pub for_: &'static str,
-    /// Before the hour a hold ends: "DO 05:47" under the held value.
+    /// A change for good: "NA STAŁE", on ADJUST's button and in DURATION.
+    pub for_good: &'static str,
+    /// Before the moment something ends: "DO 05:47", "DO ND 16:00".
     pub until: &'static str,
-    /// Before what returns when a hold ends: "POTEM 20,0°" under "DO 05:47".
+    /// Before what follows then: "POTEM 20,0°" under "DO 05:47".
     pub then: &'static str,
-    /// Before the hour of the next scheduled change, on home outside a
-    /// hold (§8.6): "18,0° OD 22:00".
-    pub from: &'static str,
-    /// The hold ends: TIMER turned below its shortest length, and above
-    /// ADJUST's candidate where a press ends the running hold.
+    /// The hold ends: TIMER turned below its nearest end, and at the
+    /// bottom of ADJUST where a press ends the running hold.
     pub end: &'static str,
     /// TIMER's button, which ends the hold now.
     pub end_now: &'static str,
@@ -76,11 +74,11 @@ pub const POLISH: Words = Words {
     pressure: "CIŚNIENIE",
     // "For".
     for_: "NA",
-    // "Until 05:47", "then 20,0°": a hold's end and what returns.
+    // "For good".
+    for_good: "NA STAŁE",
+    // "Until 05:47", "then 20,0°": an end and what follows.
     until: "DO",
     then: "POTEM",
-    // "18,0° from 22:00": the next scheduled change.
-    from: "OD",
     // "End".
     end: "KONIEC",
     // "End [it]": TIMER's button.
@@ -115,9 +113,9 @@ pub const ENGLISH: Words = Words {
     air: "AIR",
     pressure: "PRESSURE",
     for_: "FOR",
+    for_good: "FOR GOOD",
     until: "UNTIL",
     then: "THEN",
-    from: "FROM",
     end: "END",
     end_now: "END NOW",
     heats_to: "HEATS TO",
@@ -160,7 +158,7 @@ mod tests {
                 w.for_,
                 w.until,
                 w.then,
-                w.from,
+                w.for_good,
                 w.end,
                 w.end_now,
                 w.heats_to,
@@ -191,14 +189,14 @@ mod tests {
         // not fit: the words written alone, and those a figure follows.
         let figure = " -19,5°";
         for w in [&POLISH, &ENGLISH] {
-            for alone in [w.humidity, w.air, w.pressure, w.end, w.end_now, w.condensation, w.link_lost] {
+            for alone in [w.humidity, w.air, w.pressure, w.for_good, w.end, w.end_now, w.condensation, w.link_lost] {
                 assert!(alone.len() <= crate::text::CAPACITY, "{alone}");
             }
             for before in [w.for_, w.until, w.then, w.heats_to] {
                 assert!(before.len() + figure.len() <= crate::text::CAPACITY, "{before}");
             }
-            let next = " -19,5° 12:30 PM ";
-            assert!(next.len() + w.from.len() <= crate::text::CAPACITY, "{}", w.from);
+            let end = " SUN 12:30 PM";
+            assert!(w.until.len() + end.len() <= crate::text::CAPACITY, "{}", w.until);
         }
     }
 

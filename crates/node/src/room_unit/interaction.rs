@@ -8,8 +8,8 @@
 //! DISPLAY   pages: home (room and target temperature, a hold's time left),
 //!  │        then one per fitted sensor; a swipe moves between them; 10 s → IDLE
 //!  ├─ press on home while a hold runs
-//!  │  TIMER     the hold's time left; rotate to change it, down to END and up
-//!  │            to ∞, or where changes go back, to END only; press, or 3 s →
+//!  │  TIMER     the hold's end; rotate to change it, down to END, or where
+//!  │            changes go back, to END only; press, or 3 s →
 //!  │            applied, DISPLAY; untouched, nothing changes; its end
 //!  │            button → the hold ends, DISPLAY
 //!  │ rotate, on any page or in IDLE: the first detent only opens ADJUST
@@ -23,11 +23,12 @@
 //!  │          DISPLAY. The timeout
 //!  │          applies nothing where the candidate is the setpoint as it is
 //!  │ the hold button, where a change stays
-//! DURATION  how long: a hold's length, or ∞; starts at a running hold's
-//!  │        time left, else at 2 h;
-//!  │        3 s → the length shown applies, DISPLAY
+//! DURATION  until when: for good, or one of the ends in `ends`; starts at a
+//!  │        running hold's end, else at the week's next change where that is
+//!  │        within 12 h, else about 2 h away;
+//!  │        3 s → the end shown applies, DISPLAY
 //!  │ press
-//!  └─ held for the chosen length, or kept for good (∞) → DISPLAY
+//!  └─ held until the chosen end, or kept for good → DISPLAY
 //! ```
 //!
 //! A long press ends an active hold, in every state but IDLE.
@@ -69,8 +70,6 @@
 //!   press, cancels. The 3 s wait while a finger is on the glass (owner,
 //!   17.12.2026): a long press takes 2 s to tell, and one begun late was
 //!   overtaken by the timeout;
-//! - the hold lengths step by 30 minutes, from 30 min to 12 h ([`DURATIONS_S`];
-//!   §9.5 had 1 h steps above 3 h);
 //! - the baseline is never held at the wall (owner, 2026-12-10, who met a
 //!   hold of the setpoint's own value; confirmed 2026-12-11): a hold is a
 //!   departure from the normal temperature. While ADJUST's candidate is the
@@ -79,32 +78,27 @@
 //!   running hold instead: turning back to the normal temperature means
 //!   going back to normal. A hold of the baseline set otherwise (by HA, or
 //!   a baseline that moved onto a hold's value) stays: it may still matter
-//!   once the baseline moves on. With a schedule, the hold button at the
-//!   baseline leads to DURATION where a scheduled change falls within the
-//!   hold it would start, so the baseline can be kept past the change
-//!   (design document §8.6: "keep 20 °C past the 22:00 setback").
+//!   once the baseline moves on. Where the week changes, the hold
+//!   button at the baseline leads to DURATION, whose ends then all lie past
+//!   the next change, so the baseline can be kept past it (design document
+//!   §8.6: "keep 20 °C past the 22:00 setback").
 //!
-//! The schedule ahead (§8.6), which the coordinator writes to the unit,
-//! changes two things, as the design decides:
-//! - what returns when a hold ends ([`hold_shown_s`],
-//!   [`RoomUnit::base_after`]) is the base then, a scheduled change
-//!   included;
-//! - the hold button at the baseline, above.
+//! What returns when a hold ends ([`hold_shown_s`], [`RoomUnit::base_after`])
+//! is the week's temperature then, from the unit's copy of the week.
 //!
 //! **A change for good is the new baseline, whatever the week** (§8.7;
 //! owner, 26.12.2026: the ring changes the level in force, for good). The
 //! zone's coordinator reads it and gives the level in force that
 //! temperature, in each of its half hours; the week's next level comes
 //! as before. Until 27.12.2026 such a change was a hold until the next
-//! scheduled change, which "kept going back" the next day, and ∞ was not
-//! offered while a change was ahead.
+//! scheduled change, which "kept going back" the next day.
 //!
 //! **Where a change goes back** (`override_duration` not 0; §8.7, owner,
 //! 26.12.2026), it does so after that long or at the week's next change,
 //! whichever is sooner ([`RoomUnit::goes_back_s`]), and the wall chooses no
 //! end: ADJUST has no hold button, so a tap there confirms as anywhere, and
 //! TIMER only ends the hold, whoever set it. `override_permanent`, which
-//! allowed ∞ there, is gone.
+//! allowed a change for good there, is gone.
 //!
 //! **The wall's range** (§8.7; [`Policy::wall`]) is what the ring spans,
 //! inside the room's limits. A setpoint outside it, a level's or a hold's
@@ -113,7 +107,7 @@
 //!
 //! Where the design is silent, this module chooses, as proposals:
 //! - a hold of a value outside the wall's range can be given another end at
-//!   the wall, but not ∞, which would make the value a level's;
+//!   the wall, but not for good, which would make the value a level's;
 //! - TIMER's ring, where a change goes back, has two places: END, turned
 //!   down, and the time left, turned back up;
 //! - during a hold, a change at the wall is a change of the hold: it takes
@@ -127,12 +121,11 @@
 //! - a long press in ADJUST or DURATION drops the candidate as well;
 //! - a detent adds [`STEP`] to the value as it stands; a value off the half
 //!   degree, such as 20.3 °C from HA, is not rounded first;
-//! - DURATION starts at [`HOLD_START_S`];
-//!   its timeout applies the length shown, as it is the length chosen
-//!   (§9.5 says the default; with the button, the shown length starts
-//!   there);
-//! - TIMER starts at the time left. A length between two steps of the
-//!   ladder moves to the next step in the direction turned;
+//! - DURATION's timeout applies the end shown;
+//! - for good is the ring's first place in DURATION, before the nearest end
+//!   (31.12.2026; it was the last, past 12 h): a turn back always finds it.
+//!   TIMER lacks it, as ADJUST's button leads to it, and TIMER's first
+//!   place is END;
 //! - pages run home, humidity, CO₂, air (VOC and NOx), pressure, each only
 //!   where its sensor answered at boot; a swipe wraps round, and waking
 //!   always starts at home;
@@ -144,6 +137,7 @@ use heatbus_protocol::units::DeciCelsius;
 use heatbus_registers::bits::sensor_flags;
 
 use super::RoomUnit;
+use super::ends::{Ends, Span};
 
 /// DISPLAY goes dark after this long without input.
 pub const DISPLAY_TIMEOUT_MS: u64 = 10_000;
@@ -155,22 +149,6 @@ pub const EDIT_TIMEOUT_MS: u64 = 3_000;
 pub const LONG_PRESS_MS: u64 = 2_000;
 /// One detent: 0.5 °C.
 pub const STEP: DeciCelsius = DeciCelsius(5);
-
-/// The hold lengths the ring steps through, in seconds: every 30 minutes
-/// from 30 min to 12 h (owner, 2026-12-10), 23 detents end to end.
-pub const DURATIONS_S: [u32; 24] = {
-    let mut steps = [0; 24];
-    let mut n: u32 = 0;
-    while (n as usize) < steps.len() {
-        steps[n as usize] = 1_800 * (n + 1);
-        n += 1;
-    }
-    steps
-};
-/// Where DURATION starts without a hold: 2 h.
-pub const HOLD_START_S: u32 = 7_200;
-const SHORTEST: Span = Span::For(DURATIONS_S[0]);
-const LONGEST: Span = Span::For(DURATIONS_S[DURATIONS_S.len() - 1]);
 
 /// What the user did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -250,56 +228,6 @@ impl Page {
     }
 }
 
-/// How long a change lasts, as the wall chooses it: a step of
-/// [`DURATIONS_S`], or what lies beyond its ends. Ordered from shortest to
-/// longest.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-#[cfg_attr(feature = "defmt", derive(defmt::Format))]
-pub enum Span {
-    /// End the hold now (TIMER only).
-    End,
-    /// Hold for this many seconds: a step of the ladder, or what a running
-    /// hold has left, which may be days where it was set from elsewhere
-    /// (§8.7).
-    For(u32),
-    /// Keep the value for good: it becomes the baseline. Only where a
-    /// change stays.
-    Always,
-}
-
-impl Span {
-    /// `self` moved `detents` along the ladder, within `lowest..=highest`.
-    /// A length between two steps moves to the next step the way it is
-    /// turned; one beyond an end stays where it is when turned further out.
-    fn step(self, detents: i16, lowest: Span, highest: Span) -> Span {
-        let mut span = self;
-        for _ in 0..detents.unsigned_abs() {
-            let next = if detents > 0 { span.longer() } else { span.shorter() };
-            if next < lowest || next > highest {
-                break;
-            }
-            span = next;
-        }
-        span
-    }
-
-    fn longer(self) -> Span {
-        match self {
-            Span::End => SHORTEST,
-            Span::For(s) => DURATIONS_S.iter().find(|&&d| d > s).map_or(Span::Always, |&d| Span::For(d)),
-            Span::Always => Span::Always,
-        }
-    }
-
-    fn shorter(self) -> Span {
-        match self {
-            Span::End => Span::End,
-            Span::For(s) => DURATIONS_S.iter().rev().find(|&&d| d < s).map_or(Span::End, |&d| Span::For(d)),
-            Span::Always => LONGEST,
-        }
-    }
-}
-
 /// What the screen shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
@@ -319,18 +247,18 @@ pub enum Screen {
         /// MAX").
         limit: Option<Limit>,
     },
-    /// DURATION: how long a value will last, not applied yet.
+    /// DURATION: until when a value will last, not applied yet.
     Duration {
         /// The setpoint the hold will keep.
         value: DeciCelsius,
-        /// The length chosen. `None` until the ring turns where a hold
-        /// runs: the hold's time left, its end kept.
+        /// The end chosen. `None` until the ring turns where a hold runs:
+        /// the hold's end kept.
         span: Option<Span>,
     },
-    /// TIMER: the running hold's time left.
+    /// TIMER: the running hold's end.
     Timer {
-        /// The choice, not applied yet. `None` until the ring turns: the
-        /// screen shows the time counting down, and a press changes nothing.
+        /// The choice, not applied yet. `None` until the ring turns: a
+        /// press changes nothing.
         span: Option<Span>,
     },
 }
@@ -385,13 +313,13 @@ impl Interaction {
     /// Applies every timeout due by `now_ms`. Each one counts from the one
     /// before, not from `now_ms`, so a late tick ends where timely ones would.
     /// Closes TIMER if its hold has run out; DURATION, if it was keeping the
-    /// hold's time left, then starts where it starts without one.
+    /// hold's end, then starts where it starts without one.
     pub fn tick(&mut self, now_ms: u64, unit: &mut RoomUnit) {
         if !unit.setpoint().hold_active() {
             match self.screen {
                 Screen::Timer { .. } => self.show(HOME, now_ms),
                 Screen::Duration { value, span: None } => {
-                    self.screen = Screen::Duration { value, span: Some(chosen(None, unit)) };
+                    self.screen = Screen::Duration { value, span: Some(Ends::of(unit, value).opening()) };
                 }
                 _ => {}
             }
@@ -414,7 +342,7 @@ impl Interaction {
                     self.show(HOME, deadline);
                 }
                 Screen::Duration { value, span } => {
-                    commit(unit, value, chosen(span, unit));
+                    commit(unit, value, chosen(span, unit, value));
                     self.show(HOME, deadline);
                 }
             }
@@ -478,8 +406,8 @@ impl Interaction {
                 self.screen
             }
             (Screen::Adjust { candidate, .. }, Input::Button) => {
-                // During a hold, its time left until the ring turns.
-                let span = if unit.setpoint().hold_active() { None } else { Some(Span::For(HOLD_START_S)) };
+                // During a hold, its end until the ring turns.
+                let span = (!keeps_end(unit, candidate)).then(|| Ends::of(unit, candidate).opening());
                 Screen::Duration { value: candidate, span }
             }
             (Screen::Timer { .. }, Input::Button) => {
@@ -488,10 +416,12 @@ impl Interaction {
             }
             (_, Input::Button) => return,
             (Screen::Duration { value, span }, Input::Rotate(detents)) => {
-                Screen::Duration { value, span: Some(chosen(span, unit).step(detents, SHORTEST, longest(unit, value))) }
+                let lowest = offers_always(unit, value).then_some(Span::Always);
+                let from = chosen(span, unit, value);
+                Screen::Duration { value, span: Some(Ends::of(unit, value).step(from, detents, lowest)) }
             }
             (Screen::Duration { value, span }, Input::Press) => {
-                commit(unit, value, chosen(span, unit));
+                commit(unit, value, chosen(span, unit, value));
                 HOME
             }
             (Screen::Timer { .. }, Input::Rotate(detents)) if goes_back(unit) => {
@@ -499,7 +429,10 @@ impl Interaction {
             }
             (Screen::Timer { span }, Input::Rotate(detents)) => {
                 let from = span.unwrap_or_else(|| Span::For(unit.setpoint().remaining_s()));
-                Screen::Timer { span: Some(from.step(detents, Span::End, longest(unit, unit.setpoint().hold()))) }
+                // The held value may be the baseline, set so from elsewhere:
+                // any end is one for it.
+                let ends = Ends::of(unit, unit.setpoint().hold());
+                Screen::Timer { span: Some(ends.step(from, detents, Some(Span::End))) }
             }
             (Screen::Timer { span }, Input::Press) => {
                 if let Some(span) = span {
@@ -542,15 +475,21 @@ const fn goes_back(unit: &RoomUnit) -> bool {
     unit.setpoint().policy().override_duration_s != 0
 }
 
-/// Whether the ring offers ∞ for `value`, a change for good: where a change
-/// stays, and the wall may make `value` the level's.
+/// Whether the ring offers to keep `value` for good: where a change stays, and the wall may make `value` the level's.
 fn offers_always(unit: &RoomUnit, value: DeciCelsius) -> bool {
     !goes_back(unit) && unit.setpoint().policy().clamp_wall(value).1.is_none()
 }
 
-/// Whether a scheduled change falls within `seconds` from now.
+/// Whether the week changes sooner than `seconds` from now.
 fn change_within(unit: &RoomUnit, seconds: u32) -> bool {
-    unit.next_change().is_some_and(|(at, _)| at <= seconds)
+    unit.next_change().is_some_and(|(at, _)| at < seconds)
+}
+
+/// Whether DURATION for `value` opens at the running hold's end: not for the
+/// baseline, unless the hold outlasts the week's next change.
+fn keeps_end(unit: &RoomUnit, value: DeciCelsius) -> bool {
+    let setpoint = unit.setpoint();
+    setpoint.hold_active() && (value != setpoint.baseline() || change_within(unit, setpoint.remaining_s()))
 }
 
 /// ADJUST's hold button.
@@ -559,66 +498,51 @@ fn change_within(unit: &RoomUnit, seconds: u32) -> bool {
 pub enum HoldButton {
     /// None: a change goes back by itself, and the wall chooses no end.
     Absent,
-    /// It does nothing: the baseline is never held.
+    /// It does nothing: the baseline, in a week without a change, is never
+    /// held.
     Idle,
     /// It leads to DURATION.
     Active,
 }
 
 /// ADJUST's hold button at `candidate`, where a change stays: it leads to
-/// DURATION away from the baseline, which is never held, and at it where a
-/// scheduled change falls within the hold it would start, which keeps the
-/// baseline past the change (§8.6: "keep 20 °C past the 22:00 setback").
+/// DURATION away from the baseline, and at it where the week changes, to
+/// keep the baseline past the change (§8.6: "keep 20 °C past the 22:00
+/// setback").
 pub fn hold_button(unit: &RoomUnit, candidate: DeciCelsius) -> HoldButton {
     if goes_back(unit) {
         HoldButton::Absent
-    } else if candidate != unit.setpoint().baseline()
-        || matches!(chosen(None, unit), Span::For(s) if change_within(unit, s))
-    {
+    } else if candidate != unit.setpoint().baseline() || unit.next_change().is_some() {
         HoldButton::Active
     } else {
         HoldButton::Idle
     }
 }
 
-/// How many seconds from now the hold that `screen` shows would end: a
-/// running hold's, on home and in ADJUST; DURATION's and TIMER's
-/// length, 0 for its end; and in ADJUST outside a hold, the week's next
-/// change, where a press goes back then. `None` where none would: ∞, or a
-/// press that keeps the value for good or holds it for `override_duration`.
+/// In how many seconds from now what `screen` shows ends: a running hold, on
+/// home; in ADJUST, what a press sets; DURATION's and TIMER's choice, 0 for
+/// END. `None` where nothing ends: for good, or a press at the baseline,
+/// which holds nothing.
 pub fn hold_shown_s(screen: Screen, unit: &RoomUnit) -> Option<u32> {
-    let span = match screen {
-        Screen::Adjust { .. } if !unit.setpoint().hold_active() => {
-            let longest = unit.setpoint().policy().override_duration_s.into();
-            return unit.goes_back_s().filter(|&s| s < longest);
-        }
-        Screen::Off | Screen::Display { .. } | Screen::Adjust { .. } => time_left(unit)?,
-        Screen::Duration { span, .. } => chosen(span, unit),
-        Screen::Timer { span } => span.or_else(|| time_left(unit))?,
-    };
-    match span {
-        Span::For(seconds) => Some(seconds),
-        Span::End => Some(0),
-        Span::Always => None,
+    match screen {
+        Screen::Adjust { candidate, .. } if candidate == unit.setpoint().baseline() => None,
+        Screen::Adjust { .. } => time_left(unit).or_else(|| unit.goes_back_s()),
+        Screen::Off | Screen::Display { .. } | Screen::Timer { span: None } => time_left(unit),
+        Screen::Duration { value, span } => chosen(span, unit, value).seconds(unit),
+        Screen::Timer { span: Some(span) } => span.seconds(unit),
     }
 }
 
-/// The running hold's time left, what a change during it keeps; `None`
-/// without a hold.
-fn time_left(unit: &RoomUnit) -> Option<Span> {
+/// The running hold's time left, in seconds; `None` without a hold.
+fn time_left(unit: &RoomUnit) -> Option<u32> {
     let setpoint = unit.setpoint();
-    setpoint.hold_active().then(|| Span::For(setpoint.remaining_s()))
+    setpoint.hold_active().then(|| setpoint.remaining_s())
 }
 
-/// DURATION's length: the one chosen, else the running hold's time left,
-/// else where DURATION starts.
-fn chosen(span: Option<Span>, unit: &RoomUnit) -> Span {
-    span.or_else(|| time_left(unit)).unwrap_or(Span::For(HOLD_START_S))
-}
-
-/// The longest the ring offers for `value`: ∞ where it is offered.
-fn longest(unit: &RoomUnit, value: DeciCelsius) -> Span {
-    if offers_always(unit, value) { Span::Always } else { LONGEST }
+/// DURATION's end for `value`: the one chosen, else the running hold's, else
+/// where DURATION starts.
+fn chosen(span: Option<Span>, unit: &RoomUnit, value: DeciCelsius) -> Span {
+    span.or_else(|| time_left(unit).map(Span::For)).unwrap_or_else(|| Ends::of(unit, value).opening())
 }
 
 /// Whether `value` is a setpoint from outside the wall's range that is no
@@ -654,35 +578,33 @@ pub fn button_knob(unit: &mut RoomUnit, step: DeciCelsius) {
     confirm(unit, if up == from { policy.wall().0 } else { up });
 }
 
-/// Applies DURATION's `value` for `span`: held that long, or kept for good.
-/// If ∞ stopped being offered while DURATION was open, or changes now go
-/// back, the value is applied as ADJUST applies it. A hold of the baseline
-/// with no scheduled change within it would change nothing until it ended,
-/// so it ends any hold instead.
+/// Applies DURATION's `value` for `span`: held until its end, or kept for
+/// good. If for good stopped being offered while DURATION was open, or
+/// changes now go back, the value is applied as ADJUST applies it. A hold of
+/// the baseline that ends before the week changes would change nothing, so
+/// it ends any hold instead; so does an end that has passed meanwhile.
 fn commit(unit: &mut RoomUnit, value: DeciCelsius, span: Span) {
-    match span {
-        _ if goes_back(unit) || is_gone(unit, value) => confirm(unit, value),
-        Span::For(seconds) if value == unit.setpoint().baseline() && !change_within(unit, seconds) => {
+    if goes_back(unit) || is_gone(unit, value) {
+        return confirm(unit, value);
+    }
+    match span.seconds(unit) {
+        None if offers_always(unit, value) => _ = unit.keep_local(value),
+        None => confirm(unit, value),
+        Some(0) => _ = unit.cancel_hold(),
+        Some(seconds) if value == unit.setpoint().baseline() && !change_within(unit, seconds) => {
             _ = unit.cancel_hold();
         }
-        Span::For(seconds) => _ = unit.apply_local_hold(value, seconds),
-        Span::Always if offers_always(unit, value) => _ = unit.keep_local(value),
-        Span::Always | Span::End => confirm(unit, value),
+        Some(seconds) => _ = unit.apply_local_hold(value, seconds),
     }
 }
 
-/// Applies TIMER's choice to the running hold: a new time left, its end, or
-/// its value kept for good (if ∞ is still offered). Where a change goes
-/// back, only its end.
+/// Applies TIMER's choice to the running hold: a new end, or its end now.
+/// Where a change goes back, only its end now.
 fn retime(unit: &mut RoomUnit, span: Span) {
-    match span {
-        Span::End => _ = unit.cancel_hold(),
-        Span::For(_) | Span::Always if goes_back(unit) => {}
-        Span::For(seconds) => _ = unit.set_hold_remaining(seconds),
-        Span::Always if unit.setpoint().hold_active() && offers_always(unit, unit.setpoint().hold()) => {
-            _ = unit.keep_local(unit.setpoint().hold());
-        }
-        Span::Always => {}
+    match span.seconds(unit) {
+        Some(0) => _ = unit.cancel_hold(),
+        Some(seconds) if !goes_back(unit) => _ = unit.set_hold_remaining(seconds),
+        _ => {}
     }
 }
 
@@ -779,7 +701,7 @@ mod tests {
         Screen::Adjust { candidate: DeciCelsius(candidate), limit: None }
     }
 
-    /// DURATION for `value`, at `seconds`.
+    /// DURATION for `value`, at `seconds`, without a clock.
     const fn duration(value: i16, seconds: u32) -> Screen {
         Screen::Duration { value: DeciCelsius(value), span: Some(Span::For(seconds)) }
     }
@@ -871,9 +793,9 @@ mod tests {
         let mut ui = awake(&mut u, 0);
         ui.input(Input::Rotate(-5), 100, &mut u);
         ui.input(Input::Button, 200, &mut u);
-        assert_eq!(ui.screen(), duration(180, HOLD_START_S), "2 h first");
-        ui.input(Input::Rotate(12), 300, &mut u);
-        assert_eq!(ui.screen(), duration(180, 8 * 3600), "half an hour a detent");
+        assert_eq!(ui.screen(), duration(180, 7_200), "2 h first");
+        ui.input(Input::Rotate(6), 300, &mut u);
+        assert_eq!(ui.screen(), duration(180, 8 * 3600), "an hour a detent");
         ui.input(Input::Press, 400, &mut u);
         assert_eq!(reg(&mut u, ru::SETPOINT_EFFECTIVE), 180);
         assert_eq!(reg(&mut u, ru::OVERRIDE_REMAINING), 8 * 3600);
@@ -915,7 +837,7 @@ mod tests {
         let mut ui = awake(&mut u, 0);
         ui.input(Input::Rotate(-4), 100, &mut u);
         ui.input(Input::Button, 200, &mut u);
-        assert_eq!(ui.screen(), duration(185, HOLD_START_S));
+        assert_eq!(ui.screen(), duration(185, 7_200));
         write(&mut u, ru::SETPOINT_BASELINE.addr, &[185]).unwrap();
         ui.tick(200 + EDIT_TIMEOUT_MS, &mut u);
         assert_eq!((reg(&mut u, ru::SETPOINT_EFFECTIVE), reg(&mut u, ru::OVERRIDE_REMAINING)), (185, 0));
@@ -970,21 +892,21 @@ mod tests {
         ui.input(Input::Rotate(1), 1_300, &mut u);
         assert_eq!(ui.screen(), duration(240, 7_200), "1h43 up to 2 h");
         ui.input(Input::Rotate(-1), 1_400, &mut u);
-        assert_eq!(ui.screen(), duration(240, 5_400), "and back past 1h43 to 1h30");
+        assert_eq!(ui.screen(), duration(240, 3_600), "and back past 1h43 to 1 h");
         ui.tick(1_400 + EDIT_TIMEOUT_MS, &mut u);
-        assert_eq!(reg(&mut u, ru::OVERRIDE_REMAINING), 5_400);
+        assert_eq!(reg(&mut u, ru::OVERRIDE_REMAINING), 3_600);
         let mut ui = awake(&mut u, 20_000);
         ui.input(Input::Rotate(1), 20_100, &mut u);
         ui.input(Input::Button, 20_200, &mut u);
         ui.tick(20_200 + EDIT_TIMEOUT_MS, &mut u);
-        assert_eq!(reg(&mut u, ru::OVERRIDE_REMAINING), 5_400, "untouched, the end stays");
+        assert_eq!(reg(&mut u, ru::OVERRIDE_REMAINING), 3_600, "untouched, the end stays");
 
         // A hold that runs out meanwhile leaves the length to choose.
         let mut ui = awake(&mut u, 40_000);
         ui.input(Input::Rotate(1), 40_100, &mut u);
         ui.input(Input::Rotate(-1), 40_200, &mut u);
         ui.input(Input::Button, 40_300, &mut u);
-        u.advance(1_005 + 5_400);
+        u.advance(1_005 + 3_600);
         ui.tick(40_400, &mut u);
         assert_eq!(ui.screen(), duration(235, 7_200), "where it starts without one");
         ui.input(Input::Press, 40_500, &mut u);
@@ -1121,11 +1043,11 @@ mod tests {
         ui.input(Input::Button, 200, &mut u);
         assert_eq!(ui.screen(), duration(205, 7_200), "2 h first");
         ui.input(Input::Rotate(3), 300, &mut u);
-        assert_eq!(ui.screen(), duration(205, 12_600), "2 h → 2½ → 3 → 3½ h");
+        assert_eq!(ui.screen(), duration(205, 5 * 3_600), "2 h → 3 → 4 → 5 h");
         ui.input(Input::Press, 400, &mut u);
         assert_eq!(ui.screen(), HOME);
         assert_eq!(reg(&mut u, ru::SETPOINT_EFFECTIVE), 205);
-        assert_eq!(reg(&mut u, ru::OVERRIDE_REMAINING), 12_600);
+        assert_eq!(reg(&mut u, ru::OVERRIDE_REMAINING), 5 * 3_600);
     }
 
     #[test]
@@ -1138,7 +1060,7 @@ mod tests {
         ui.tick(300 + EDIT_TIMEOUT_MS, &mut u);
         assert_eq!(ui.screen(), HOME);
         assert_eq!(reg(&mut u, ru::SETPOINT_EFFECTIVE), 205);
-        assert_eq!((reg(&mut u, ru::OVERRIDE_REMAINING), reg(&mut u, ru::SETPOINT_BASELINE)), (12_600, 200));
+        assert_eq!((reg(&mut u, ru::OVERRIDE_REMAINING), reg(&mut u, ru::SETPOINT_BASELINE)), (5 * 3_600, 200));
     }
 
     #[test]
@@ -1293,16 +1215,15 @@ mod tests {
         ui.input(Input::Rotate(1), 200, &mut u);
         assert_eq!(ui.screen(), Screen::Timer { span: Some(Span::For(7_200)) }, "6200 s left, up to the next step");
         ui.input(Input::Rotate(1), 250, &mut u);
-        assert_eq!(ui.screen(), Screen::Timer { span: Some(Span::For(9_000)) }, "TIMER takes every detent");
-        ui.input(Input::Rotate(30), 300, &mut u);
-        assert_eq!(ui.screen(), Screen::Timer { span: Some(Span::Always) }, "∞ is the end");
+        assert_eq!(ui.screen(), Screen::Timer { span: Some(Span::For(10_800)) }, "TIMER takes every detent");
+        ui.input(Input::Rotate(100), 300, &mut u);
+        assert_eq!(ui.screen(), Screen::Timer { span: Some(Span::For(31 * 86_400)) }, "a month at most");
         ui.input(Input::Rotate(-1), 350, &mut u);
-        assert_eq!(ui.screen(), Screen::Timer { span: Some(LONGEST) });
         ui.input(Input::Press, 400, &mut u);
-        assert_eq!(reg(&mut u, ru::OVERRIDE_REMAINING), 43_200);
+        assert_eq!(u.setpoint().remaining_s(), 30 * 86_400);
 
         ui.input(Input::Press, 500, &mut u);
-        ui.input(Input::Rotate(-30), 600, &mut u);
+        ui.input(Input::Rotate(-100), 600, &mut u);
         assert_eq!(ui.screen(), Screen::Timer { span: Some(Span::End) });
         ui.input(Input::Press, 700, &mut u);
         assert_eq!(ui.screen(), HOME);
@@ -1327,7 +1248,7 @@ mod tests {
         ui.input(Input::Press, 100, &mut u);
         ui.input(Input::Rotate(2), 200, &mut u);
         ui.tick(200 + EDIT_TIMEOUT_MS, &mut u);
-        assert_eq!((ui.screen(), reg(&mut u, ru::OVERRIDE_REMAINING)), (HOME, 10_800), "2 h, two half hours on");
+        assert_eq!((ui.screen(), reg(&mut u, ru::OVERRIDE_REMAINING)), (HOME, 14_400), "2 h, two hours on");
         let mut ui = awake(&mut u, 10_000);
         ui.input(Input::Press, 10_100, &mut u);
         ui.input(Input::Rotate(-30), 10_200, &mut u);
@@ -1383,15 +1304,16 @@ mod tests {
     }
 
     #[test]
-    fn infinity_keeps_a_value_for_good() {
+    fn turned_back_past_the_nearest_end_a_value_is_kept_for_good() {
         let mut u = unit();
         let mut ui = awake(&mut u, 0);
         ui.input(Input::Rotate(3), 100, &mut u);
         ui.input(Input::Button, 200, &mut u);
-        ui.input(Input::Rotate(20), 300, &mut u);
-        assert_eq!(ui.screen(), duration(210, 43_200));
-        ui.input(Input::Rotate(5), 400, &mut u);
-        assert_eq!(ui.screen(), Screen::Duration { value: DeciCelsius(210), span: Some(Span::Always) }, "∞ is the end");
+        ui.input(Input::Rotate(-1), 300, &mut u);
+        assert_eq!(ui.screen(), duration(210, 3_600));
+        ui.input(Input::Rotate(-5), 400, &mut u);
+        assert_eq!(ui.screen(), Screen::Duration { value: DeciCelsius(210), span: Some(Span::Always) });
+        assert_eq!(hold_shown_s(ui.screen(), &u), None);
         ui.input(Input::Press, 500, &mut u);
         assert_eq!(reg(&mut u, ru::SETPOINT_BASELINE), 210);
         assert_eq!(reg(&mut u, ru::OVERRIDE_REMAINING), 0);
@@ -1410,21 +1332,8 @@ mod tests {
     }
 
     #[test]
-    fn a_timer_turned_to_infinity_keeps_the_held_value() {
-        let mut u = held_unit(Back::Stays);
-        let mut ui = awake(&mut u, 0);
-        ui.input(Input::Press, 100, &mut u);
-        ui.input(Input::Rotate(30), 200, &mut u);
-        assert_eq!(ui.screen(), Screen::Timer { span: Some(Span::Always) });
-        ui.input(Input::Press, 300, &mut u);
-        assert_eq!(reg(&mut u, ru::SETPOINT_BASELINE), 230);
-        assert_eq!(reg(&mut u, ru::SETPOINT_EFFECTIVE), 230);
-        assert_eq!(reg(&mut u, ru::OVERRIDE_REMAINING), 0);
-    }
-
-    #[test]
     fn a_duration_open_as_changes_begin_to_go_back_goes_back() {
-        for detents in [1, 30] {
+        for detents in [1, -30] {
             let mut u = unit();
             let mut ui = awake(&mut u, 0);
             ui.input(Input::Rotate(3), 100, &mut u);
@@ -1476,57 +1385,16 @@ mod tests {
         ui.input(Input::Button, 1_100, &mut u);
         assert_eq!(ui.screen(), Screen::Duration { value: DeciCelsius(120), span: None });
         ui.input(Input::Rotate(-1), 1_200, &mut u);
-        ui.input(Input::Rotate(30), 1_300, &mut u);
-        assert_eq!(ui.screen(), duration(120, 43_200), "no ∞");
+        ui.input(Input::Rotate(-30), 1_300, &mut u);
+        assert_eq!(ui.screen(), duration(120, 3_600), "not for good");
         ui.input(Input::Press, 1_400, &mut u);
-        assert_eq!((reg(&mut u, ru::SETPOINT_EFFECTIVE), reg(&mut u, ru::OVERRIDE_REMAINING)), (120, 43_200));
-        ui.input(Input::Press, 1_500, &mut u);
-        ui.input(Input::Rotate(30), 1_600, &mut u);
-        assert_eq!(ui.screen(), Screen::Timer { span: Some(LONGEST) });
-
+        assert_eq!((reg(&mut u, ru::SETPOINT_EFFECTIVE), reg(&mut u, ru::OVERRIDE_REMAINING)), (120, 3_600));
         // Its hold ends while ADJUST shows it: a press sets nothing.
-        ui.input(Input::Press, 1_700, &mut u);
         ui.input(Input::Rotate(1), 1_800, &mut u);
         assert_eq!(ui.screen(), outside(120));
         u.cancel_hold();
         ui.input(Input::Press, 1_900, &mut u);
         assert_eq!((reg(&mut u, ru::SETPOINT_BASELINE), reg(&mut u, ru::OVERRIDE_REMAINING)), (185, 0));
-    }
-
-    #[test]
-    fn the_ladder() {
-        let (lo, hi) = (SHORTEST, LONGEST);
-        let mut s = lo;
-        let mut detents = 0;
-        while s.step(1, lo, hi) != s {
-            s = s.step(1, lo, hi);
-            detents += 1;
-        }
-        assert_eq!((s, detents), (Span::For(43_200), 23), "30 min to 12 h");
-        assert_eq!(Span::For(10_800).step(1, lo, hi), Span::For(12_600), "half hours all the way");
-        assert_eq!(Span::For(43_200).step(-1, lo, hi), Span::For(41_400));
-        assert_eq!(Span::For(8_100).step(1, lo, hi), Span::For(9_000), "off the ladder, to the next step up");
-        assert_eq!(Span::For(8_100).step(-1, lo, hi), Span::For(7_200), "and down");
-        assert_eq!(Span::For(1_800).step(-1, lo, hi), Span::For(1_800), "stops at 30 min");
-        assert_eq!(Span::For(1_800).step(100, lo, hi), Span::For(43_200), "stops at 12 h");
-        assert_eq!(Span::For(600).step(-1, lo, hi), Span::For(600), "below the ladder, turning down keeps it");
-        assert_eq!(Span::For(600).step(1, lo, hi), Span::For(1_800));
-        assert_eq!(Span::For(50_000).step(1, lo, hi), Span::For(50_000), "above the ladder, turning up keeps it");
-        assert_eq!(Span::For(50_000).step(-1, lo, hi), Span::For(43_200));
-        assert!(DURATIONS_S.contains(&HOLD_START_S));
-    }
-
-    #[test]
-    fn the_ladders_ends() {
-        let (end, always) = (Span::End, Span::Always);
-        assert_eq!(Span::For(600).step(-1, end, always), end, "the last minutes, down to END");
-        assert_eq!(Span::For(1_800).step(-2, end, always), end);
-        assert_eq!(end.step(1, end, always), SHORTEST);
-        assert_eq!(LONGEST.step(1, end, always), always);
-        assert_eq!(Span::For(50_000).step(1, end, always), always);
-        assert_eq!(always.step(5, end, always), always);
-        assert_eq!(always.step(-1, end, always), LONGEST);
-        assert!(end < Span::For(1) && Span::For(u32::MAX) < always, "ordered shortest to longest");
     }
 
     #[test]
@@ -1543,12 +1411,12 @@ mod tests {
 
         // Where a change goes back: after that long, or at 06:30's change
         // where that is sooner.
-        for (longest, shown, lasts) in [(3_600, None, 3_600), (3 * 3_600, Some(4_800), 4_800)] {
+        for (longest, shown, lasts) in [(3_600, Some(3_600), 3_600), (3 * 3_600, Some(4_800), 4_800)] {
             let mut u = scheduled_unit();
             write(&mut u, ru::OVERRIDE_DURATION.addr, &[longest]).unwrap();
             let mut ui = awake(&mut u, 0);
             ui.input(Input::Rotate(2), 1_000, &mut u);
-            assert_eq!(hold_shown_s(ui.screen(), &u), shown, "NA 1h, or DO 06:30");
+            assert_eq!(hold_shown_s(ui.screen(), &u), shown, "DO 06:10, or DO 06:30");
             ui.input(Input::Press, 2_000, &mut u);
             assert_eq!(held(&mut u), (205, lasts));
         }
@@ -1564,40 +1432,75 @@ mod tests {
     }
 
     #[test]
-    fn the_hold_button_lights_at_the_baseline_where_a_change_falls_within_its_hold() {
+    fn the_baseline_is_held_only_past_the_weeks_next_change() {
         let mut u = scheduled_unit();
-        assert_eq!(hold_button(&u, DeciCelsius(200)), HoldButton::Active, "a 2 h hold would keep 20.0 °C past 06:30");
+        assert_eq!(hold_button(&u, DeciCelsius(200)), HoldButton::Active);
+        assert_eq!(hold_button(&unit(), DeciCelsius(200)), HoldButton::Idle, "nothing changes in this week");
         let mut ui = awake(&mut u, 0);
         ui.input(Input::Rotate(1), 1_000, &mut u);
-        assert_eq!(ui.screen(), adjusting(200));
+        assert_eq!((ui.screen(), hold_shown_s(ui.screen(), &u)), (adjusting(200), None));
         ui.input(Input::Button, 1_500, &mut u);
-        assert!(matches!(ui.screen(), Screen::Duration { .. }), "{:?}", ui.screen());
-        assert_eq!(hold_shown_s(ui.screen(), &u), Some(HOLD_START_S));
+        assert_eq!(hold_shown_s(ui.screen(), &u), Some(110 * 60), "07:00, the first end past 06:30");
+        ui.input(Input::Rotate(-1), 1_600, &mut u);
+        assert_eq!(hold_shown_s(ui.screen(), &u), None, "nothing between it and for good");
+        ui.input(Input::Rotate(1), 1_700, &mut u);
         ui.input(Input::Press, 2_000, &mut u);
-        assert_eq!((reg(&mut u, ru::SETPOINT_OVERRIDE), reg(&mut u, ru::OVERRIDE_REMAINING)), (200, 7_200));
+        assert_eq!((reg(&mut u, ru::SETPOINT_OVERRIDE), reg(&mut u, ru::OVERRIDE_REMAINING)), (200, 6_600));
 
-        // A press at the baseline still applies normally: the hold ends.
+        // During it, the button keeps its end; a press at the baseline ends it.
         let mut ui = awake(&mut u, 3_000);
         ui.input(Input::Rotate(1), 4_000, &mut u);
+        ui.input(Input::Button, 4_100, &mut u);
+        assert_eq!(ui.screen(), Screen::Duration { value: DeciCelsius(200), span: None });
+        ui.input(Input::Press, 4_200, &mut u);
+        assert_eq!(reg(&mut u, ru::OVERRIDE_REMAINING), 6_600);
+        ui.input(Input::Rotate(1), 4_300, &mut u);
         ui.input(Input::Press, 5_000, &mut u);
         assert_eq!(reg(&mut u, ru::OVERRIDE_REMAINING), 0);
-
-        assert_eq!(
-            hold_button(&unit(), DeciCelsius(200)),
-            HoldButton::Idle,
-            "without a schedule the baseline is never held"
-        );
-        with_week(&mut u, 18..20);
-        assert_eq!(hold_button(&u, DeciCelsius(200)), HoldButton::Idle, "09:00 is past a 2 h hold");
     }
 
     #[test]
-    fn infinity_is_offered_while_a_change_is_ahead() {
+    fn an_end_chosen_just_before_midnight_stays_put_past_it() {
+        let mut u = unit();
+        let late = heatbus_registers::words_of(9_845 * 86_400 - 60);
+        write(&mut u, ru::LOCAL_TIME.addr, &late).unwrap();
+        let mut ui = awake(&mut u, 0);
+        ui.input(Input::Rotate(3), 1_000, &mut u);
+        ui.input(Input::Button, 1_100, &mut u);
+        assert_eq!(hold_shown_s(ui.screen(), &u), Some(7_260), "02:00, from 23:59");
+        ui.touched(true, 1_200, &mut u);
+        u.advance(120);
+        ui.touched(false, 121_000, &mut u);
+        assert_eq!(hold_shown_s(ui.screen(), &u), Some(7_140), "from 00:01");
+        ui.input(Input::Press, 121_100, &mut u);
+        assert_eq!(u.setpoint().remaining_s(), 7_140);
+    }
+
+    #[test]
+    fn a_chosen_end_stays_put_while_it_is_shown() {
+        let mut u = scheduled_unit();
+        let mut ui = awake(&mut u, 0);
+        ui.input(Input::Rotate(3), 1_000, &mut u);
+        ui.input(Input::Button, 1_100, &mut u);
+        assert_eq!(hold_shown_s(ui.screen(), &u), Some(4_800), "opens at 06:30, the week's next change");
+        ui.input(Input::Rotate(1), 1_200, &mut u);
+        assert_eq!(hold_shown_s(ui.screen(), &u), Some(110 * 60), "07:00");
+        assert_eq!(u.base_after(110 * 60), DeciCelsius(210), "then the morning's 21.0 °C");
+        // A finger on the glass keeps the screen open for a minute.
+        ui.touched(true, 1_300, &mut u);
+        u.advance(60);
+        ui.touched(false, 61_000, &mut u);
+        ui.input(Input::Press, 61_100, &mut u);
+        assert_eq!((reg(&mut u, ru::SETPOINT_EFFECTIVE), u.setpoint().remaining_s()), (210, 109 * 60));
+    }
+
+    #[test]
+    fn for_good_is_offered_while_a_change_is_ahead() {
         let mut u = scheduled_unit();
         let mut ui = awake(&mut u, 0);
         ui.input(Input::Rotate(2), 1_000, &mut u);
         ui.input(Input::Button, 1_500, &mut u);
-        ui.input(Input::Rotate(100), 2_000, &mut u);
+        ui.input(Input::Rotate(-100), 2_000, &mut u);
         assert_eq!(ui.screen(), Screen::Duration { value: DeciCelsius(205), span: Some(Span::Always) });
         ui.input(Input::Press, 2_500, &mut u);
         assert_eq!((reg(&mut u, ru::SETPOINT_BASELINE), reg(&mut u, ru::OVERRIDE_REMAINING)), (205, 0), "for good");

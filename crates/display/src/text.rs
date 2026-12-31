@@ -7,7 +7,10 @@ use core::fmt::Write;
 use heatbus_control::time;
 use heatbus_registers::enums::{DateFormat, TimeFormat};
 
+use crate::screen::End;
 use crate::words::Words;
+
+const MINUTES_A_DAY: u32 = 24 * 60;
 
 /// The longest line, in bytes.
 pub(crate) const CAPACITY: usize = 24;
@@ -90,6 +93,37 @@ impl Text {
         };
     }
 
+    /// The end of something, after "until": "DO 22:00" within a day of
+    /// `now_min` (minutes since 2000-01-01 00:00, local), "DO ND 16:00"
+    /// within a week, "DO 3 STY" beyond; or where there is no clock, "NA 2h".
+    pub(crate) fn end(&mut self, end: End, now_min: u32, format: TimeFormat, words: &Words) {
+        let at = match end {
+            End::At(at) => at,
+            End::In(minutes) => {
+                self.push(words.for_);
+                self.push(" ");
+                return self.duration(minutes, words);
+            }
+        };
+        let of_day = |minutes: u32| u16::try_from(minutes % MINUTES_A_DAY).unwrap_or(0);
+        let days = i32::try_from(at / MINUTES_A_DAY).unwrap_or(i32::MAX - time::DAYS_1970_TO_2000);
+        let days = days + time::DAYS_1970_TO_2000;
+        self.push(words.until);
+        self.push(" ");
+        match at.saturating_sub(now_min) / MINUTES_A_DAY {
+            0 => self.time(of_day(at), format, words),
+            1..7 => {
+                self.push(words.weekdays[usize::from(time::weekday(days))]);
+                self.push(" ");
+                self.time(of_day(at), format, words);
+            }
+            _ => {
+                let (_, month, day) = time::civil_from_days(days);
+                let _ = write!(self, "{day} {}", words.months[(month as usize + 11) % 12]);
+            }
+        }
+    }
+
     /// A length of time in minutes as "30 min", "2h", "2h30"; from two
     /// days on in days and whole hours, rounded up, as "3 DNI", "2 DNI 5h":
     /// a hold set from the admin page may last days (§8.7), and "53h20" is
@@ -166,6 +200,23 @@ mod tests {
         assert_eq!(text(|t| t.duration(2 * 24 * 60 + 4 * 60 + 1, &ENGLISH)), "2 DAYS 5h", "rounded up to the hour");
         assert_eq!(text(|t| t.duration(3 * 24 * 60 - 1, &POLISH)), "3 DNI", "and to the day");
         assert_eq!(text(|t| t.duration(u32::MAX.div_ceil(60), &POLISH)), "49710 DNI 7h", "the longest a hold counts");
+    }
+
+    #[test]
+    fn an_end_reads_by_how_far_it_is() {
+        // Thursday 10 December 2026, 21:47.
+        let day = u32::try_from(time::days_from_civil(2026, 12, 10) - time::DAYS_1970_TO_2000).unwrap();
+        let now = day * 1_440 + 21 * 60 + 47;
+        let pl = |end| text(|t| t.end(end, now, TimeFormat::H24, &POLISH));
+        let at = |days: u32, hour: u32| End::At((day + days) * 1_440 + hour * 60);
+        assert_eq!([pl(at(0, 22)), pl(at(1, 21))], ["DO 22:00", "DO 21:00"]);
+        assert_eq!([pl(at(1, 22)), pl(at(3, 16)), pl(at(7, 21))], ["DO PT 22:00", "DO ND 16:00", "DO CZ 21:00"]);
+        assert_eq!([pl(at(7, 22)), pl(at(24, 0))], ["DO 17 GRU", "DO 3 STY"], "a weekday names one day");
+        assert_eq!(pl(End::In(170)), "NA 2h50");
+        let en = |end| text(|t| t.end(end, now, TimeFormat::H12, &ENGLISH));
+        assert_eq!([en(at(3, 12)), en(at(24, 0))], ["UNTIL SUN 12:00 PM", "UNTIL 3 JAN"]);
+        assert_eq!(pl(End::At(now - 1)), "DO 21:46", "just past");
+        assert!(!pl(End::At(u32::MAX)).is_empty());
     }
 
     #[test]

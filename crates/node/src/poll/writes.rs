@@ -1221,7 +1221,7 @@ mod tests {
         assert!(b.poller.pending(b.now).contains(Group::Clock), "the last full read is an hour off now");
         b.run_until(36_500);
         assert_eq!(times(&b, CLOCK).len(), 2, "written at once: the mirror already shows it off");
-        assert_eq!(b.device.local_time_s(), Some(13 * 3_600 + 36));
+        assert_eq!(b.device.local_s().map(|s| s % 86_400), Some(13 * 3_600 + 36));
     }
 
     #[test]

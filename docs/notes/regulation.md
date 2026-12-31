@@ -45,7 +45,7 @@ On the bench (2026-12-15, release 0.8) the room unit, which has no sensors, put 
 - the coordinator writes each unit the next 24 h as 48 such cells, plus `setpoint_source`;
 - in an Auto zone a wall change is never a baseline change, but a hold, until the next scheduled change where the default is for good;
 - once schedules run, the hold button at the baseline lights where a scheduled change falls within the hold, and a tap there still means "apply normally";
-- the next change as one dim line under the setpoint ("18,0° OD 22:00").
+- the next change as one dim line under the setpoint ("18,0° OD 22:00"; since 31.12.2026 "DO 22:00", "POTEM 18,0°").
 
 Until the coordinator has schedules the baseline does not move on its own, so today's display is true.
 
