@@ -182,6 +182,8 @@ Every metric passes. The gap is the RX timeout (32 bit-times, 3.3 ms) plus the f
 
 No request went without a reply, the gaps between a reply's characters were under 1 µs, and the two drivers were never on at once.
 
+"K2 off until the unit is on" can be less than the 1750 µs of silence the unit waits for at 115200, as K2's own direction pin sometimes falls late: 10 µs after its last stop bit at the median, but 283 µs at the 99th percentile and 832 µs at most (at 9600: 29 µs at the median, 768 µs at most). It stayed inside the silence every time (`docs/notes/next.md`, "The code").
+
 **Since 2026-12-11 the firmware sleeps when idle.** It runs `heatbus_rp::executor` (`firmware/rp`) instead of embassy's thread executor, which never slept on the RP2350. The measurements above were made before that change. It ran on the bench on 2026-12-14, after B2, answering the coordinator of step 3 at protocol 1.1. Its reply came 7.01–7.12 ms after each request (median 7.02), against 6.99–7.06 ms before the change, so sleeping costs the reply next to nothing. That was measured from the coordinator's side (`firmware/coordinator/README.md`), since the analyser's room-unit channels were no longer wired. The other step 1 metrics (the driver's release, gaps inside replies) were not repeated.
 
 ## Settings in flash
