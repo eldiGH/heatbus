@@ -293,7 +293,8 @@ fn link_uart(
 /// and a frame whenever something changed. A frame takes at most about
 /// 30 ms to draw and send, well inside the coordinator's 100 ms for the
 /// first byte of a reply (`heatbus_node::poll::REPLY_TIMEOUT_MS`), so a
-/// request waits at most a frame.
+/// request waits at most a frame. Its reply then goes out beside this loop
+/// (`heatbus_rp::rs485`), which draws on.
 async fn run(mut state: State, mut display: Display, link: &mut Link<FLASH_SIZE>) -> ! {
     let mut buf = [0u8; 64];
     loop {

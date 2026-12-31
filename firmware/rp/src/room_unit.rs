@@ -7,7 +7,10 @@
 //! - **The link (§5.2):** a Modbus RTU slave on a [`Port`], answered from
 //!   the model (`heatbus_node::room_unit::RoomUnit`) and the `update` block.
 //!   Frames end by length; [`RESYNC`] of silence only drops a frame cut off.
-//!   `cmd` takes a reboot and the line's speed (§5.5).
+//!   `cmd` takes a reboot and the line's speed (§5.5). A reply goes out
+//!   beside the main loop ([`crate::rs485`]), which draws on meanwhile; what
+//!   must follow it (a restart, another speed, a write to flash) waits for
+//!   its end.
 //! - **The settings (§5.6, §12.8):** those marked NVM in the spec survive a
 //!   power cut in region 0 of the NVM area ([`SETTINGS`]). A change is saved
 //!   [`SAVE_AFTER`] after the last one, once the bus has been quiet for
@@ -85,9 +88,9 @@ const _: () = assert!(nvm::BYTES <= Region::<SLOT>::MAX_PAYLOAD, "the settings f
 /// of changes (the ring turned again, a coordinator writing several
 /// groups) costs one record.
 pub const SAVE_AFTER: Duration = Duration::from_secs(2);
-/// ... and only once the bus has been this long without a byte: the
-/// coordinator's requests come in bursts about 10 ms apart, and a look four
-/// times a second, so this falls after a burst's last reply.
+/// ... and only once the bus has been this long without a byte, either way:
+/// the coordinator's requests come in bursts about 10 ms apart, and a look
+/// four times a second, so this falls after a burst's last reply.
 pub const QUIET: Duration = Duration::from_millis(60);
 
 /// The room unit's side of the bus, on a flash of `FLASH_SIZE` bytes.
@@ -98,8 +101,8 @@ pub struct Link<const FLASH_SIZE: usize> {
     rx: Receiver,
     /// The line's speed (§5.5).
     speed: Speed,
-    /// When the last byte arrived.
-    last_rx: Instant,
+    /// When the last byte arrived, or the last reply was found to be out.
+    last_byte: Instant,
     /// The reply being sent.
     out: [u8; MAX_ADU],
     nvm: Nvm<'static, FLASH_SIZE>,
@@ -153,7 +156,7 @@ impl<const FLASH_SIZE: usize> Link<FLASH_SIZE> {
             port: None,
             rx: Receiver::new(Direction::Request),
             speed: Speed::new(),
-            last_rx: Instant::now(),
+            last_byte: Instant::now(),
             out: [0; MAX_ADU],
             nvm,
             settings,
@@ -181,8 +184,8 @@ impl<const FLASH_SIZE: usize> Link<FLASH_SIZE> {
         self.port = Some(port);
     }
 
-    /// Wait for received bytes and copy them into `buf`; never, without a
-    /// port. Cancel-safe.
+    /// Wait for received bytes and copy them into `buf`, or, with 0 bytes,
+    /// for the end of a reply on its way; never, without a port. Cancel-safe.
     pub async fn read(&mut self, buf: &mut [u8]) -> Result<usize, uart::Error> {
         match self.port.as_mut() {
             Some(port) => port.read(buf).await,
@@ -194,8 +197,12 @@ impl<const FLASH_SIZE: usize> Link<FLASH_SIZE> {
     /// frame cut off to close, a save due, or a fast line to drop back.
     pub fn due(&self) -> Instant {
         let at = self.tick_at();
-        let at = if self.rx.in_frame() { at.min(self.last_rx + RESYNC) } else { at };
-        let at = self.save.due().map_or(at, |due| at.min(Instant::from_millis(due).max(self.last_rx + QUIET)));
+        let at = if self.rx.in_frame() { at.min(self.last_byte + RESYNC) } else { at };
+        let at = match (self.save.due(), self.quiet_at()) {
+            (Some(due), Some(quiet)) => at.min(Instant::from_millis(due).max(quiet)),
+            // The end of the reply on its way wakes the loop (`Link::read`).
+            _ => at,
+        };
         self.speed.fallback_ms().map_or(at, |fallback| at.min(Instant::from_millis(fallback)))
     }
 
@@ -203,14 +210,29 @@ impl<const FLASH_SIZE: usize> Link<FLASH_SIZE> {
     /// the bus is quiet, as the image can be confirmed only then.
     fn tick_at(&self) -> Instant {
         if self.trial.is_on() {
-            Instant::from_millis(check_at(self.next_tick.as_millis(), (self.last_rx + QUIET).as_millis() + 1))
+            let quiet = self.quiet_at().map_or(u64::MAX, |at| at.as_millis() + 1);
+            Instant::from_millis(check_at(self.next_tick.as_millis(), quiet))
         } else {
             self.next_tick
         }
     }
 
-    /// Bytes arrived, or the UART reported an error: answer each request
-    /// they complete from `unit`, and act on what it asked for.
+    /// When the bus has been quiet for [`QUIET`], if nothing more comes;
+    /// `None` while a reply is on its way.
+    fn quiet_at(&self) -> Option<Instant> {
+        let sending = self.port.as_ref().is_some_and(Port::sending);
+        (!sending).then(|| self.last_byte + QUIET)
+    }
+
+    /// Whether the bus is quiet, so that the chip may stall for a write to
+    /// flash.
+    fn quiet(&self, now: Instant) -> bool {
+        self.quiet_at().is_some_and(|at| now >= at)
+    }
+
+    /// Bytes arrived, a reply ended (no bytes), or the UART reported an
+    /// error: answer the request they complete from `unit`, and act on what
+    /// it asked for.
     pub async fn received(&mut self, read: Result<&[u8], uart::Error>, unit: &mut RoomUnit) {
         let bytes = match read {
             Ok(bytes) => bytes,
@@ -223,15 +245,19 @@ impl<const FLASH_SIZE: usize> Link<FLASH_SIZE> {
                 return;
             }
         };
-        self.last_rx = Instant::now();
+        self.last_byte = Instant::now();
         for &byte in bytes {
             let Some(frame) = self.rx.push(byte) else { continue };
             let safe = self.crashes.safe();
             let partition = &mut Other::new(&mut self.nvm, self.slot);
             if let Some(len) = handle(frame, unit, safe, &mut self.update, partition, &mut self.speed, &mut self.out) {
                 self.answered = true;
-                self.send(len).await;
+                self.send(len);
                 self.rx.clear();
+                self.after_reply(unit).await;
+                // Nobody may send before this reply is out: what is left is
+                // no request.
+                break;
             }
             self.after_reply(unit).await;
         }
@@ -254,7 +280,7 @@ impl<const FLASH_SIZE: usize> Link<FLASH_SIZE> {
             self.received(read.map(|n| &buf[..n]), unit).await;
         }
         let now = Instant::now();
-        if self.rx.in_frame() && now >= self.last_rx + RESYNC {
+        if self.rx.in_frame() && now >= self.last_byte + RESYNC {
             // Silence closes a frame of unknown length or drops a truncated one.
             let safe = self.crashes.safe();
             let partition = &mut Other::new(&mut self.nvm, self.slot);
@@ -262,7 +288,7 @@ impl<const FLASH_SIZE: usize> Link<FLASH_SIZE> {
                 handle(frame, unit, safe, &mut self.update, partition, &mut self.speed, &mut self.out)
             });
             if let Some(len) = reply {
-                self.send(len).await;
+                self.send(len);
             }
             self.rx.clear();
             self.after_reply(unit).await;
@@ -270,11 +296,11 @@ impl<const FLASH_SIZE: usize> Link<FLASH_SIZE> {
         if let Some(baud) = self.speed.tick(now.as_millis()) {
             info!("link: no request for {=u64} ms; back to {=u32} baud", baud::FALLBACK_MS, baud);
             if let Some(port) = self.port.as_mut() {
-                port.set_baud(baud);
+                port.set_baud(baud).await;
             }
         }
         self.track(unit);
-        if now >= self.last_rx + QUIET && self.save.take_due(now.as_millis()) {
+        if self.quiet(now) && self.save.take_due(now.as_millis()) {
             self.persist(unit);
         }
         if now < self.tick_at() {
@@ -285,7 +311,7 @@ impl<const FLASH_SIZE: usize> Link<FLASH_SIZE> {
         // A new image works once it has answered its coordinator; it
         // confirms itself while the bus is quiet, as the boot ROM stalls
         // the chip as an erase does.
-        let blocked = crate::update::blocked(true, self.answered, now >= self.last_rx + QUIET);
+        let blocked = crate::update::blocked(true, self.answered, self.quiet(now));
         if self.trial.tick(now, blocked, &mut self.watchdog, WATCHDOG) {
             self.watchdog.feed(WATCHDOG);
         }
@@ -303,17 +329,26 @@ impl<const FLASH_SIZE: usize> Link<FLASH_SIZE> {
         }
     }
 
-    /// Send the reply of `len` bytes in `out`.
-    async fn send(&mut self, len: usize) {
+    /// Start sending the reply of `len` bytes in `out`.
+    fn send(&mut self, len: usize) {
         if let Some(port) = self.port.as_mut() {
-            port.transmit(&self.out[..len]).await;
+            port.send(&self.out[..len]);
         }
     }
 
-    /// Act on what the last request asked for, now that its reply is out.
+    /// Wait until the reply on its way, if any, is out.
+    async fn settled(&mut self) {
+        if let Some(port) = self.port.as_mut() {
+            port.settled().await;
+            self.last_byte = Instant::now();
+        }
+    }
+
+    /// Act on what the last request asked for, once its reply is out.
     async fn after_reply(&mut self, unit: &mut RoomUnit) {
         match unit.take_command() {
             Some(Command::Reboot) => {
+                self.settled().await;
                 self.persist_waiting(unit);
                 crate::reset::reboot().await;
             }
@@ -321,7 +356,7 @@ impl<const FLASH_SIZE: usize> Link<FLASH_SIZE> {
                 if let Some(baud) = self.speed.command(cmd, Instant::now().as_millis()) {
                     info!("link: {=u32} baud", baud);
                     if let Some(port) = self.port.as_mut() {
-                        port.set_baud(baud);
+                        port.set_baud(baud).await;
                     }
                 }
             }
@@ -329,6 +364,7 @@ impl<const FLASH_SIZE: usize> Link<FLASH_SIZE> {
             None => {}
         }
         if self.update.take_apply() {
+            self.settled().await;
             self.persist_waiting(unit);
             crate::update::reboot_into(self.slot);
         }
