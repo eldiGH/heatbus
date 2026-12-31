@@ -9,22 +9,50 @@ use heatbus_node::baud;
 use heatbus_node::poll::{Failure, REPLY_TIMEOUT_MS};
 use heatbus_protocol::rtu::{Adu, Direction, Receiver, timing};
 
+use crate::outbox::{Held, Outbox};
 use crate::rs485::Rs485;
 use crate::uart::UartLine;
 
 /// The RS-485 line on PIO0: state machine 0 sends, 1 receives.
 pub type PioLine = Rs485<'static, PIO0, 0, 1>;
 
+/// The PIO line's way to its sender.
+pub static PIO_OUTBOX: Outbox<PioLine> = Outbox::new();
+/// The UART line's.
+pub static UART_OUTBOX: Outbox<UartLine> = Outbox::new();
+
+/// Sends the PIO line's requests, on the urgent executor.
+#[embassy_executor::task]
+pub async fn pio_sender() -> ! {
+    loop {
+        let outgoing = PIO_OUTBOX.next().await;
+        let (line, frame) = outgoing.parts();
+        line.transmit(frame).await;
+        PIO_OUTBOX.sent(outgoing).await;
+    }
+}
+
+/// Sends the UART line's requests, on the urgent executor.
+#[embassy_executor::task]
+pub async fn uart_sender() -> ! {
+    loop {
+        let outgoing = UART_OUTBOX.next().await;
+        let (line, frame) = outgoing.parts();
+        line.transmit(frame).await;
+        UART_OUTBOX.sent(outgoing).await;
+    }
+}
+
 /// A master port's line.
 pub enum Line {
     /// RS-485 on PIO0.
-    Pio(PioLine),
+    Pio(Held<PioLine>),
     /// One of the chip's UARTs.
-    Uart(UartLine),
+    Uart(Held<UartLine>),
 }
 
 impl Line {
-    const fn baud(&self) -> u32 {
+    fn baud(&self) -> u32 {
         match self {
             Line::Pio(line) => line.baud(),
             Line::Uart(line) => line.baud(),
@@ -68,7 +96,7 @@ impl Line {
         }
     }
 
-    const fn framing_errors(&self) -> u32 {
+    fn framing_errors(&self) -> u32 {
         match self {
             Line::Pio(line) => line.framing_errors(),
             Line::Uart(line) => line.framing_errors(),
@@ -211,7 +239,7 @@ impl Port {
     }
 
     /// Characters the line dropped for a bad stop bit, since start.
-    pub const fn framing_errors(&self) -> u32 {
+    pub fn framing_errors(&self) -> u32 {
         self.line.framing_errors()
     }
 }

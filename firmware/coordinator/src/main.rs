@@ -76,6 +76,7 @@ extern crate alloc;
 mod certificate;
 mod https;
 mod mqtt;
+mod outbox;
 mod port;
 mod random;
 mod rs485;
@@ -600,6 +601,28 @@ fn spawn_gp25_led(spawner: Spawner) {
     spawner.spawn(heatbus_rp::led::run(Output::new(led, Level::Low)).expect("spawned once"));
 }
 
+/// The ports' tasks: the master lines', where they are given (not in safe
+/// mode), and the upstream line's. Each line's sender runs on the urgent
+/// executor, so a frame ends on time whatever else core 0 does.
+fn spawn_ports(
+    spawner: Spawner,
+    masters: Option<(port::PioLine, UartLine)>,
+    up_line: upstream::Line,
+    shared: &'static SharedCell,
+) {
+    let urgent = heatbus_rp::executor::start_urgent();
+    if let Some((line, port_2)) = masters {
+        let line = Line::Pio(port::PIO_OUTBOX.hold(line));
+        let port_2 = Line::Uart(port::UART_OUTBOX.hold(port_2));
+        urgent.spawn(port::pio_sender().expect("spawned once"));
+        urgent.spawn(port::uart_sender().expect("spawned once"));
+        spawner.spawn(master_port(1, Port::new(line), shared).expect("spawned once"));
+        spawner.spawn(master_port(2, Port::new(port_2), shared).expect("spawned once"));
+    }
+    urgent.spawn(upstream::sender().expect("spawned once"));
+    spawner.spawn(upstream_port(Upstream::new(upstream::OUTBOX.hold(up_line)), shared).expect("spawned once"));
+}
+
 /// Sets the coordinator up, spawns the port tasks, and feeds the watchdog
 /// while every port's task lives.
 #[embassy_executor::task]
@@ -648,11 +671,9 @@ async fn main_task(spawner: Spawner) {
 
     let shared = shared_state(Nvm::new(p.FLASH), boot.trial, slot, safe, crash);
     if !safe {
-        spawner.spawn(master_port(1, Port::new(Line::Pio(line)), shared).expect("spawned once"));
-        spawner.spawn(master_port(2, Port::new(Line::Uart(port_2)), shared).expect("spawned once"));
         spawner.spawn(rtc_task(rtc_bus, shared).expect("spawned once"));
     }
-    spawner.spawn(upstream_port(Upstream::new(up_line), shared).expect("spawned once"));
+    spawn_ports(spawner, (!safe).then_some((line, port_2)), up_line, shared);
     spawn_signalled(spawner, shared);
 
     // The Wi-Fi chip, where the board has one, and the status LED: the

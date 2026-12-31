@@ -232,7 +232,9 @@ impl<'d, PIO: Instance, const TX: usize, const RX: usize> Rs485<'d, PIO, TX, RX>
     /// Send one frame. The driver is on from one bit time before the first
     /// start bit until the last stop bit is out, and the receiver is stopped
     /// meanwhile: the transceiver's own receiver is off, and what RO shows
-    /// then is not the bus.
+    /// then is not the bus. Run it on the urgent executor ([`crate::outbox`]):
+    /// up to 115200 baud the frame's end is waited for with timers, which
+    /// other tasks of the same executor hold up.
     pub async fn transmit(&mut self, frame: &[u8]) {
         if frame.is_empty() {
             return;
@@ -249,10 +251,10 @@ impl<'d, PIO: Instance, const TX: usize, const RX: usize> Rs485<'d, PIO, TX, RX>
         if no_yield {
             // The whole frame without giving way: awaiting the DMA's end
             // would leave the turnaround to whenever the executor next polls
-            // this task, and another task on core 0 may hold it past the
-            // 500 µs silence. At most 256 bytes, 2.6 ms at 1 Mbaud: less
-            // than the 8 characters a PIO line's joined FIFO holds at 9600 (its
-            // only speed without DMA), and the UART's port is driven by its
+            // this task, and another task there may hold it past the 500 µs
+            // silence. At most 256 bytes, 2.6 ms at 1 Mbaud: less than the 8
+            // characters a PIO line's joined FIFO holds at 9600 (its only
+            // speed without DMA), and the UART's port is driven by its
             // interrupt.
             for &byte in frame {
                 while !self.tx.tx().try_push(u32::from(byte)) {}
@@ -279,9 +281,10 @@ impl<'d, PIO: Instance, const TX: usize, const RX: usize> Rs485<'d, PIO, TX, RX>
         if no_yield {
             // At most the FIFO's 8 characters and the one in the machine:
             // 90 µs at 1 Mbaud, in a loop. Every `Timer` gives way at least
-            // once, and after a flash write the tasks that then run took
-            // longer than the silence (bench, 18.12.2026: 15 of the PC's
-            // requests in one transfer arrived before the receiver was on).
+            // once, and in the port's own task, after a flash write, the
+            // tasks that then ran took longer than the silence (bench,
+            // 18.12.2026: 15 of the PC's requests in one transfer arrived
+            // before the receiver was on).
             while !self.tx.tx().empty() {}
             self.tx.tx().stalled();
             while !self.tx.tx().stalled() {}

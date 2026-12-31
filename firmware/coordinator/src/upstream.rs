@@ -14,12 +14,27 @@ use embassy_time::{Duration, Instant, Timer};
 use heatbus_protocol::rtu::{Adu, Direction, FrameError, Receiver, timing};
 
 use crate::low_ms;
+use crate::outbox::{Held, Outbox};
 use crate::rs485::Rs485;
 
 /// The line of the upstream port: PIO1, state machine 2 sends, 3 receives;
 /// not 0 and 1, which the room-unit port's line takes on PIO0 (`rs485`:
 /// embassy-rp shares its FIFO wakers between PIOs).
 pub type Line = Rs485<'static, PIO1, 2, 3>;
+
+/// The line's way to its sender.
+pub static OUTBOX: Outbox<Line> = Outbox::new();
+
+/// Sends the replies, on the urgent executor.
+#[embassy_executor::task]
+pub async fn sender() -> ! {
+    loop {
+        let outgoing = OUTBOX.next().await;
+        let (line, frame) = outgoing.parts();
+        line.transmit(frame).await;
+        OUTBOX.sent(outgoing).await;
+    }
+}
 
 /// Silence after which a partial request is dropped, or one of unknown
 /// length closed. Requests end by their length; this only resynchronises.
@@ -56,7 +71,7 @@ fn went_quiet(now: Instant) {
 
 /// The upstream port: the line, and the request being assembled.
 pub struct Upstream {
-    line: Line,
+    line: Held<Line>,
     rx: Receiver,
     /// Silence kept after a request before its reply: t3.5 from the end of
     /// its last stop bit. A byte is handed over in the middle of its stop
@@ -69,7 +84,7 @@ pub struct Upstream {
 
 impl Upstream {
     /// The port on `line`, at the line's speed.
-    pub fn new(line: Line) -> Upstream {
+    pub fn new(line: Held<Line>) -> Upstream {
         let quiet = Self::quiet(line.baud());
         Upstream { line, rx: Receiver::new(Direction::Request), quiet, last_byte: Instant::now() }
     }
@@ -121,7 +136,7 @@ impl Upstream {
     }
 
     /// Characters the line dropped for a bad stop bit, since start.
-    pub const fn framing_errors(&self) -> u32 {
+    pub fn framing_errors(&self) -> u32 {
         self.line.framing_errors()
     }
 }

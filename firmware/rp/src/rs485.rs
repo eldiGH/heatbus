@@ -7,8 +7,8 @@
 //! **A reply goes out beside the main loop.** A full block takes 270 ms at
 //! 9600 baud, and a unit that waited for it drew nothing meanwhile: a fade
 //! of 200 ms showed as a jump (bench, 30.12.2026). So a task of its own
-//! sends it ([`sender`]), on an executor in a software interrupt above
-//! thread mode, as the ring's reader is: the direction pin falls when the
+//! sends it ([`sender`]), on the urgent executor, above thread mode
+//! ([`executor::start_urgent`]): the direction pin falls when the
 //! last bit is out, before the coordinator may send again, even while the
 //! main loop draws.
 //!
@@ -23,11 +23,8 @@
 use core::task::Poll;
 
 use defmt::{debug, warn};
-use embassy_executor::InterruptExecutor;
 use embassy_futures::poll_once;
 use embassy_rp::gpio::Output;
-use embassy_rp::interrupt;
-use embassy_rp::interrupt::{InterruptExt, Priority};
 use embassy_rp::pac;
 use embassy_rp::uart::{self, BufferedUart};
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
@@ -37,6 +34,8 @@ use embedded_io_async::{Read, Write};
 use heatbus_protocol::rtu::{MAX_ADU, timing};
 use static_cell::StaticCell;
 
+use crate::executor;
+
 /// The line, in one place for good: what passes between the main loop and
 /// the sender is a reference to it.
 static LINE: StaticCell<Line> = StaticCell::new();
@@ -44,19 +43,6 @@ static LINE: StaticCell<Line> = StaticCell::new();
 static REPLIES: Channel<CriticalSectionRawMutex, &'static mut Line, 1> = Channel::new();
 /// Back from the sender: the line, its reply out.
 static SENT: Channel<CriticalSectionRawMutex, &'static mut Line, 1> = Channel::new();
-
-/// The sender's executor, run from `SWI_IRQ_1`.
-static EXECUTOR: InterruptExecutor = InterruptExecutor::new();
-
-#[interrupt]
-fn SWI_IRQ_1() {
-    // SAFETY: this is SWI_IRQ_1's handler, the only caller of
-    // `on_interrupt`, and the interrupt is enabled only by `EXECUTOR.start`.
-    #[expect(unsafe_code, reason = "an interrupt executor is polled from its interrupt's handler")]
-    unsafe {
-        EXECUTOR.on_interrupt();
-    }
-}
 
 /// Sends each reply and hands the line back.
 #[embassy_executor::task]
@@ -84,9 +70,7 @@ impl Port {
         // character) and reach the buffer (the 32-bit RX timeout), then drop it.
         Timer::after(line.char * 5).await;
         line.discard_input();
-        // Below the drivers' interrupts (priority 0), which feed the UART.
-        interrupt::SWI_IRQ_1.set_priority(Priority::P2);
-        EXECUTOR.start(interrupt::SWI_IRQ_1).spawn(sender().expect("the sender is spawned once"));
+        executor::start_urgent().spawn(sender().expect("the sender is spawned once"));
         Port { line: Some(line) }
     }
 

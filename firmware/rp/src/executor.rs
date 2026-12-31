@@ -35,17 +35,27 @@
 //! SIO doorbell, whose handler marks it there. Either way the woken core's
 //! `wfi` ends.
 //!
+//! **What must not wait behind core 0's other tasks** runs on a third
+//! executor, polled from `SWI_IRQ_1` above thread mode ([`start_urgent`]):
+//! the senders of RS-485 frames, whose direction pin falls when the last bit
+//! is out. A plain `InterruptExecutor` would not do beside a second core
+//! with tasks: embassy-rp's timer queue wakes whatever is due on the core
+//! that sets the next alarm, and pended in core 1's NVIC the executor would
+//! never be polled, a line's driver left on. So here too core 1 rings core
+//! 0's doorbell.
+//!
 //! Contract: [`run`] is called once, from `main` on core 0, before anything
 //! else; [`run_core1`], where a firmware uses the second core for tasks,
-//! once, as the entry of `embassy_rp::multicore::spawn_core1`. Nothing else
-//! uses `SWI_IRQ_3`, `SWI_IRQ_4` or `SIO_IRQ_BELL`.
+//! once, as the entry of `embassy_rp::multicore::spawn_core1`;
+//! [`start_urgent`] at most once, on core 0. Nothing else uses `SWI_IRQ_1`,
+//! `SWI_IRQ_3`, `SWI_IRQ_4` or `SIO_IRQ_BELL`.
 
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use cortex_m::interrupt::InterruptNumber;
-use embassy_executor::{Spawner, raw};
+use embassy_executor::{InterruptExecutor, SendSpawner, Spawner, raw};
 use embassy_rp::interrupt;
-use embassy_rp::interrupt::InterruptExt;
+use embassy_rp::interrupt::{InterruptExt, Priority};
 use embassy_rp::multicore::{CoreId, current_core};
 use embassy_rp::pac;
 use static_cell::StaticCell;
@@ -55,6 +65,15 @@ static EXECUTOR_0: StaticCell<raw::Executor> = StaticCell::new();
 
 /// Core 1's.
 static EXECUTOR_1: StaticCell<raw::Executor> = StaticCell::new();
+
+/// Core 0's for what must not wait behind its other tasks, polled from
+/// `SWI_IRQ_1`.
+static URGENT: InterruptExecutor = InterruptExecutor::new();
+
+/// The doorbell that wakes the executor a core runs in thread mode.
+const BELL_THREAD: u8 = 1 << 0;
+/// The doorbell that wakes [`URGENT`], on core 0.
+const BELL_URGENT: u8 = 1 << 1;
 
 /// Set when a task of core 0's (index 0) or core 1's is woken; cleared
 /// before each poll.
@@ -76,8 +95,13 @@ fn wake(core: CoreId) {
     if current_core() == core {
         WOKEN[index(core)].store(true, Ordering::SeqCst);
     } else {
-        pac::SIO.doorbell_out_set().write_value(pac::sio::regs::DoorbellOutSet(1));
+        ring(BELL_THREAD);
     }
+}
+
+/// Rings the other core's `bell`.
+fn ring(bell: u8) {
+    pac::SIO.doorbell_out_set().write_value(pac::sio::regs::DoorbellOutSet(bell.into()));
 }
 
 #[interrupt]
@@ -91,9 +115,30 @@ fn SWI_IRQ_3() {
 }
 
 #[interrupt]
+fn SWI_IRQ_1() {
+    if current_core() == CoreId::Core0 {
+        // SAFETY: this is SWI_IRQ_1's handler, the only caller of
+        // `on_interrupt`. On core 0 the interrupt is enabled only by
+        // `URGENT.start`, and core 1 never gets here.
+        #[expect(unsafe_code, reason = "an interrupt executor is polled from its interrupt's handler")]
+        unsafe {
+            URGENT.on_interrupt();
+        }
+    } else {
+        ring(BELL_URGENT);
+    }
+}
+
+#[interrupt]
 fn SIO_IRQ_BELL() {
-    pac::SIO.doorbell_in_clr().write_value(pac::sio::regs::DoorbellInClr(1));
-    WOKEN[index(current_core())].store(true, Ordering::SeqCst);
+    let rung = pac::SIO.doorbell_in_clr().read().0;
+    pac::SIO.doorbell_in_clr().write_value(pac::sio::regs::DoorbellInClr(rung));
+    if rung & u32::from(BELL_THREAD) != 0 {
+        WOKEN[index(current_core())].store(true, Ordering::SeqCst);
+    }
+    if rung & u32::from(BELL_URGENT) != 0 {
+        interrupt::SWI_IRQ_1.pend();
+    }
 }
 
 /// Enables this core's view of the executors' interrupts.
@@ -119,7 +164,21 @@ pub fn run(start: impl FnOnce(Spawner)) -> ! {
 /// and wake as core 0's do; a waker may run on either core.
 pub fn run_core1(start: impl FnOnce(Spawner)) -> ! {
     enable_interrupts();
+    // SAFETY: on this core the handler only rings a doorbell.
+    #[expect(unsafe_code, reason = "unmasking an interrupt")]
+    unsafe {
+        interrupt::SWI_IRQ_1.enable();
+    }
     serve(&EXECUTOR_1, CoreId::Core1, interrupt::SWI_IRQ_3.number(), start)
+}
+
+/// Starts core 0's executor for what must not wait behind its other tasks,
+/// above thread mode but below the drivers' interrupts (priority 0), and
+/// gives its spawner. A task on it holds up every other task of core 0's
+/// while it runs, so it only waits and does little in between.
+pub fn start_urgent() -> SendSpawner {
+    interrupt::SWI_IRQ_1.set_priority(Priority::P2);
+    URGENT.start(interrupt::SWI_IRQ_1)
 }
 
 /// Polls `cell`'s executor on `core`, its pender pending `irq`.
