@@ -823,11 +823,11 @@ impl Gauge {
 
 /// ADJUST, but for the candidate (the figure): the ring filled to `ring`,
 /// and the condensation guard's floor marked on it; the limit at the ring's
-/// end, where the candidate stands at one; above, a warning
-/// where the candidate lies below that floor, else what a press does: during a hold, when it still ends (a press keeps its end),
-/// or KONIEC where the press ends it; else the default hold; below, the
-/// setpoint in effect where the candidate differs from it, and the hold
-/// button.
+/// end, where the candidate stands at one; above, a warning where the
+/// candidate lies below that floor, else what a press does: during a hold,
+/// when it still ends (a press keeps its end), or KONIEC where the press
+/// ends it; else the default hold; below, the setpoint in effect where the
+/// candidate differs from it, and the hold button.
 fn adjust(s: &mut Scene, view: &View, candidate: DeciCelsius, limit: Option<Limit>, ring: Option<i32>, words: &Words) {
     ring_track(s);
     if let Some(to) = ring {
