@@ -601,19 +601,22 @@ fn spawn_gp25_led(spawner: Spawner) {
     spawner.spawn(heatbus_rp::led::run(Output::new(led, Level::Low)).expect("spawned once"));
 }
 
-/// The ports' tasks: the master lines', where they are given (not in safe
-/// mode), and the upstream line's. Each line's sender runs on the urgent
-/// executor, so a frame ends on time whatever else core 0 does.
+/// The ports' tasks: the upstream line's and, but for safe mode, the master
+/// lines'. Each line's sender runs on the urgent executor, so a frame ends
+/// on time whatever else core 0 does.
 fn spawn_ports(
     spawner: Spawner,
-    masters: Option<(port::PioLine, UartLine)>,
+    (line, port_2): (port::PioLine, UartLine),
     up_line: upstream::Line,
     shared: &'static SharedCell,
+    safe: bool,
 ) {
     let urgent = heatbus_rp::executor::start_urgent();
-    if let Some((line, port_2)) = masters {
-        let line = Line::Pio(port::PIO_OUTBOX.hold(line));
-        let port_2 = Line::Uart(port::UART_OUTBOX.hold(port_2));
+    // In their places in safe mode too: a line dropped would let its
+    // direction pin go, and the transceiver could drive the bus.
+    let line = Line::Pio(port::PIO_OUTBOX.hold(line));
+    let port_2 = Line::Uart(port::UART_OUTBOX.hold(port_2));
+    if !safe {
         urgent.spawn(port::pio_sender().expect("spawned once"));
         urgent.spawn(port::uart_sender().expect("spawned once"));
         spawner.spawn(master_port(1, Port::new(line), shared).expect("spawned once"));
@@ -673,7 +676,7 @@ async fn main_task(spawner: Spawner) {
     if !safe {
         spawner.spawn(rtc_task(rtc_bus, shared).expect("spawned once"));
     }
-    spawn_ports(spawner, (!safe).then_some((line, port_2)), up_line, shared);
+    spawn_ports(spawner, (line, port_2), up_line, shared, safe);
     spawn_signalled(spawner, shared);
 
     // The Wi-Fi chip, where the board has one, and the status LED: the

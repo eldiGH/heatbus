@@ -275,7 +275,7 @@ K2's direction pin on the line to the Pico 2 unit, before and after each line go
 | 115200 baud, a release sent to the unit: median, 99th percentile, most | 10 µs, 283 µs, 832 µs (406) | 8 µs, 17 µs, 22 µs (407) |
 | K2 off until the unit is on, at 115200 | 1.6 ms or more | 2.1 ms or more |
 
-No request went without a reply, and never were both drivers on. K1's replies to the PC, 200 of them on 0.277 with its network running on core 1: low 7 to 37 µs after the last stop bit. Core 0's stack: 7,024 (K1) and 7,112 (K2) of 28,540 B never used.
+No request went without a reply, and never were both drivers on. K1's replies to the PC, 200 of them on 0.277 with its network running on core 1: low 7 to 37 µs after the last stop bit. Core 0's stack: 7,024 (K1) and 7,112 (K2) of 28,540 B never used. A sender is polled on that stack, on top of whatever runs then: by the ELF's frames 0.55 KB at most, its panic's path and the interrupt's own frame included, where the deepest task, a port's with a save in it, takes 16.2 KB.
 
 ## B2, from 2026-12-10
 
