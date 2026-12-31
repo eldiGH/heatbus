@@ -39,7 +39,7 @@ pub const DETENTS_PER_TURN: u16 = 24;
 /// With [`Ring::Knob`], a finger that stays this close to where it landed
 /// taps, however it slides: about 3 mm on the 1.43" glass, 3.7 mm on the
 /// 1.75" (§7.1). A drag from here to [`SWIPE_PX`] is nothing, so that a
-/// swipe given up half way sets no temperature (a proposal, 31.12.2026).
+/// swipe given up half way sets no temperature (owner, 31.12.2026, on the bench).
 pub const TAP_PX: u16 = 40;
 /// With [`Ring::Glass`], a finger that moves this far from where it landed
 /// is dragging: soon, so that the stand-in ring follows it.
