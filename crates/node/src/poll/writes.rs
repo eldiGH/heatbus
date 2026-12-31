@@ -488,6 +488,9 @@ pub(super) struct Writes {
     /// What is wanted in the write on the wire changed since it was sent:
     /// its reply says nothing of the newer words.
     pub(super) outdated: bool,
+    /// The plan changed since the device last took one. `week_check` alone
+    /// would not tell where the two share it, one pair in 65,536.
+    plan_changed: bool,
     /// A write was accepted this cycle: read the full block once more.
     pub(super) confirm: bool,
 }
@@ -500,6 +503,7 @@ impl Writes {
         written_ms: [None; WRITES.len()],
         refused: [false; WRITES.len()],
         outdated: false,
+        plan_changed: false,
         confirm: false,
     };
 
@@ -583,6 +587,7 @@ impl RoomUnitPoller {
         let w = &mut self.writes;
         let old = w.wanted;
         w.wanted = wanted;
+        w.plan_changed |= old.plan.is_some() && old.plan != wanted.plan;
         for write in WRITES {
             let changed = match write.group {
                 Group::Policy => old.policy != wanted.policy,
@@ -670,6 +675,7 @@ impl RoomUnitPoller {
                 bump(&mut self.link.counters.writes);
                 if !self.writes.outdated {
                     self.writes.written_ms[i] = Some(now_ms);
+                    self.writes.plan_changed &= write.group != Group::Week;
                 }
                 self.writes.confirm = true;
                 self.link.next_request();
@@ -711,7 +717,8 @@ impl RoomUnitPoller {
     /// Whether the last full read showed the device without what the
     /// coordinator wants in `write`; `None` where it wants nothing there.
     /// The clock differs where it was unset, or more than
-    /// [`CLOCK_SLACK_S`] off the coordinator's then.
+    /// [`CLOCK_SLACK_S`] off the coordinator's then; the week by its check,
+    /// and until the device took the one wanted now.
     fn differs(&self, write: Write) -> Option<bool> {
         if write.group == Group::Clock {
             let wall = self.writes.wall_at(self.full_ms)?;
@@ -719,7 +726,8 @@ impl RoomUnitPoller {
             return Some(unit == na::U32 || wall.seconds().abs_diff(unit) > CLOCK_SLACK_S);
         }
         if write.group == Group::Week {
-            return Some(self.image[index(ru::WEEK_CHECK.addr)] != self.writes.wanted.plan?.check());
+            let plan = self.writes.wanted.plan?;
+            return Some(self.writes.plan_changed || self.image[index(ru::WEEK_CHECK.addr)] != plan.check());
         }
         let words = self.writes.words(write, None)?;
         let (at, n) = (index(write.first.addr), usize::from(write.count()));
@@ -732,6 +740,7 @@ mod tests {
     use super::*;
     use crate::poll::tests::{Bench, Line, bench};
     use crate::room_unit::{Config, Persistent, RoomUnit};
+    use heatbus_control::levels::{Level, Levels, Week};
     use heatbus_protocol::Exception;
     use heatbus_protocol::slave::RegisterBank;
     use heatbus_registers::PROTOCOL_VERSION;
@@ -1054,6 +1063,40 @@ mod tests {
             }
             self.unit.write(start, values)
         }
+    }
+
+    #[test]
+    fn a_week_whose_check_is_the_last_ones_is_written_all_the_same() {
+        // Two temperatures apart, with one CRC: one pair in 65,536 has it.
+        let level = Level::new(1).unwrap();
+        let mut seen = std::collections::HashMap::new();
+        let (first, second) = (50..=300)
+            .flat_map(|normal| (50..=300).map(move |other| (normal, other)))
+            .find_map(|(normal, other)| {
+                let mut levels = Levels::new(DeciCelsius(normal)).unwrap();
+                levels.set(level, DeciCelsius(other)).unwrap();
+                let plan = Plan::new(levels, Week::NORMAL);
+                seen.insert(plan.check(), plan).map(|before| (before, plan))
+            })
+            .expect("63,001 plans hold two with one check of 16 bits");
+        assert_ne!(first, second);
+        let held = |b: &Bench<RoomUnit>| {
+            let mut words = [0; PLAN_WORDS];
+            b.device.read(week::BASE, &mut words).unwrap();
+            Plan::from_words(&words)
+        };
+        let mut b = Bench::new(unit(), RoomUnit::advance);
+        b.poller.want_plan(Some(first));
+        b.run_until(3_500);
+        assert_eq!(held(&b), Some(first));
+        b.poller.want_plan(Some(second));
+        assert!(b.poller.pending(b.now).contains(Group::Week));
+        b.run_until(6_500);
+        assert_eq!((writes(&b, 3_500), held(&b)), (std::vec![WEEK], Some(second)));
+        assert!(b.poller.pending(b.now).is_empty());
+        // Once: the unit's check then speaks for it again.
+        b.run_until(70_000);
+        assert_eq!(writes(&b, 6_500), []);
     }
 
     #[test]

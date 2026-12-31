@@ -5033,7 +5033,7 @@ pub(crate) mod tests {
 
     /// A coordinator at Tuesday 15.12.2026 12:00 CET, its zone 0 with Normal
     /// at 20.0 °C, 21.0 °C scheduled for 12:30–13:00 only,
-    /// and its unit read in full with the base and the schedule ahead on it.
+    /// and its unit read in full with the base and the week on it.
     fn scheduled() -> (Coordinator, Bench<RoomUnit>) {
         let mut b = bench();
         b.run_until(1_500);

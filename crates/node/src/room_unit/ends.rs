@@ -81,11 +81,11 @@ impl Ends {
         Ends { now, clock: clock.is_some(), change, after }
     }
 
-    /// Where the choice opens: at the week's next change where it is within
-    /// 12 hours, else about two hours away; for the baseline, at the first
+    /// Where the choice opens: at the week's next change where it is half an
+    /// hour to 12 hours away, else about two hours away; for the baseline, at the first
     /// stop past the change.
     pub(super) fn opening(&self) -> Span {
-        let soon = self.change.filter(|&c| c > self.after && c - self.now <= HOURS_S);
+        let soon = self.change.filter(|&c| c > self.after && (SOONEST_S..=HOURS_S).contains(&(c - self.now)));
         let from = if self.after > self.now { self.after } else { self.now.saturating_add(OPENING_S) };
         let stop = soon.or_else(|| self.stops().find(|&t| t >= from));
         stop.map_or(Span::For(OPENING_S), |t| self.span(t))
@@ -182,6 +182,8 @@ mod tests {
         assert_eq!(ends(Some(at(0, 22, 0))).opening(), Span::Until(at(0, 22, 0)));
         assert_eq!(ends(Some(at(3, 6, 0))).opening(), Span::Until(at(0, 17, 0)), "a change days away");
         assert_eq!(ends(None).opening(), Span::Until(at(0, 17, 0)));
+        assert_eq!(ends(Some(at(0, 15, 0))).opening(), Span::Until(at(0, 17, 0)), "a change 13 minutes away");
+        assert_eq!(ends(Some(NOW + SOONEST_S)).opening(), Span::Until(NOW + SOONEST_S));
         let baseline = Ends { after: at(0, 22, 0), ..ends(Some(at(0, 22, 0))) };
         assert_eq!(baseline.opening(), Span::Until(at(0, 23, 0)), "past the change");
         assert_eq!(Ends { now: 0, clock: false, change: None, after: 0 }.opening(), Span::For(2 * HOUR_S));

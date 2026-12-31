@@ -430,7 +430,7 @@ impl Interaction {
             (Screen::Timer { span }, Input::Rotate(detents)) => {
                 let from = span.unwrap_or_else(|| Span::For(unit.setpoint().remaining_s()));
                 // The held value may be the baseline, set so from elsewhere:
-                // any end is one for it.
+                // its stops lie past the week's next change, as in DURATION.
                 let ends = Ends::of(unit, unit.setpoint().hold());
                 Screen::Timer { span: Some(ends.step(from, detents, Some(Span::End))) }
             }

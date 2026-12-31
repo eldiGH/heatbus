@@ -983,9 +983,9 @@ impl Zone {
 
     /// What the coordinator keeps on the zone's unit from its
     /// configuration: the zone's policy and the house's appearance. The
-    /// floor and the schedule ahead change with the air and the time, and
-    /// are kept by [`crate::poll::RoomUnitPoller::want_floor`] and
-    /// [`crate::poll::RoomUnitPoller::want_ahead`].
+    /// floor, and the zone's levels and week, are kept by
+    /// [`crate::poll::RoomUnitPoller::want_floor`] and
+    /// [`crate::poll::RoomUnitPoller::want_plan`].
     pub const fn wanted(&self, house: &House) -> Wanted {
         Wanted { policy: Some(self.policy), appearance: Some(house.appearance), floor: None, plan: None }
     }
