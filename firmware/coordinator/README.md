@@ -265,6 +265,18 @@ Every metric passes:
 
 The coordinator read the room unit's header as 1.1, and its full read had the 1.1 registers. In its first 4 minutes the coordinator made 241 polls, with no failure or retry.
 
+### A frame's end on time, 2026-12-31
+
+K2's direction pin on the line to the Pico 2 unit, before and after each line got a sender on the urgent executor (`src/outbox.rs`): from its last stop bit until the pin is low, at 1 MHz, so to about 1 µs.
+
+| | 0.275 and 0.276 | 0.277 |
+| --- | --- | --- |
+| 9600 baud, polls: median, most | 29 µs, 768 µs (60 requests) | 27 µs, 39 µs (160) |
+| 115200 baud, a release sent to the unit: median, 99th percentile, most | 10 µs, 283 µs, 832 µs (406) | 8 µs, 17 µs, 22 µs (407) |
+| K2 off until the unit is on, at 115200 | 1.6 ms or more | 2.1 ms or more |
+
+No request went without a reply, and never were both drivers on. K1's replies to the PC, 200 of them on 0.277 with its network running on core 1: low 7 to 37 µs after the last stop bit. Core 0's stack: 7,024 (K1) and 7,112 (K2) of 28,540 B never used.
+
 ## B2, from 2026-12-10
 
 The same two boards, coordinator and room unit, on 30 m of unshielded installation cable (OWY 4×0.75) instead of the short bench wires, from 10:20 on 2026-12-10. The cable lay coiled, and from that evening on a PC's power strip. The coordinator was flashed with the build of the time (93df3e0), and its counters run from then. A short `probe-rs attach` reads them without stopping it, though an attach can cost one retry.
