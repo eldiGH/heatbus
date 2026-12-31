@@ -277,6 +277,8 @@ K2's direction pin on the line to the Pico 2 unit, before and after each line go
 
 No request went without a reply, and never were both drivers on. K1's replies to the PC, 200 of them on 0.277 with its network running on core 1: low 7 to 37 µs after the last stop bit. Core 0's stack: 7,024 (K1) and 7,112 (K2) of 28,540 B never used. A sender is polled on that stack, on top of whatever runs then: by the ELF's frames 0.55 KB at most, its panic's path and the interrupt's own frame included, where the deepest task, a port's with a save in it, takes 16.2 KB.
 
+**Safe mode, the same day:** 0.278 dropped the master lines it does not run there, and port 1's direction pin rose and stayed high, so K2 drove the bus. 0.279 keeps them: the pin low to the capture's end, 12 s after the restart. To do it again on a coordinator that runs: write the kept words of four crashes through its probe (`heatbus_node::safe_mode`, `Crashes::words`, at `0x20081F10`), then 1 to the watchdog's `LOAD` (`0x400D8004`), with D5 captured; `probe-rs reset` ends it.
+
 ## B2, from 2026-12-10
 
 The same two boards, coordinator and room unit, on 30 m of unshielded installation cable (OWY 4×0.75) instead of the short bench wires, from 10:20 on 2026-12-10. The cable lay coiled, and from that evening on a PC's power strip. The coordinator was flashed with the build of the time (93df3e0), and its counters run from then. A short `probe-rs attach` reads them without stopping it, though an attach can cost one retry.
