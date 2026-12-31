@@ -30,7 +30,9 @@
 //! - Dots in the ring's gap at the bottom show which page is up, where
 //!   there is more than one.
 //! - **ADJUST:** the candidate large in amber, the ring filled up to it;
-//!   above it `MAKS` or `MIN` when it stands at a limit (§9.6), or else
+//!   at a limit `MAKS` or `MIN` (§9.6), small inside the end of the ring it
+//!   stands at (owner, 30.12.2026: above the candidate it hid how long the
+//!   change holds); above it
 //!   "NA 2h" where a press goes back after that long, or during a hold
 //!   its end as on home (a press keeps it), or `KONIEC` where a press ends
 //!   it, or where a press goes back at the next scheduled change, its end as
@@ -112,7 +114,7 @@ pub const NEXT_SHOWN_S: u32 = 12 * 3600;
 const ROOM_Y: i32 = 200;
 const READING_Y: i32 = 215;
 const CANDIDATE_Y: i32 = 222;
-/// ADJUST's line above the candidate (a limit, KONIEC, "NA 2h"), and the
+/// ADJUST's line above the candidate (KONIEC, "NA 2h"), and the
 /// first of two lines there (a hold's end, the condensation warning).
 const ABOVE_Y: i32 = 118;
 const ABOVE_TWO_Y: i32 = 101;
@@ -127,7 +129,11 @@ const ROOM: Style = Style { height: 112, weight: 7, ink: Ink::WHITE };
 const TARGET: Style = Style { height: 40, weight: 9, ink: Ink::ACCENT };
 const HOLD: Style = Style { height: 26, weight: 10, ink: Ink::accent(4) };
 const CANDIDATE: Style = Style { height: 116, weight: 7, ink: Ink::ACCENT };
-const LIMIT: Style = Style { height: 30, weight: 10, ink: Ink::ACCENT };
+/// ADJUST's word at a limit, inside the end of the ring it stands at: its
+/// centre line, and how far from the middle its own middle is, in pixels.
+const LIMIT: Style = Style { height: 24, weight: 10, ink: Ink::ACCENT };
+const LIMIT_Y: i32 = 368;
+const LIMIT_IN_PX: i32 = 92;
 const HELD_VALUE: Style = Style { height: 36, weight: 9, ink: Ink::ACCENT };
 const LENGTH: Style = Style { height: 110, weight: 7, ink: Ink::ACCENT };
 /// The widest the length may be, clear of the ring on either side.
@@ -816,9 +822,9 @@ impl Gauge {
 }
 
 /// ADJUST, but for the candidate (the figure): the ring filled to `ring`,
-/// and the condensation guard's floor marked on it; above, a warning
-/// where the candidate lies below that floor, else the limit, else what a
-/// press does: during a hold, when it still ends (a press keeps its end),
+/// and the condensation guard's floor marked on it; the limit at the ring's
+/// end, where the candidate stands at one; above, a warning
+/// where the candidate lies below that floor, else what a press does: during a hold, when it still ends (a press keeps its end),
 /// or KONIEC where the press ends it; else the default hold; below, the
 /// setpoint in effect where the candidate differs from it, and the hold
 /// button.
@@ -833,25 +839,28 @@ fn adjust(s: &mut Scene, view: &View, candidate: DeciCelsius, limit: Option<Limi
     // A press at the baseline applies normally and ends any hold
     // (`interaction`).
     let holds = candidate != view.baseline;
-    match (below_floor(candidate, view), limit) {
-        (Some(floor), _) => caution(s, floor, words),
-        (None, Some(Limit::Max)) => s.text(words.max, middle(ABOVE_Y), &LIMIT),
-        (None, Some(Limit::Min)) => s.text(words.min, middle(ABOVE_Y), &LIMIT),
-        (None, None) if view.hold_remaining_min > 0 && holds => {
+    match below_floor(candidate, view) {
+        Some(floor) => caution(s, floor, words),
+        None if view.hold_remaining_min > 0 && holds => {
             hold_end(s, view, view.hold_end_min, Some(view.hold_remaining_min), ABOVE_TWO_Y, words);
         }
-        (None, None) if view.hold_remaining_min > 0 => s.text(words.end, middle(ABOVE_Y), &HOLD),
-        (None, None) if holds && view.press_ends_min.is_some() => {
+        None if view.hold_remaining_min > 0 => s.text(words.end, middle(ABOVE_Y), &HOLD),
+        None if holds && view.press_ends_min.is_some() => {
             hold_end(s, view, view.press_ends_min, None, ABOVE_TWO_Y, words);
         }
-        (None, None) if holds && view.default_hold_min > 0 => {
+        None if holds && view.default_hold_min > 0 => {
             let mut text = Text::new();
             text.push(words.for_);
             text.push(" ");
             text.duration(view.default_hold_min.into(), words);
             s.text(text.as_str(), middle(ABOVE_Y), &HOLD);
         }
-        (None, None) => {}
+        None => {}
+    }
+    match limit {
+        Some(Limit::Min) => s.text(words.min, Point { x: (MIDDLE_PX - LIMIT_IN_PX) * SUB, y: LIMIT_Y * SUB }, &LIMIT),
+        Some(Limit::Max) => s.text(words.max, Point { x: (MIDDLE_PX + LIMIT_IN_PX) * SUB, y: LIMIT_Y * SUB }, &LIMIT),
+        None => {}
     }
     if candidate != view.setpoint {
         let at = ring_angle(view.setpoint, view);
@@ -1405,8 +1414,43 @@ mod tests {
         let warning = lines(&f);
         assert!(warning.iter().filter(|&&p| p != 0).count() > 1_000);
         assert_eq!(drawn(&adjust(190, None)), warning, "the warning, not the hold's end");
-        assert_eq!(drawn(&adjust(50, Some(Limit::Min))), warning, "nor MIN");
+        assert_eq!(drawn(&adjust(50, Some(Limit::Min))), warning, "at the minimum too");
         assert_ne!(drawn(&adjust(200, None)), warning, "above it, the hold's end again");
+    }
+
+    #[test]
+    fn adjust_says_a_limit_beside_how_long_the_change_holds() {
+        let adjust = |language, limit, hold| {
+            let mut v = view(Screen::Adjust { candidate: DeciCelsius(230), limit });
+            (v.appearance.language, v.default_hold_min, v.hold_button) = (language, 180, HoldButton::Active);
+            if hold {
+                (v.hold_remaining_min, v.hold_end_min, v.then) = (170, Some(37), Some(DeciCelsius(200)));
+            }
+            let mut f = Frame::new();
+            draw(&mut f, &v);
+            f
+        };
+        for language in [heatbus_registers::enums::Language::Polish, heatbus_registers::enums::Language::English] {
+            for hold in [false, true] {
+                let without = adjust(language, None, hold);
+                for limit in [Limit::Min, Limit::Max] {
+                    let with = adjust(language, Some(limit), hold);
+                    let changed: Vec<(u16, u16)> = (0..SIZE)
+                        .flat_map(|y| (0..SIZE).map(move |x| (x, y)))
+                        .filter(|&(x, y)| with.get(x, y) != without.get(x, y))
+                        .collect();
+                    assert!(changed.len() > 200, "{limit:?} shows");
+                    // Its own pixels, and a few round them, were dark: it
+                    // hides nothing, and touches neither the ring, the
+                    // setpoint in effect nor the hold button.
+                    for (x, y) in changed {
+                        let mut near = (y - 6..=y + 6).flat_map(|y| (x - 6..=x + 6).map(move |x| (x, y)));
+                        assert!(near.all(|(x, y)| without.get(x, y) == 0), "{language:?}, {limit:?} at {x}, {y}");
+                        assert_eq!(x > SIZE / 2, limit == Limit::Max, "at its own end of the ring");
+                    }
+                }
+            }
+        }
     }
 
     #[test]
@@ -1590,6 +1634,7 @@ mod tests {
         (v.hold_remaining_min, v.hold_end_min, v.default_hold_min) = (170, Some(5 * 60 + 30), 120);
         let mut all = screens();
         all.push(Screen::Adjust { candidate: DeciCelsius(215), limit: None });
+        all.push(Screen::Adjust { candidate: DeciCelsius(50), limit: Some(Limit::Min) });
         // The coordinator silent, or there with the setpoint below the
         // condensation guard's floor (never both: its guard is off then).
         for (link_lost, floor) in [(true, None), (false, Some(DeciCelsius(240)))] {
