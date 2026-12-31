@@ -272,3 +272,4 @@ The default stays 5.0–30.0 °C (owner, 2026-12-14), as `spec/registers.toml` h
 - **The ring's newest turn counts:** the unit takes its own baseline for the level in force, in all that level's half hours, so what it shows is right before the coordinator has stored the turn.
 - **No valid time, or no zone on the unit:** the coordinator writes a flat week, in which nothing changes.
 - **While a release spreads,** a unit of the older one refuses the week, and one of the newer refuses the older coordinator's changes: for those minutes the glass knows no change ahead. The refusal is forgotten as the unit restarts.
+- **Its room in a coordinator:** each port's poller keeps the week it wants on its unit, which took about 2.5 KB of core 0's memory: 7,056 B (the root) and 7,144 B (the coordinator below it) of the stack's 28,540 never used some minutes after the start of release 0.280, some 9,600 of 31,068 before.
