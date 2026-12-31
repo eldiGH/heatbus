@@ -31,6 +31,10 @@
 //! - a change of the setpoint made at the unit is told by its number and age
 //!   (`wall_change`, `wall_baseline_age`) until the coordinator writes the
 //!   number back; that write moves no counter;
+//! - so is another level's temperature given on its page of the glass
+//!   ([`RoomUnit::set_level_local`]; `wall_normal` to `wall_level_7`,
+//!   `wall_level_age`), which the unit shows over its copy of the week
+//!   until then;
 //! - `change_counter` moves on every observable change, but not on the
 //!   uptime, the hold countdown, error ageing, the clock, or the cold
 //!   measurements (VOC, NOx, light, MCU temperature, supply voltage) that
@@ -56,7 +60,8 @@
 //! unit; [`RoomUnit::link_lost`] says when the coordinator has been silent
 //! too long, which the screens show (§9.6).
 
-use heatbus_control::plan::{PLAN_WORDS, Plan};
+use heatbus_control::levels::{LEVELS, Level};
+use heatbus_control::plan::{Hours, LevelSet, PLAN_WORDS, Plan};
 use heatbus_control::setpoint::{Applied, Policy, Setpoint};
 use heatbus_control::time::LocalTime;
 use heatbus_protocol::Exception;
@@ -262,9 +267,9 @@ struct Reported {
     pressure: Option<u32>,
 }
 
-/// The changes of the setpoint made at the unit, as `wall_change` and
-/// `wall_baseline_age` tell its coordinator of them until it has stored what
-/// they came to.
+/// The changes of the setpoint and of the levels made at the unit, as
+/// `wall_change`, `wall_baseline_age` and `wall_normal` to `wall_level_age`
+/// tell its coordinator of them until it has stored what they came to.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Wall {
     /// The last change's number, 0 before the first.
@@ -274,6 +279,11 @@ struct Wall {
     /// When the baseline was last changed here, uptime in seconds, until
     /// that is acknowledged or the bus writes another.
     baseline_at_s: Option<u32>,
+    /// What each level was given here while another was in force, until
+    /// that is acknowledged or the level is changed as the baseline.
+    levels: [Option<DeciCelsius>; LEVELS],
+    /// When one of them last was, uptime in seconds.
+    level_at_s: Option<u32>,
 }
 
 impl Wall {
@@ -286,12 +296,34 @@ impl Wall {
         }
     }
 
+    /// `level` was given `value` at `uptime_s`, while another was in force.
+    fn level_changed(&mut self, uptime_s: u32, level: Level, value: DeciCelsius) {
+        self.changed(uptime_s, false);
+        if let Some(slot) = self.levels.get_mut(usize::from(level.number())) {
+            *slot = Some(value);
+        }
+        self.level_at_s = Some(uptime_s);
+    }
+
+    /// `level` was changed as the baseline: what it was given before it was
+    /// in force is older.
+    fn level_replaced(&mut self, level: Level) {
+        if let Some(slot) = self.levels.get_mut(usize::from(level.number())) {
+            *slot = None;
+        }
+    }
+
     /// The coordinator acknowledged change `number`: none of it waits, if
     /// it was the last.
     const fn acknowledged(&mut self, number: u16) {
         if number == self.last {
-            (self.seen, self.baseline_at_s) = (true, None);
+            *self = Wall { last: self.last, seen: true, baseline_at_s: None, levels: [None; LEVELS], level_at_s: None };
         }
+    }
+
+    /// `wall_normal` to `wall_level_7`.
+    fn level_words(&self) -> [i16; LEVELS] {
+        self.levels.map(|value| value.map_or(0, |v| v.0))
     }
 
     /// `wall_change`.
@@ -331,6 +363,8 @@ pub struct RoomUnit {
     condensation_floor: Option<DeciCelsius>,
     /// The zone's levels and week, as the coordinator last wrote them.
     plan: Option<Plan>,
+    /// The levels that take turns in it, worked out as it came.
+    turns: LevelSet,
 }
 
 impl RoomUnit {
@@ -369,6 +403,7 @@ impl RoomUnit {
             heard_at: None,
             condensation_floor: None,
             plan: None,
+            turns: LevelSet::NONE,
         }
     }
 
@@ -426,11 +461,42 @@ impl RoomUnit {
 
     /// The zone's week and the local time to read it at, while the
     /// coordinator is heard, and has written it and set the clock.
-    fn plan(&self) -> Option<(&Plan, LocalTime)> {
-        if self.link_lost() {
-            return None;
+    /// What a hand here gave its levels since stands over it.
+    fn plan(&self) -> Option<(Plan, LocalTime)> {
+        let now = self.week_time()?;
+        let mut plan = self.plan?;
+        for (level, value) in Level::all().zip(self.wall.levels) {
+            if let Some(value) = value {
+                plan.set(level, value);
+            }
         }
-        Some((self.plan.as_ref()?, LocalTime::of_2000(self.local_s()?)))
+        Some((plan, now))
+    }
+
+    /// The local time to read the week at; `None` while the coordinator is
+    /// silent or has not set the clock.
+    fn week_time(&self) -> Option<LocalTime> {
+        if self.link_lost() { None } else { Some(LocalTime::of_2000(self.local_s()?)) }
+    }
+
+    /// The levels whose pages the glass has (§8.7): those that take turns in
+    /// the zone's week. None in a week that never changes, nor while the
+    /// coordinator is silent or the time is not known.
+    pub fn level_pages(&self) -> LevelSet {
+        if self.week_time().is_some() { self.turns } else { LevelSet::NONE }
+    }
+
+    /// What `level` heats to, within the zone's limits; the baseline where
+    /// the week is not known.
+    pub fn level_value(&self, level: Level) -> DeciCelsius {
+        let baseline = self.setpoint.baseline();
+        self.plan().map_or(baseline, |(plan, now)| plan.value(level, now, baseline, &self.setpoint.policy()))
+    }
+
+    /// The half hours of the week that `level` applies in; none where the
+    /// week is not known.
+    pub fn level_hours(&self, level: Level) -> Hours {
+        self.plan.as_ref().map(|plan| plan.hours(level)).unwrap_or_default()
     }
 
     /// The next scheduled change of the zone's base (§8.6): in how many
@@ -555,10 +621,36 @@ impl RoomUnit {
         true
     }
 
+    /// A level's page of the glass (§8.7): gives `level` the temperature
+    /// `requested`, inside the wall's range, for good, in every half hour
+    /// it has. The level in force is the baseline, whatever hold runs; of
+    /// another the coordinator is told apart (`wall_normal` to
+    /// `wall_level_7`). Nothing where the level has no page, nor for a value
+    /// outside the range, which nobody chose: a level's own from elsewhere,
+    /// changed while it was shown.
+    pub fn set_level_local(&mut self, level: Level, requested: DeciCelsius) {
+        let (value, outside) = self.setpoint.policy().clamp_wall(requested);
+        if !self.level_pages().has(level) || value == self.level_value(level) || outside.is_some() {
+            return;
+        }
+        if self.plan().is_some_and(|(plan, now)| plan.in_force(now) == level) {
+            let before = self.setpoint;
+            self.setpoint.base_local(value);
+            self.local_change(before);
+        } else {
+            self.wall.level_changed(self.uptime_s, level, value);
+            self.changed();
+        }
+    }
+
     /// Counts a local change of the setpoint, if there was one.
     fn local_change(&mut self, before: Setpoint) {
         if self.setpoint != before {
-            self.wall.changed(self.uptime_s, self.setpoint.baseline() != before.baseline());
+            let baseline = self.setpoint.baseline() != before.baseline();
+            if baseline && let Some((plan, now)) = self.plan() {
+                self.wall.level_replaced(plan.in_force(now));
+            }
+            self.wall.changed(self.uptime_s, baseline);
             self.setpoint_version = self.setpoint_version.wrapping_add(1);
             self.mark_set(Persistent { baseline: before.baseline(), ..self.persistent() }, Set::NONE);
             self.changed();
@@ -654,6 +746,8 @@ impl RoomUnit {
         let sp = &self.setpoint;
         let p = sp.policy();
         let [error_flags, error_count, last_error_code, last_error_age] = self.errors.words();
+        let age = |at_s: Option<u32>| at_s.map_or(na::U32, |at| self.uptime_s.saturating_sub(at));
+        let [wall_normal, wall_1, wall_2, wall_3, wall_4, wall_5, wall_6, wall_7] = self.wall.level_words();
         ru::Image {
             protocol_version: PROTOCOL_VERSION,
             device_type: DeviceType::RoomUnit.raw(),
@@ -670,7 +764,16 @@ impl RoomUnit {
             hold_value: sp.hold().0,
             hold_remaining: sp.remaining_s(),
             wall_change: self.wall.waiting(),
-            wall_baseline_age: self.wall.baseline_at_s.map_or(na::U32, |at| self.uptime_s.saturating_sub(at)),
+            wall_baseline_age: age(self.wall.baseline_at_s),
+            wall_normal,
+            wall_level_1: wall_1,
+            wall_level_2: wall_2,
+            wall_level_3: wall_3,
+            wall_level_4: wall_4,
+            wall_level_5: wall_5,
+            wall_level_6: wall_6,
+            wall_level_7: wall_7,
+            wall_level_age: age(self.wall.level_at_s),
             override_duration: p.override_duration_s,
             local_time: self.local_s().unwrap_or(na::U32),
             language: self.appearance.language.raw(),
@@ -771,7 +874,8 @@ impl RegisterBank for RoomUnit {
             if start != week::BASE || values.len() != PLAN_WORDS {
                 return Err(Exception::IllegalDataAddress);
             }
-            self.plan = Some(Plan::from_words(values).ok_or(Exception::IllegalDataValue)?);
+            let plan = Plan::from_words(values).ok_or(Exception::IllegalDataValue)?;
+            (self.turns, self.plan) = (plan.taking_turns(), Some(plan));
             return Ok(());
         }
         let staged = self.stage(start, values)?;

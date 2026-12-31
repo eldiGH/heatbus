@@ -116,7 +116,7 @@ impl Display {
             self.fade.aim(Aim::Dark, Instant::now().as_millis());
         }
         if !dark || self.fade.is_dark() {
-            self.draw(view).await;
+            self.draw(&view).await;
         }
         if let Some(changing) = self.changing {
             self.transition_frame(changing).await;
@@ -133,9 +133,9 @@ impl Display {
     }
 
     /// Draws `view`: a transition's new picture, or what changed.
-    async fn draw(&mut self, view: View) {
-        log_changes(&self.shown, &view);
-        let kind = Kind::between(&self.shown, &view);
+    async fn draw(&mut self, view: &View) {
+        log_changes(&self.shown, view);
+        let kind = Kind::between(&self.shown, view);
         if kind.is_some() {
             // The old picture stays behind for the transition to leave, in
             // its own colours.
@@ -145,15 +145,15 @@ impl Display {
         // New colours for what is on the panel already (a new accent, a
         // reading crossing into far off): sent again whole, unless a
         // transition's frames send it anyway.
-        let tint = screen::tint(&view);
+        let tint = screen::tint(view);
         let recolour = tint != self.palette.tint();
         if recolour {
             self.palette = Palette::new(tint);
         }
-        self.shown = view;
+        self.shown = *view;
         let at = Instant::now();
-        self.motion.aim(&view, at.as_millis());
-        let scene = screen::scene(&view, &self.motion.pose(at.as_millis()));
+        self.motion.aim(view, at.as_millis());
+        let scene = screen::scene(view, &self.motion.pose(at.as_millis()));
         if let Some(kind) = kind {
             self.painter.draw(self.front, &scene, &Changes::whole());
             info!("transition {}: drawn in {=u64} us", kind, at.elapsed().as_micros());

@@ -2944,7 +2944,7 @@ pub mod room_unit {
 
     /// `0x001b` `wall_change`: u16, R/W, since protocol 1.1, provisional.
     ///
-    /// The number of the last change of the setpoint made at the unit (a new baseline, a hold begun, changed or ended) that its coordinator has not acknowledged; 0 for none (28.12.2026). The coordinator writes the number back once it has stored what the change came to: the unit then reads 0, unless another change was made meanwhile, whose number is another. A coordinator that restarts tells by it a change it had not read or not stored, which stands, from a unit that merely differs from what it has stored. Any other number written changes nothing. Kept in RAM: a restart of the unit clears it.
+    /// The number of the last change of the setpoint made at the unit (a new baseline, a hold begun, changed or ended, another level's temperature, `wall_normal` to `wall_level_7`) that its coordinator has not acknowledged; 0 for none (28.12.2026). The coordinator writes the number back once it has stored what the change came to: the unit then reads 0, unless another change was made meanwhile, whose number is another. A coordinator that restarts tells by it a change it had not read or not stored, which stands, from a unit that merely differs from what it has stored. Any other number written changes nothing. Kept in RAM: a restart of the unit clears it.
     pub const WALL_CHANGE: crate::Reg = crate::Reg {
         name: "wall_change",
         addr: 0x001b,
@@ -2961,7 +2961,7 @@ pub mod room_unit {
         since_minor: 1,
         provisional: true,
         #[cfg(feature = "docs")]
-        doc: "The number of the last change of the setpoint made at the unit (a new baseline, a hold begun, changed or ended) that its coordinator has not acknowledged; 0 for none (28.12.2026). The coordinator writes the number back once it has stored what the change came to: the unit then reads 0, unless another change was made meanwhile, whose number is another. A coordinator that restarts tells by it a change it had not read or not stored, which stands, from a unit that merely differs from what it has stored. Any other number written changes nothing. Kept in RAM: a restart of the unit clears it.",
+        doc: "The number of the last change of the setpoint made at the unit (a new baseline, a hold begun, changed or ended, another level's temperature, `wall_normal` to `wall_level_7`) that its coordinator has not acknowledged; 0 for none (28.12.2026). The coordinator writes the number back once it has stored what the change came to: the unit then reads 0, unless another change was made meanwhile, whose number is another. A coordinator that restarts tells by it a change it had not read or not stored, which stands, from a unit that merely differs from what it has stored. Any other number written changes nothing. Kept in RAM: a restart of the unit clears it.",
     };
 
     /// `0x001c` `wall_baseline_age`: u32, R, s, since protocol 1.1, provisional.
@@ -3602,6 +3602,204 @@ pub mod room_unit {
         doc: "Seconds since the most recent error event. Saturates; 0xFFFF before the first one.",
     };
 
+    /// `0x0054` `wall_normal`: i16, R, 0.1 °C, since protocol 1.1, provisional.
+    ///
+    /// The temperature a hand at the unit gave Normal on that level's page of the glass, while another level was in force, and which the coordinator has not told it to have stored; 0 for none (a proposal, 01.01.2027). `wall_change` counts it, so the coordinator takes it from a full read and acknowledges it with that number, which clears it, as a restart of the unit does. The level in force is changed by `setpoint_baseline`, never here.
+    pub const WALL_NORMAL: crate::Reg = crate::Reg {
+        name: "wall_normal",
+        addr: 0x0054,
+        ty: crate::Type::I16,
+        access: crate::Access::Read,
+        unit: "°C",
+        decimals: 1,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        #[cfg(feature = "docs")]
+        doc: "The temperature a hand at the unit gave Normal on that level's page of the glass, while another level was in force, and which the coordinator has not told it to have stored; 0 for none (a proposal, 01.01.2027). `wall_change` counts it, so the coordinator takes it from a full read and acknowledges it with that number, which clears it, as a restart of the unit does. The level in force is changed by `setpoint_baseline`, never here.",
+    };
+
+    /// `0x0055` `wall_level_1`: i16, R, 0.1 °C, since protocol 1.1, provisional.
+    ///
+    /// As `wall_normal`, for the zone's level 1.
+    pub const WALL_LEVEL_1: crate::Reg = crate::Reg {
+        name: "wall_level_1",
+        addr: 0x0055,
+        ty: crate::Type::I16,
+        access: crate::Access::Read,
+        unit: "°C",
+        decimals: 1,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        #[cfg(feature = "docs")]
+        doc: "As `wall_normal`, for the zone's level 1.",
+    };
+
+    /// `0x0056` `wall_level_2`: i16, R, 0.1 °C, since protocol 1.1, provisional.
+    ///
+    /// As `wall_normal`, for the zone's level 2.
+    pub const WALL_LEVEL_2: crate::Reg = crate::Reg {
+        name: "wall_level_2",
+        addr: 0x0056,
+        ty: crate::Type::I16,
+        access: crate::Access::Read,
+        unit: "°C",
+        decimals: 1,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        #[cfg(feature = "docs")]
+        doc: "As `wall_normal`, for the zone's level 2.",
+    };
+
+    /// `0x0057` `wall_level_3`: i16, R, 0.1 °C, since protocol 1.1, provisional.
+    ///
+    /// As `wall_normal`, for the zone's level 3.
+    pub const WALL_LEVEL_3: crate::Reg = crate::Reg {
+        name: "wall_level_3",
+        addr: 0x0057,
+        ty: crate::Type::I16,
+        access: crate::Access::Read,
+        unit: "°C",
+        decimals: 1,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        #[cfg(feature = "docs")]
+        doc: "As `wall_normal`, for the zone's level 3.",
+    };
+
+    /// `0x0058` `wall_level_4`: i16, R, 0.1 °C, since protocol 1.1, provisional.
+    ///
+    /// As `wall_normal`, for the zone's level 4.
+    pub const WALL_LEVEL_4: crate::Reg = crate::Reg {
+        name: "wall_level_4",
+        addr: 0x0058,
+        ty: crate::Type::I16,
+        access: crate::Access::Read,
+        unit: "°C",
+        decimals: 1,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        #[cfg(feature = "docs")]
+        doc: "As `wall_normal`, for the zone's level 4.",
+    };
+
+    /// `0x0059` `wall_level_5`: i16, R, 0.1 °C, since protocol 1.1, provisional.
+    ///
+    /// As `wall_normal`, for the zone's level 5.
+    pub const WALL_LEVEL_5: crate::Reg = crate::Reg {
+        name: "wall_level_5",
+        addr: 0x0059,
+        ty: crate::Type::I16,
+        access: crate::Access::Read,
+        unit: "°C",
+        decimals: 1,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        #[cfg(feature = "docs")]
+        doc: "As `wall_normal`, for the zone's level 5.",
+    };
+
+    /// `0x005a` `wall_level_6`: i16, R, 0.1 °C, since protocol 1.1, provisional.
+    ///
+    /// As `wall_normal`, for the zone's level 6.
+    pub const WALL_LEVEL_6: crate::Reg = crate::Reg {
+        name: "wall_level_6",
+        addr: 0x005a,
+        ty: crate::Type::I16,
+        access: crate::Access::Read,
+        unit: "°C",
+        decimals: 1,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        #[cfg(feature = "docs")]
+        doc: "As `wall_normal`, for the zone's level 6.",
+    };
+
+    /// `0x005b` `wall_level_7`: i16, R, 0.1 °C, since protocol 1.1, provisional.
+    ///
+    /// As `wall_normal`, for the zone's level 7.
+    pub const WALL_LEVEL_7: crate::Reg = crate::Reg {
+        name: "wall_level_7",
+        addr: 0x005b,
+        ty: crate::Type::I16,
+        access: crate::Access::Read,
+        unit: "°C",
+        decimals: 1,
+        nvm: false,
+        default: None,
+        range: None,
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        #[cfg(feature = "docs")]
+        doc: "As `wall_normal`, for the zone's level 7.",
+    };
+
+    /// `0x005c` `wall_level_age`: u32, R, s, since protocol 1.1, provisional.
+    ///
+    /// How long ago the last of `wall_normal` to `wall_level_7` was given, while `wall_change` still counts it: whether a change of that level from elsewhere is later. Not available where none waits. Not counted by `change_counter`. Means nothing where those read 0, as on an older unit (a proposal, 01.01.2027).
+    pub const WALL_LEVEL_AGE: crate::Reg = crate::Reg {
+        name: "wall_level_age",
+        addr: 0x005c,
+        ty: crate::Type::U32,
+        access: crate::Access::Read,
+        unit: "s",
+        decimals: 0,
+        nvm: false,
+        default: None,
+        range: None,
+        na: Some(0xffff_ffff),
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        #[cfg(feature = "docs")]
+        doc: "How long ago the last of `wall_normal` to `wall_level_7` was given, while `wall_change` still counts it: whether a change of that level from elsewhere is later. Not available where none waits. Not counted by `change_counter`. Means nothing where those read 0, as on an older unit (a proposal, 01.01.2027).",
+    };
+
     /// `0x0060` `cmd`: u16, W.
     ///
     /// Write a command. Reads 0. A command the device does not support gets exception 03. Never moves.
@@ -3856,6 +4054,15 @@ pub mod room_unit {
         ERROR_COUNT,
         LAST_ERROR_CODE,
         LAST_ERROR_AGE,
+        WALL_NORMAL,
+        WALL_LEVEL_1,
+        WALL_LEVEL_2,
+        WALL_LEVEL_3,
+        WALL_LEVEL_4,
+        WALL_LEVEL_5,
+        WALL_LEVEL_6,
+        WALL_LEVEL_7,
+        WALL_LEVEL_AGE,
         CMD,
         WEEK_CHECK,
         HOT_CHANGE_COUNTER,
@@ -4016,6 +4223,24 @@ pub mod room_unit {
         pub last_error_code: u16,
         /// The raw value of [`LAST_ERROR_AGE`].
         pub last_error_age: u16,
+        /// The raw value of [`WALL_NORMAL`].
+        pub wall_normal: i16,
+        /// The raw value of [`WALL_LEVEL_1`].
+        pub wall_level_1: i16,
+        /// The raw value of [`WALL_LEVEL_2`].
+        pub wall_level_2: i16,
+        /// The raw value of [`WALL_LEVEL_3`].
+        pub wall_level_3: i16,
+        /// The raw value of [`WALL_LEVEL_4`].
+        pub wall_level_4: i16,
+        /// The raw value of [`WALL_LEVEL_5`].
+        pub wall_level_5: i16,
+        /// The raw value of [`WALL_LEVEL_6`].
+        pub wall_level_6: i16,
+        /// The raw value of [`WALL_LEVEL_7`].
+        pub wall_level_7: i16,
+        /// The raw value of [`WALL_LEVEL_AGE`].
+        pub wall_level_age: u32,
         /// The raw value of [`WEEK_CHECK`].
         pub week_check: u16,
     }
@@ -4084,6 +4309,16 @@ pub mod room_unit {
                 0x0051 => Some(self.error_count),
                 0x0052 => Some(self.last_error_code),
                 0x0053 => Some(self.last_error_age),
+                0x0054 => Some(self.wall_normal.cast_unsigned()),
+                0x0055 => Some(self.wall_level_1.cast_unsigned()),
+                0x0056 => Some(self.wall_level_2.cast_unsigned()),
+                0x0057 => Some(self.wall_level_3.cast_unsigned()),
+                0x0058 => Some(self.wall_level_4.cast_unsigned()),
+                0x0059 => Some(self.wall_level_5.cast_unsigned()),
+                0x005a => Some(self.wall_level_6.cast_unsigned()),
+                0x005b => Some(self.wall_level_7.cast_unsigned()),
+                0x005c => Some(crate::words_of(self.wall_level_age)[0]),
+                0x005d => Some(crate::words_of(self.wall_level_age)[1]),
                 0x0060 => Some(0),
                 0x006f => Some(self.week_check),
                 a if a.wrapping_sub(BASE) < LEN => Some(0),
@@ -4155,6 +4390,16 @@ pub mod room_unit {
                 0x0051 => self.error_count = word,
                 0x0052 => self.last_error_code = word,
                 0x0053 => self.last_error_age = word,
+                0x0054 => self.wall_normal = word.cast_signed(),
+                0x0055 => self.wall_level_1 = word.cast_signed(),
+                0x0056 => self.wall_level_2 = word.cast_signed(),
+                0x0057 => self.wall_level_3 = word.cast_signed(),
+                0x0058 => self.wall_level_4 = word.cast_signed(),
+                0x0059 => self.wall_level_5 = word.cast_signed(),
+                0x005a => self.wall_level_6 = word.cast_signed(),
+                0x005b => self.wall_level_7 = word.cast_signed(),
+                0x005c => self.wall_level_age = (self.wall_level_age & 0x0000_ffff) | (u32::from(word) << 16),
+                0x005d => self.wall_level_age = (self.wall_level_age & 0xffff_0000) | u32::from(word),
                 0x006f => self.week_check = word,
                 a if a.wrapping_sub(BASE) < LEN => {}
                 _ => return false,

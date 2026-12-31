@@ -244,6 +244,12 @@ impl Setpoint {
         Applied { value, limit, hold: seconds != 0 }
     }
 
+    /// A hand at the wall gives the level in force `requested`, inside the
+    /// wall's range: the baseline, any hold going on as it is.
+    pub fn base_local(&mut self, requested: DeciCelsius) {
+        self.baseline = self.policy.clamp_wall(requested).0;
+    }
+
     /// HA or the schedule: a new baseline, clamped like everything else
     /// (protects against a typo in an automation, §12.3).
     pub fn set_baseline(&mut self, v: DeciCelsius) -> Option<Limit> {

@@ -65,9 +65,11 @@ pub mod writes;
 
 use core::fmt;
 
+use heatbus_control::levels::LEVELS;
 use heatbus_protocol::master::{self, MasterError};
 use heatbus_protocol::pdu::Words;
 use heatbus_protocol::rtu::{Adu, FrameError, MAX_ADU};
+use heatbus_protocol::units::DeciCelsius;
 use heatbus_registers::bits::error_flags;
 use heatbus_registers::enums::{DeviceType, PortMode};
 use heatbus_registers::{na, room_unit as ru};
@@ -749,6 +751,25 @@ impl RoomUnitPoller {
         let since_read = u32::try_from(now_ms.saturating_sub(self.first_ms) / 1_000).unwrap_or(u32::MAX);
         let baseline_age_s = ru::WALL_BASELINE_AGE.bits_from_words(&age).filter(|&age| age != na::U32);
         Some(WallChange { number, baseline_age_s: baseline_age_s.map(|age| age.saturating_add(since_read)) })
+    }
+
+    /// What a hand at the unit gave the zone's levels on their pages, while
+    /// another was in force (`wall_normal` to `wall_level_7`), and which the
+    /// unit was not told the coordinator has stored, with how long ago the
+    /// last of them was given, s; `None` where none waits, on a unit of a
+    /// release before the registers, and until a full read showed every
+    /// change told of: only that reads them.
+    pub fn wall_levels(&self, now_ms: u64) -> Option<([Option<DeciCelsius>; LEVELS], u32)> {
+        self.wall_change(now_ms).filter(|_| self.is_whole())?;
+        let mut levels = [None; LEVELS];
+        for (slot, addr) in levels.iter_mut().zip(ru::WALL_NORMAL.addr..) {
+            *slot = self.word(addr).filter(|&w| w != 0).map(|w| DeciCelsius(w.cast_signed()));
+        }
+        levels.iter().any(Option::is_some).then_some(())?;
+        let age = [self.word(ru::WALL_LEVEL_AGE.addr)?, self.word(ru::WALL_LEVEL_AGE.addr + 1)?];
+        let since_read = u32::try_from(now_ms.saturating_sub(self.full_ms) / 1_000).unwrap_or(u32::MAX);
+        let age_s = ru::WALL_LEVEL_AGE.bits_from_words(&age).filter(|&age| age != na::U32)?;
+        Some((levels, age_s.saturating_add(since_read)))
     }
 
     /// Whether the mirror is whole: a full read showed every change the hot

@@ -6,7 +6,7 @@
 //!   The ring, the clock above the window and the page dots below it stay
 //!   where they are and fade from the old page's to the new one's: the
 //!   gauge's band and dot, the bright dot.
-//! - **Other screens** (DISPLAY, ADJUST, DURATION, TIMER) fade into each
+//! - **Other screens** (DISPLAY, ADJUST, LEVEL, DURATION, TIMER) fade into each
 //!   other. What both draw alike, the ring's track and the clock, stays
 //!   still.
 //! - **Waking and going dark** are the panel's brightness ([`crate::fade`]),
@@ -20,7 +20,7 @@
 //! frame shows it. At the start the picture is the old one exactly, and at
 //! the end the new one.
 
-use heatbus_node::room_unit::interaction::{Page, Screen};
+use heatbus_node::room_unit::interaction::{Page, Pages, Screen};
 
 use crate::frame::{Frame, SIZE};
 use crate::motion::eased;
@@ -67,7 +67,7 @@ impl Kind {
         match (before.screen, after.screen) {
             (Screen::Off, _) | (_, Screen::Off) => None,
             (Screen::Display { page: a }, Screen::Display { page: b }) if a == b => None,
-            (Screen::Display { page: a }, Screen::Display { page: b }) => Some(slide(a, b, after.sensors)),
+            (Screen::Display { page: a }, Screen::Display { page: b }) => Some(slide(a, b, after.pages)),
             (a, b) if core::mem::discriminant(&a) == core::mem::discriminant(&b) => None,
             _ => Some(Kind::Fade),
         }
@@ -86,10 +86,10 @@ impl Kind {
 /// pages shown, wrapping round as the swipes do, backward where it comes
 /// before; a fade where it is neither. With two pages, each follows the
 /// other: then home comes first.
-fn slide(a: Page, b: Page, sensors: u16) -> Kind {
-    let shown = || Page::ALL.into_iter().filter(|p| p.shown(sensors));
-    let count = shown().count();
-    let (Some(i), Some(j)) = (shown().position(|p| p == a), shown().position(|p| p == b)) else {
+fn slide(a: Page, b: Page, pages: Pages) -> Kind {
+    let count = pages.shown().count();
+    let place = |page| pages.shown().position(|p| p == page);
+    let (Some(i), Some(j)) = (place(a), place(b)) else {
         return Kind::Fade;
     };
     if count == 2 {
@@ -288,6 +288,8 @@ mod tests {
     use super::*;
     use crate::frame::{COVERED, Ink};
     use crate::palette::Tint;
+    use heatbus_control::levels::Level;
+    use heatbus_control::plan::LevelSet;
     use heatbus_node::room_unit::Persistent;
     use heatbus_registers::enums::Accent;
 
@@ -317,7 +319,8 @@ mod tests {
             floor: None,
             min: DeciCelsius(50),
             max: DeciCelsius(300),
-            sensors: 0x0F0F,
+            pages: Pages { sensors: 0x0F0F, levels: LevelSet::NONE },
+            level: None,
             humidity: Some(4_500),
             co2: Some(800),
             voc: Some(100),
@@ -357,9 +360,16 @@ mod tests {
         assert_eq!(Kind::between(&page(Page::Pressure), &page(Page::Home)), forward, "wrapping round");
         assert_eq!(Kind::between(&page(Page::Home), &page(Page::Pressure)), backward);
         assert_eq!(Kind::between(&page(Page::Home), &page(Page::Air)), Some(Kind::Fade), "not a neighbour");
-        let two = |p: Page| View { sensors: 0x0101, ..page(p) };
+        let two = |p: Page| View { pages: Pages { sensors: 0x0101, levels: LevelSet::NONE }, ..page(p) };
         assert_eq!(Kind::between(&two(Page::Home), &two(Page::Humidity)), forward);
         assert_eq!(Kind::between(&two(Page::Humidity), &two(Page::Home)), backward);
+        let levels = LevelSet::NONE.with(Level::NORMAL).with(Level::of(2));
+        let week = |p: Page| View { pages: Pages { sensors: 0x0101, levels }, ..page(p) };
+        let [normal, second] = [Level::NORMAL, Level::of(2)].map(|level| week(Page::Level(level)));
+        assert_eq!(Kind::between(&week(Page::Home), &normal), backward);
+        assert_eq!(Kind::between(&normal, &second), backward, "over the level with no page");
+        assert_eq!(Kind::between(&second, &week(Page::Humidity)), backward, "and round to the readings");
+        assert_eq!(Kind::between(&normal, &page(Page::Home)), Some(Kind::Fade), "the week changes nothing any more");
     }
 
     #[test]
@@ -371,6 +381,10 @@ mod tests {
         let duration = view(Screen::Duration { value: DeciCelsius(180), span: Some(Span::Until(0)) });
         assert_eq!(Kind::between(&adjust(180), &duration), fade);
         assert_eq!(Kind::between(&adjust(210), &adjust(215)), None);
+        let level = Level::of(1);
+        let set = |c: i16| view(Screen::Level { level, candidate: DeciCelsius(c), limit: None });
+        assert_eq!(Kind::between(&page(Page::Level(level)), &set(210)), fade);
+        assert_eq!(Kind::between(&set(210), &set(215)), None);
         assert_eq!(Kind::between(&page(Page::Home), &page(Page::Home)), None);
         let timer = |span| view(Screen::Timer { span });
         assert_eq!(Kind::between(&timer(None), &timer(Some(Span::End))), None);

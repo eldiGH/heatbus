@@ -75,6 +75,14 @@ impl Level {
         self.0
     }
 
+    /// The level of `number`, which must be one: for constants.
+    pub const fn of(number: u8) -> Level {
+        match Level::new(number) {
+            Some(level) => level,
+            None => panic!("a level is 0 to 7"),
+        }
+    }
+
     /// Every level, Normal first.
     pub fn all() -> impl Iterator<Item = Level> {
         (0u8..).take(LEVELS).map(Level)

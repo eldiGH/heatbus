@@ -4,11 +4,13 @@
 //! another (a proposal, as are the other accents' colours). A screen may
 //! show its accent values in red instead, to warn of a reading far off or
 //! of a setpoint the condensation guard overrides ([`Tint::Alert`], chosen
-//! by `screen::tint`): a palette per screen, so a warning costs the other
-//! colours none of their levels. Each level is a
+//! by `screen::tint`), or in the colour of the level it is about
+//! ([`Tint::Level`]): a palette per screen, so neither costs the other
+//! colours any of their levels. Each level is a
 //! fraction of full light encoded with gamma 2.2, so an edge pixel half
 //! covered emits half the light. Integers only: the fractions are a table.
 
+use heatbus_control::levels::{self, Level};
 use heatbus_registers::enums::Accent;
 
 use crate::frame::{ACCENT_BASE, ACCENT_LEVELS, WHITE_BASE, WHITE_LEVELS};
@@ -29,6 +31,8 @@ pub enum Tint {
     /// Red: the screen warns, of a reading far off or of a setpoint the
     /// condensation guard overrides.
     Alert,
+    /// The colour of a level of the zone's week (§8.7), on its page.
+    Level(Level),
 }
 
 /// The tint's colour at full light, 8 bits a channel.
@@ -40,8 +44,23 @@ pub const fn rgb(tint: Tint) -> [u8; 3] {
         Tint::Accent(Accent::Rose) => [255, 96, 136],
         Tint::Accent(Accent::Violet) => [168, 120, 255],
         Tint::Alert => [255, 48, 40],
+        Tint::Level(level) => LEVELS[level.number() as usize],
     }
 }
+
+/// The levels' colours, Normal's first: those the admin page's editor
+/// paints the week in, on its dark theme (`admin-page/src/app.css`), and
+/// for Normal, the ground there, white, a shade the panel shows neutral.
+const LEVELS: [[u8; 3]; levels::LEVELS] = [
+    [230, 230, 230],
+    [0x5b, 0xa3, 0xe6],
+    [0xf0, 0xa4, 0x44],
+    [0x5c, 0xc0, 0x7a],
+    [0xa9, 0x8b, 0xea],
+    [0x45, 0xbc, 0xc6],
+    [0xee, 0x7a, 0x9c],
+    [0xcd, 0xb9, 0x45],
+];
 
 /// The RGB565 of each value, and of each pair of values a frame byte holds.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -133,7 +152,7 @@ mod tests {
         };
         let gamma = |k: u8, n: u8| (f64::from(k) / f64::from(n)).powf(1.0 / 2.2);
         let accents = [Accent::Amber, Accent::Blue, Accent::Green, Accent::Rose, Accent::Violet];
-        for tint in accents.map(Tint::Accent).into_iter().chain([Tint::Alert]) {
+        for tint in accents.map(Tint::Accent).into_iter().chain([Tint::Alert]).chain(Level::all().map(Tint::Level)) {
             let p = Palette::new(tint);
             assert_eq!(p.colour(0), 0, "black");
             let [r, g, b] = rgb(tint).map(f64::from);

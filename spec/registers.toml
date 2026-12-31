@@ -794,7 +794,7 @@ type = "u16"
 access = "rw"
 since_minor = 1
 provisional = true
-doc = "The number of the last change of the setpoint made at the unit (a new baseline, a hold begun, changed or ended) that its coordinator has not acknowledged; 0 for none (28.12.2026). The coordinator writes the number back once it has stored what the change came to: the unit then reads 0, unless another change was made meanwhile, whose number is another. A coordinator that restarts tells by it a change it had not read or not stored, which stands, from a unit that merely differs from what it has stored. Any other number written changes nothing. Kept in RAM: a restart of the unit clears it."
+doc = "The number of the last change of the setpoint made at the unit (a new baseline, a hold begun, changed or ended, another level's temperature, `wall_normal` to `wall_level_7`) that its coordinator has not acknowledged; 0 for none (28.12.2026). The coordinator writes the number back once it has stored what the change came to: the unit then reads 0, unless another change was made meanwhile, whose number is another. A coordinator that restarts tells by it a change it had not read or not stored, which stands, from a unit that merely differs from what it has stored. Any other number written changes nothing. Kept in RAM: a restart of the unit clears it."
 
 [[block.register]]
 addr = 0x001C
@@ -1069,6 +1069,105 @@ access = "r"
 unit = "s"
 na = 0xFFFF
 doc = "Seconds since the most recent error event. Saturates; 0xFFFF before the first one."
+
+[[block.register]]
+addr = 0x0054
+name = "wall_normal"
+type = "i16"
+access = "r"
+unit = "°C"
+decimals = 1
+since_minor = 1
+provisional = true
+doc = "The temperature a hand at the unit gave Normal on that level's page of the glass, while another level was in force, and which the coordinator has not told it to have stored; 0 for none (a proposal, 01.01.2027). `wall_change` counts it, so the coordinator takes it from a full read and acknowledges it with that number, which clears it, as a restart of the unit does. The level in force is changed by `setpoint_baseline`, never here."
+
+[[block.register]]
+addr = 0x0055
+name = "wall_level_1"
+type = "i16"
+access = "r"
+unit = "°C"
+decimals = 1
+since_minor = 1
+provisional = true
+doc = "As `wall_normal`, for the zone's level 1."
+
+[[block.register]]
+addr = 0x0056
+name = "wall_level_2"
+type = "i16"
+access = "r"
+unit = "°C"
+decimals = 1
+since_minor = 1
+provisional = true
+doc = "As `wall_normal`, for the zone's level 2."
+
+[[block.register]]
+addr = 0x0057
+name = "wall_level_3"
+type = "i16"
+access = "r"
+unit = "°C"
+decimals = 1
+since_minor = 1
+provisional = true
+doc = "As `wall_normal`, for the zone's level 3."
+
+[[block.register]]
+addr = 0x0058
+name = "wall_level_4"
+type = "i16"
+access = "r"
+unit = "°C"
+decimals = 1
+since_minor = 1
+provisional = true
+doc = "As `wall_normal`, for the zone's level 4."
+
+[[block.register]]
+addr = 0x0059
+name = "wall_level_5"
+type = "i16"
+access = "r"
+unit = "°C"
+decimals = 1
+since_minor = 1
+provisional = true
+doc = "As `wall_normal`, for the zone's level 5."
+
+[[block.register]]
+addr = 0x005A
+name = "wall_level_6"
+type = "i16"
+access = "r"
+unit = "°C"
+decimals = 1
+since_minor = 1
+provisional = true
+doc = "As `wall_normal`, for the zone's level 6."
+
+[[block.register]]
+addr = 0x005B
+name = "wall_level_7"
+type = "i16"
+access = "r"
+unit = "°C"
+decimals = 1
+since_minor = 1
+provisional = true
+doc = "As `wall_normal`, for the zone's level 7."
+
+[[block.register]]
+addr = 0x005C
+name = "wall_level_age"
+type = "u32"
+access = "r"
+unit = "s"
+na = 0xFFFFFFFF
+since_minor = 1
+provisional = true
+doc = "How long ago the last of `wall_normal` to `wall_level_7` was given, while `wall_change` still counts it: whether a change of that level from elsewhere is later. Not available where none waits. Not counted by `change_counter`. Means nothing where those read 0, as on an older unit (a proposal, 01.01.2027)."
 
 [[block.register]]
 addr = 0x0060

@@ -7,12 +7,13 @@
 //! - [`frame`]: the 4-bit frame, its values the accent's and white's
 //!   levels.
 //! - [`palette`]: the colours of those values, with the accent the
-//!   coordinator chose.
+//!   coordinator chose, or a level's colour on its page.
 //! - [`shape`]: anti-aliased lines, arcs and discs.
 //! - [`font`]: a geometric stroke font.
 //! - [`screen`]: the layouts, as [`scene`]s.
 //! - [`scene`]: a screen as a list of what it draws, and where two such
 //!   lists differ, so only that part is drawn again.
+//! - `week`: a level's half hours of the week, on its page.
 //! - [`motion`]: what moves when a value changes: digits roll and the ring
 //!   glides.
 //! - [`transition`]: how one screen gives way to another: pages slide, the
@@ -32,4 +33,5 @@ pub mod screen;
 pub mod shape;
 mod text;
 pub mod transition;
+mod week;
 pub mod words;

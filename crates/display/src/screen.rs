@@ -28,6 +28,15 @@
 //!   CO₂ over 1500 ppm, the VOC index over 250; proposals, hardcoded on the
 //!   owner's word) turns the figure and the dot red: they are drawn in the
 //!   accent's values, and the page asks for red as its accent ([`tint`]).
+//! - **DISPLAY, a level's page** (§8.7; owner, 01.01.2027, chosen from
+//!   pictures): the level's temperature large, and under it the week, a row
+//!   a day, with the half hours the level has ([`crate::week`]). Its accent
+//!   is the level's colour on the admin page, Normal's white ([`tint`]). On
+//!   the ring, whose scale is the wall's range, a dot at its temperature,
+//!   and small grey ones at the other levels'.
+//! - **LEVEL:** the same page with the ring filled up to the candidate, and
+//!   a grey dot just inside it at what the level has, as in ADJUST; `MAKS`
+//!   or `MIN` at the bottom at an end of the range.
 //! - Dots in the ring's gap at the bottom show which page is up, where
 //!   there is more than one.
 //! - **ADJUST:** the candidate large in amber, the ring filled up to it;
@@ -76,10 +85,13 @@
 
 use core::fmt::Write;
 
+use heatbus_control::levels::{LEVELS, Level};
+use heatbus_control::plan::Hours;
 use heatbus_control::setpoint::Limit;
+use heatbus_control::time;
 use heatbus_node::room_unit::ends::Span;
 use heatbus_node::room_unit::gesture;
-use heatbus_node::room_unit::interaction::{self, HoldButton, Interaction, Page, Screen};
+use heatbus_node::room_unit::interaction::{self, HoldButton, Interaction, Page, Pages, Screen};
 use heatbus_node::room_unit::{Appearance, RoomUnit};
 use heatbus_protocol::units::{CentiCelsius, DeciCelsius};
 use heatbus_registers::enums::ClockShow;
@@ -92,6 +104,7 @@ use crate::palette::Tint;
 use crate::scene::Scene;
 use crate::shape::{Point, SUB};
 use crate::text::Text;
+use crate::week::WeekGrid;
 use crate::words::{self, Words};
 
 /// The panel's centre, in subpixels.
@@ -113,10 +126,21 @@ const CANDIDATE_Y: i32 = 222;
 /// The first of the two lines of ADJUST's condensation warning, above the
 /// candidate.
 const CAUTION_Y: i32 = 101;
-/// The page dots' centre line, in the ring's gap, and how far apart they
-/// stand; in pixels.
+/// The page dots' centre line, in the ring's gap, how far apart they stand,
+/// and how far apart the first and the last may, so closer where there are
+/// many; in pixels.
 const DOTS_Y: i32 = 424;
 const DOTS_SPACING_PX: i32 = 22;
+const DOTS_MAX_PX: i32 = 228;
+/// A level's page: its temperature, and its centre line; the dots on the
+/// ring for it and for the other levels; and LEVEL's word at a limit, in
+/// the page dots' place; in pixels.
+const LEVEL: Style = Style { height: 78, weight: 7, ink: Ink::ACCENT };
+const LEVEL_Y: i32 = 139;
+const LEVEL_DOT_PX: i32 = 8;
+const OTHER_DOT_PX: i32 = 4;
+const OTHER_DOT: Ink = Ink::white(5);
+const LEVEL_LIMIT_Y: i32 = DOTS_Y - 14;
 const ROOM: Style = Style { height: 112, weight: 7, ink: Ink::WHITE };
 const TARGET: Style = Style { height: 40, weight: 9, ink: Ink::ACCENT };
 const HOLD: Style = Style { height: 26, weight: 10, ink: Ink::accent(4) };
@@ -274,6 +298,28 @@ pub enum End {
     In(u32),
 }
 
+/// What a level's page shows of the zone's levels and week.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct LevelView {
+    /// What the level heats to.
+    pub value: DeciCelsius,
+    /// What the other levels that take turns in the week do.
+    pub others: [Option<DeciCelsius>; LEVELS],
+    /// The half hours of the week it applies in.
+    pub hours: Hours,
+}
+
+impl LevelView {
+    fn of(level: Level, unit: &RoomUnit) -> LevelView {
+        let mut others = [None; LEVELS];
+        for (slot, other) in others.iter_mut().zip(Level::all()) {
+            *slot = (other != level && unit.level_pages().has(other)).then(|| unit.level_value(other));
+        }
+        LevelView { value: unit.level_value(level), others, hours: unit.level_hours(level) }
+    }
+}
+
 /// Everything a screen shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
@@ -321,8 +367,10 @@ pub struct View {
     pub min: DeciCelsius,
     /// The highest, where the ring's scale ends.
     pub max: DeciCelsius,
-    /// `sensor_flags`: which pages there are.
-    pub sensors: u16,
+    /// Which pages there are.
+    pub pages: Pages,
+    /// On a level's page and in LEVEL, that level; else `None`.
+    pub level: Option<LevelView>,
     /// Relative humidity in 0.01 %; `None` without a value.
     pub humidity: Option<u16>,
     /// CO₂ in ppm.
@@ -372,7 +420,13 @@ impl View {
             floor: unit.condensation_floor().filter(|&f| f > DeciCelsius(img.setpoint_min) && !link_lost),
             min,
             max,
-            sensors: img.sensor_flags,
+            pages: Pages::of(unit),
+            level: match screen {
+                Screen::Display { page: Page::Level(level) } | Screen::Level { level, .. } => {
+                    Some(LevelView::of(level, unit))
+                }
+                _ => None,
+            },
             humidity: some(img.humidity),
             co2: some(img.co2),
             voc: some(img.voc_index),
@@ -390,8 +444,8 @@ impl View {
 
 /// What `view`'s screen shows its accent values in: red on a page whose
 /// reading is far off, and on home and ADJUST where the setpoint, or the
-/// candidate, lies below the condensation guard's floor; else the accent
-/// the coordinator chose. A palette per screen: the reading pages draw
+/// candidate, lies below the condensation guard's floor; the level's colour
+/// on a level's page and in LEVEL; else the accent the coordinator chose. A palette per screen: the reading pages draw
 /// nothing else in the accent but the warning sign of a silent
 /// coordinator, which may as well be red, and on home and ADJUST every
 /// accent value belongs to the setpoint the guard overrides.
@@ -400,6 +454,7 @@ pub fn tint(view: &View) -> Tint {
         Screen::Display { page } if far_off(view, page) => Tint::Alert,
         Screen::Display { page: Page::Home } if below_floor(view.setpoint, view).is_some() => Tint::Alert,
         Screen::Adjust { candidate, .. } if below_floor(candidate, view).is_some() => Tint::Alert,
+        Screen::Display { page: Page::Level(level) } | Screen::Level { level, .. } => Tint::Level(level),
         _ => Tint::Accent(view.appearance.accent),
     }
 }
@@ -413,7 +468,8 @@ fn below_floor(value: DeciCelsius, view: &View) -> Option<DeciCelsius> {
 /// Whether `page` is a reading page whose reading is far off.
 fn far_off(view: &View, page: Page) -> bool {
     let (value, gauge) = page_value(view, page);
-    page != Page::Home && value.is_some_and(|v| gauge.fine.is_some_and(|(low, high)| v < low || v > high))
+    !matches!(page, Page::Home | Page::Level(_))
+        && value.is_some_and(|v| gauge.fine.is_some_and(|(low, high)| v < low || v > high))
 }
 
 /// Minutes in a day, where the clock wraps round.
@@ -439,7 +495,9 @@ pub fn scene(view: &View, pose: &Pose) -> Scene {
     match view.screen {
         Screen::Off => {}
         Screen::Display { page: Page::Home } => home(&mut s, view, ring, words),
+        Screen::Display { page: Page::Level(_) } => level_page(&mut s, view, ring, words),
         Screen::Display { page } => reading(&mut s, view, page, ring, words),
+        Screen::Level { limit, .. } => set_level(&mut s, view, limit, ring, words),
         Screen::Adjust { candidate, limit } => adjust(&mut s, view, candidate, limit, ring, words),
         Screen::Duration { value, .. } => held(&mut s, value, view, ring, words),
         Screen::Timer { .. } => {
@@ -450,8 +508,10 @@ pub fn scene(view: &View, pose: &Pose) -> Scene {
     if let Some(f) = moving.figure {
         figure(&mut s, &f, pose);
     }
-    if let Screen::Display { page } = view.screen {
-        page_dots(&mut s, page, view.sensors);
+    match view.screen {
+        Screen::Display { page } => page_dots(&mut s, page, view.pages),
+        Screen::Level { level, limit: None, .. } => page_dots(&mut s, Page::Level(level), view.pages),
+        _ => {}
     }
     s
 }
@@ -525,6 +585,19 @@ pub(crate) fn moving(view: &View) -> Moving {
             }
             (Kind::Room, room.unwrap_or(i32::MIN), ROOM, middle(ROOM_Y), Some(ring_angle(view.setpoint, view)))
         }
+        Screen::Display { page: page @ Page::Level(_) } => {
+            let value = view.level.map(|level| i32::from(level.value.0));
+            match value {
+                Some(t) => text.degrees(t, words.decimal),
+                None => text.push("--"),
+            }
+            let ring = view.level.map(|level| ring_angle(level.value, view));
+            (Kind::Reading(page), value.unwrap_or(i32::MIN), LEVEL, middle(LEVEL_Y), ring)
+        }
+        Screen::Level { candidate, .. } => {
+            text.degrees(i32::from(candidate.0), words.decimal);
+            (Kind::Candidate, i32::from(candidate.0), LEVEL, middle(LEVEL_Y), Some(ring_angle(candidate, view)))
+        }
         Screen::Display { page } => {
             let (value, gauge) = page_value(view, page);
             match (page, value) {
@@ -570,10 +643,13 @@ fn end_figure(
     (Kind::End, order, style, middle(END_Y), Some(ring_angle(value, view)))
 }
 
-/// A reading page's value, in the units it shows, and its gauge.
+/// A reading page's value, in the units it shows, and its gauge; nothing
+/// that is used on the other pages, which are no reading's.
 fn page_value(view: &View, page: Page) -> (Option<i32>, &'static Gauge) {
     match page {
-        Page::Home | Page::Humidity => (view.humidity.map(|h| i32::from(h).saturating_add(50) / 100), &HUMIDITY),
+        Page::Home | Page::Level(_) | Page::Humidity => {
+            (view.humidity.map(|h| i32::from(h).saturating_add(50) / 100), &HUMIDITY)
+        }
         Page::Co2 => (view.co2.map(i32::from), &CO2),
         Page::Air => (view.voc.map(i32::from), &VOC),
         Page::Pressure => {
@@ -728,7 +804,7 @@ fn reading(s: &mut Scene, view: &View, page: Page, ring: Option<i32>, words: &Wo
     let (_, gauge) = page_value(view, page);
     let mut unit = Text::new();
     let name = match page {
-        Page::Home | Page::Humidity => words.humidity,
+        Page::Home | Page::Level(_) | Page::Humidity => words.humidity,
         Page::Co2 => {
             unit.push("ppm");
             words.co2
@@ -753,6 +829,52 @@ fn reading(s: &mut Scene, view: &View, page: Page, ring: Option<i32>, words: &Wo
     }
     s.text(name, middle(NAME_Y), &NAME);
     s.text(unit.as_str(), middle(UNIT_Y), &UNIT);
+}
+
+/// A level's page, but for its temperature (the figure): the ring with a
+/// dot at `ring`, the level's temperature, over smaller ones at the other
+/// levels'; and the week.
+fn level_page(s: &mut Scene, view: &View, ring: Option<i32>, words: &'static Words) {
+    ring_track(s);
+    for other in view.level.iter().flat_map(|level| level.others).flatten() {
+        s.disc(CENTRE.at(RING_RADIUS, ring_angle(other, view)), OTHER_DOT_PX * SUB, OTHER_DOT);
+    }
+    if let Some(at) = ring {
+        s.disc(CENTRE.at(RING_RADIUS, at), LEVEL_DOT_PX * SUB, Ink::ACCENT);
+    }
+    week(s, view, words);
+}
+
+/// LEVEL, but for the candidate (the figure): the ring filled to `ring`,
+/// with a dot inside it at what the level has; the week; and the limit the
+/// candidate stands at.
+fn set_level(s: &mut Scene, view: &View, limit: Option<Limit>, ring: Option<i32>, words: &'static Words) {
+    ring_track(s);
+    if let Some(to) = ring {
+        ring_fill(s, to, Ink::ACCENT);
+    }
+    if let Some(level) = view.level {
+        now_dot(s, level.value, view);
+    }
+    week(s, view, words);
+    match limit {
+        Some(Limit::Min) => s.text(words.min, middle(LEVEL_LIMIT_Y), &LIMIT),
+        Some(Limit::Max) => s.text(words.max, middle(LEVEL_LIMIT_Y), &LIMIT),
+        None => {}
+    }
+}
+
+/// The half hours of the week that the level shown has.
+fn week(s: &mut Scene, view: &View, words: &'static Words) {
+    if let Some(level) = view.level {
+        let now = view.date.zip(view.clock_min).map(|(date, minute)| (weekday(date), minute));
+        s.week(WeekGrid::new(level.hours, now, &words.weekdays));
+    }
+}
+
+/// The weekday of `date`, days since 2000-01-01, from Monday.
+fn weekday(date: u16) -> usize {
+    time::weekday(i32::from(date) + time::DAYS_1970_TO_2000).into()
 }
 
 impl Gauge {
@@ -784,13 +906,17 @@ fn adjust(s: &mut Scene, view: &View, candidate: DeciCelsius, limit: Option<Limi
         None => {}
     }
     if candidate != view.setpoint {
-        let at = ring_angle(view.setpoint, view);
-        s.disc(CENTRE.at(RING_RADIUS - NOW_DOT_IN_PX * SUB, at), NOW_DOT_PX * SUB, NOW.ink);
+        now_dot(s, view.setpoint, view);
         let mut text = Text::new();
         text.degrees(i32::from(view.setpoint.0), words.decimal);
         struck(s, text.as_str(), middle(NOW_Y), &NOW, NOW_STRIKE_PX);
     }
     press_does(s, view, candidate, words);
+}
+
+/// A grey dot just inside the ring at `value`, what a turn would change.
+fn now_dot(s: &mut Scene, value: DeciCelsius, view: &View) {
+    s.disc(CENTRE.at(RING_RADIUS - NOW_DOT_IN_PX * SUB, ring_angle(value, view)), NOW_DOT_PX * SUB, NOW.ink);
 }
 
 /// ADJUST's warning where its candidate lies below the condensation
@@ -903,21 +1029,13 @@ fn floor_mark(s: &mut Scene, floor: DeciCelsius, view: &View) {
 
 /// One dot per page shown in the ring's gap at the bottom, the current one
 /// brighter; nothing where home is the only page.
-fn page_dots(s: &mut Scene, current: Page, sensors: u16) {
-    let shown = || Page::ALL.into_iter().filter(|p| p.shown(sensors));
-    #[expect(clippy::cast_possible_truncation, clippy::cast_possible_wrap, reason = "at most Page::ALL's few pages")]
-    let count = shown().count() as i32;
-    if count < 2 {
-        return;
-    }
-    let left = MIDDLE_PX - DOTS_SPACING_PX * (count - 1) / 2;
-    for (i, page) in (0..).zip(shown()) {
-        let centre = at_px(left + DOTS_SPACING_PX * i, DOTS_Y);
-        if page == current {
-            s.disc(centre, 6 * SUB, Ink::WHITE);
-        } else {
-            s.disc(centre, 4 * SUB, Ink::white(3));
-        }
+fn page_dots(s: &mut Scene, current: Page, pages: Pages) {
+    let count = pages.shown().count();
+    let lit = (0u8..).zip(pages.shown()).find(|&(_, page)| page == current).map(|(i, _)| i);
+    if let (Ok(count @ 2..), Some(lit)) = (u8::try_from(count), lit) {
+        let gaps = i32::from(count) - 1;
+        let step = DOTS_SPACING_PX.min(DOTS_MAX_PX / gaps);
+        s.dots(at_px(MIDDLE_PX - step * gaps / 2, DOTS_Y), step * SUB, count, lit);
     }
 }
 
@@ -966,6 +1084,8 @@ const fn on_ring(v: i32, from: i32, to: i32) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use heatbus_control::levels::{Levels, Week};
+    use heatbus_control::plan::{LevelSet, Plan};
     use heatbus_node::room_unit::Persistent;
     use heatbus_protocol::slave::RegisterBank;
     use heatbus_registers::enums::Accent;
@@ -1024,7 +1144,10 @@ mod tests {
         };
         for screen in screens() {
             let lit = bottom(&view(screen));
-            assert_eq!(lit > 60, matches!(screen, Screen::Adjust { .. } | Screen::Timer { .. }), "{screen:?}: {lit}");
+            // LEVEL's word at a limit stands there too.
+            let expected =
+                matches!(screen, Screen::Adjust { .. } | Screen::Timer { .. } | Screen::Level { limit: Some(_), .. });
+            assert_eq!(lit > 60, expected, "{screen:?}: {lit}");
         }
     }
 
@@ -1426,6 +1549,10 @@ mod tests {
         };
         for screen in screens().into_iter().filter(|s| *s != home.screen) {
             let v = view(screen);
+            if v.level.is_some() {
+                // The week marks today.
+                continue;
+            }
             assert!(drawn(&v).same_pixels(&drawn(&View { date: None, ..v })), "{screen:?}");
         }
     }
@@ -1494,7 +1621,15 @@ mod tests {
             floor: None,
             min: DeciCelsius(50),
             max: DeciCelsius(300),
-            sensors: 0x0F0F,
+            pages: Pages { sensors: 0x0F0F, levels: Level::all().fold(LevelSet::NONE, LevelSet::with) },
+            level: match screen {
+                Screen::Display { page: Page::Level(_) } | Screen::Level { .. } => Some(LevelView {
+                    value: DeciCelsius(170),
+                    others: [50, 150, 160, 180, 200, 210, 300, 230].map(|t| Some(DeciCelsius(t))),
+                    hours: [0xF000_0000_0FFF; 7],
+                }),
+                _ => None,
+            },
             humidity: Some(4_520),
             co2: Some(840),
             voc: Some(102),
@@ -1508,6 +1643,8 @@ mod tests {
         let mut all: Vec<Screen> = Page::ALL.into_iter().map(|page| Screen::Display { page }).collect();
         all.extend([
             Screen::Adjust { candidate: DeciCelsius(300), limit: Some(Limit::Max) },
+            Screen::Level { level: Level::NORMAL, candidate: DeciCelsius(215), limit: None },
+            Screen::Level { level: Level::of(1), candidate: DeciCelsius(300), limit: Some(Limit::Max) },
             Screen::Duration { value: DeciCelsius(300), span: Some(Span::Until(0)) },
             Screen::Duration { value: DeciCelsius(300), span: Some(Span::Always) },
             Screen::Timer { span: None },
@@ -1584,10 +1721,10 @@ mod tests {
 
     #[test]
     fn the_dots_count_the_fitted_sensors_pages() {
-        let dots = |sensors: u16| {
+        let dots = |sensors: u16, levels: LevelSet| {
             let mut f = Frame::new();
             let mut s = Scene::new();
-            page_dots(&mut s, Page::Home, sensors);
+            page_dots(&mut s, Page::Home, Pages { sensors, levels });
             s.render(&mut f);
             // Count the dots along their row.
             let mut count = 0;
@@ -1599,9 +1736,41 @@ mod tests {
             }
             count
         };
-        assert_eq!(dots(0x0F0F), 5);
-        assert_eq!(dots(0x0909), 3, "the reduced variant: home, humidity, pressure");
-        assert_eq!(dots(0), 0, "home alone needs no dots");
+        assert_eq!(dots(0x0F0F, LevelSet::NONE), 5);
+        assert_eq!(dots(0x0909, LevelSet::NONE), 3, "the reduced variant: home, humidity, pressure");
+        assert_eq!(dots(0, LevelSet::NONE), 0, "home alone needs no dots");
+        let all = Level::all().fold(LevelSet::NONE, LevelSet::with);
+        assert_eq!((dots(0, all), dots(0x0F0F, all)), (9, 13), "and a page a level");
+    }
+
+    #[test]
+    fn a_levels_page_shows_the_levels_half_hours_in_its_colour() {
+        use heatbus_node::room_unit::interaction::{Input, Swipe};
+        let mut unit = booted();
+        // Level 1 at 17.0 °C on Fridays from 22:00, on Friday 01.01.2027
+        // at 12:00.
+        let level = Level::of(1);
+        let mut week = Week::NORMAL;
+        (44..48).for_each(|h| week.set(4 * 48 + h, level));
+        let levels = Levels::of(DeciCelsius(210), &[Some(DeciCelsius(170)), None, None, None, None, None, None]);
+        unit.write(ru::LOCAL_TIME.addr, &heatbus_registers::words_of(9_862 * 86_400 + 43_200)).unwrap();
+        unit.write(heatbus_registers::room_unit_week::BASE, &Plan::new(levels, week).words()).unwrap();
+        unit.write(ru::SETPOINT_BASELINE.addr, &[210]).unwrap();
+        unit.heard();
+        let mut ui = Interaction::new();
+        ui.input(Input::Press, 0, &mut unit);
+        assert_eq!(View::of(&ui, &unit).level, None, "not on home");
+        ui.input(Input::Swipe(Swipe::Previous), 100, &mut unit);
+        ui.input(Input::Swipe(Swipe::Previous), 200, &mut unit);
+        let v = View::of(&ui, &unit);
+        let shown = v.level.unwrap();
+        assert_eq!((shown.value, shown.hours), (DeciCelsius(170), [0, 0, 0, 0, 0xF << 44, 0, 0]));
+        assert_eq!(shown.others.iter().flatten().collect::<Vec<_>>(), [&DeciCelsius(210)], "Normal's, on the ring");
+        assert_eq!((tint(&v), weekday(v.date.unwrap())), (Tint::Level(level), 4));
+        ui.input(Input::Rotate(2), 300, &mut unit);
+        let v = View::of(&ui, &unit);
+        assert_eq!(v.screen, Screen::Level { level, candidate: DeciCelsius(175), limit: None });
+        assert_eq!((v.level.unwrap().value, tint(&v)), (DeciCelsius(170), Tint::Level(level)), "not set yet");
     }
 
     #[test]

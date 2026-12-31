@@ -1096,6 +1096,7 @@ impl Coordinator {
                     let at_utc_s = at.utc_s.map(|now| now.saturating_sub(age_s));
                     zone.note_levels(&before, Changed { by: By::Wall, at_utc_s });
                 }
+                changed |= baseline::take_levels(zone, unit, at);
                 keeper.acknowledge(unit, at.now_ms);
             }
             let held = zone.hold;
@@ -3139,7 +3140,11 @@ pub(crate) mod tests {
                 }
                 let mut req = [0u8; MAX_ADU];
                 let n = match &mut self.ports[i][0] {
-                    Port::RoomUnit(unit) => unit.request(now, &mut req).map(|(_, n)| n),
+                    Port::RoomUnit(unit) => {
+                        let k = &self.k[i];
+                        unit.set_wall(now, k.clock().wall(now, &k.config().house.time_zone()));
+                        unit.request(now, &mut req).map(|(_, n)| n)
+                    }
                     Port::Coordinator(child) => child.request(now, &mut req).map(|(_, n)| n),
                     _ => unreachable!(),
                 };
@@ -3153,6 +3158,7 @@ pub(crate) mod tests {
                     bus(&mut bank.bank(below, now - self.booted), &req[..n])
                 } else {
                     let reply = bus(&mut self.unit, &req[..n]);
+                    self.unit.heard();
                     if self.unit.take_command() == Some(Command::Reboot) {
                         self.restart_unit();
                         self.unit_booted += UNIT_START_MS;

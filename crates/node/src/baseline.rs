@@ -41,6 +41,14 @@
 //! change made at the wall, or one made elsewhere to the same level, which
 //! the zone notes with its time ([`crate::changed`]). The later stands.
 //!
+//! **Another level's temperature, given on its page of the glass** (§8.7,
+//! 01.01.2027), moves no baseline: the unit tells it by itself
+//! ([`RoomUnitPoller::wall_levels`]) until the same acknowledgement, and
+//! [`take_levels`] gives it to the zone, again at each step where a restart
+//! lost it, unless that level was changed elsewhere since. One age stands
+//! for all that wait, the last one's, so where several do, a change made
+//! elsewhere between them within those seconds gives way to the wall's.
+//!
 //! A baseline sent at the same moment as the unit's hold ends is dropped as
 //! if the wall had changed the setpoint meanwhile ([`crate::poll::commands`]
 //! cannot tell which came later), and now that a hold lasts until the next
@@ -51,7 +59,8 @@
 //! with a room unit, with the zone's [`Base`] and [`Keeper::turn`], not while
 //! that is not known yet, and keep [`plan`] on the unit; give the level the
 //! temperature the keeper returns ([`Zone::set_level`]), and store the zone
-//! within [`STORED_MS`]; then [`Keeper::acknowledge`].
+//! within [`STORED_MS`]; then [`take_levels`], and last
+//! [`Keeper::acknowledge`].
 
 use heatbus_control::DeciCelsius;
 use heatbus_control::levels::{self, Level};
@@ -257,10 +266,7 @@ impl Turn {
         };
         let then_s = utc_s.saturating_sub(age_s);
         let level = zone.level_in_force(Some(time_zone.local(UNIX_2000_S + i64::from(then_s))));
-        // One noted as the wall's was read from the unit, so is no later.
-        let noted = zone.changed.of(level);
-        let later = noted.by != By::Wall && noted.at_utc_s.is_some_and(|at| at > then_s.saturating_add(LATER_S));
-        Some(if later { Turn::Earlier } else { Turn::Of { level, age_s } })
+        Some(if changed_since(zone, level, Some(then_s)) { Turn::Earlier } else { Turn::Of { level, age_s } })
     }
 
     /// The level a change found with `kept`'s base on the unit is of.
@@ -270,6 +276,39 @@ impl Turn {
             _ => kept,
         }
     }
+}
+
+/// Gives `zone` the levels' temperatures that a hand gave on their pages of
+/// its `unit`'s glass, noted as the wall's, at `at`: whether anything
+/// changed. One changed elsewhere since stands, and one the zone does not
+/// have any more is dropped.
+pub fn take_levels(zone: &mut Zone, unit: &RoomUnitPoller, at: At) -> bool {
+    let Some((given, age_s)) = unit.wall_levels(at.now_ms) else {
+        return false;
+    };
+    let then_s = at.utc_s.map(|now| now.saturating_sub(age_s));
+    let before = *zone;
+    let mut changed = false;
+    for (level, value) in Level::all().zip(given) {
+        if let Some(value) = value
+            && zone.levels().get(level).is_some_and(|held| held != value)
+            && !changed_since(zone, level, then_s)
+        {
+            changed |= zone.set_level(level, value);
+        }
+    }
+    if changed {
+        zone.note_levels(&before, Changed { by: By::Wall, at_utc_s: then_s });
+    }
+    changed
+}
+
+/// Whether `level` of `zone` was changed elsewhere than at the wall after
+/// `then_s`, UTC, as far as the time is known. One noted as the wall's was
+/// read from the unit, so is no later.
+fn changed_since(zone: &Zone, level: Level, then_s: Option<u32>) -> bool {
+    let noted = zone.changed.of(level);
+    noted.by != By::Wall && noted.at_utc_s.zip(then_s).is_some_and(|(at, then_s)| at > then_s.saturating_add(LATER_S))
 }
 
 /// What a zone's base last was on its unit.
@@ -375,6 +414,11 @@ impl Keeper {
     /// Tell `unit` at `now_ms` that the change last made there is stored,
     /// once it is.
     pub fn acknowledge(&mut self, unit: &mut RoomUnitPoller, now_ms: u64) {
+        if !unit.is_whole() {
+            // The change's number is among the registers read first, a
+            // level's temperature is not: it may not have been taken yet.
+            return;
+        }
         let Some(number) = unit.wall_change(now_ms).map(|change| change.number).filter(|_| self.last.is_some()) else {
             self.unstored = None;
             return;

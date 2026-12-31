@@ -16,12 +16,42 @@
 use heatbus_protocol::crc::crc16;
 
 use crate::DeciCelsius;
-use crate::levels::{self, Change, HALF_HOUR_MIN, LEVELS, Levels, WEEK_WORDS, Week, others_from_words, others_words};
+use crate::levels::{
+    self, Change, HALF_HOUR_MIN, HALF_HOURS, HALF_HOURS_PER_DAY, LEVELS, Level, Levels, WEEK_WORDS, Week,
+    others_from_words, others_words,
+};
 use crate::setpoint::{ABS_MAX, ABS_MIN, Policy};
 use crate::time::LocalTime;
 
 /// How many registers a plan takes.
 pub const PLAN_WORDS: usize = LEVELS + WEEK_WORDS;
+
+/// Some of a zone's levels.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct LevelSet(u8);
+
+impl LevelSet {
+    /// No level.
+    pub const NONE: LevelSet = LevelSet(0);
+
+    /// `level` added.
+    #[must_use]
+    pub const fn with(self, level: Level) -> LevelSet {
+        LevelSet(self.0 | 1 << level.number())
+    }
+
+    /// Whether `level` is one of them.
+    pub const fn has(self, level: Level) -> bool {
+        self.0 & 1 << level.number() != 0
+    }
+}
+
+const _: () = assert!(LEVELS <= 8, "a level is a bit of a LevelSet");
+
+/// The half hours a level applies in, by day, Monday first: a bit each,
+/// 00:00 the lowest.
+pub type Hours = [u64; HALF_HOURS / HALF_HOURS_PER_DAY];
 
 /// A zone's levels and its week.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -90,11 +120,51 @@ impl Plan {
         policy.clamp(self.at_baseline(now, baseline).value(level)).0
     }
 
+    /// The levels that take turns in the week, those not in use counted as
+    /// Normal, whose half hours theirs are; none where one applies all week.
+    pub fn taking_turns(&self) -> LevelSet {
+        let all =
+            (0..HALF_HOURS).map(|h| self.levels.applying(self.week.level(h))).fold(LevelSet::NONE, LevelSet::with);
+        if all.0.is_power_of_two() { LevelSet::NONE } else { all }
+    }
+
+    /// The half hours `level` applies in.
+    pub fn hours(&self, level: Level) -> Hours {
+        let mut hours = [0; HALF_HOURS / HALF_HOURS_PER_DAY];
+        for (day, bits) in hours.iter_mut().enumerate() {
+            for h in 0..HALF_HOURS_PER_DAY {
+                let applies = self.levels.applying(self.week.level(day * HALF_HOURS_PER_DAY + h)) == level;
+                *bits |= u64::from(applies) << h;
+            }
+        }
+        hours
+    }
+
+    /// The level in force at `now`.
+    pub fn in_force(&self, now: LocalTime) -> Level {
+        self.levels.applying(self.week.at(now))
+    }
+
+    /// What `level` heats to, the one in force at `now` being at `baseline`,
+    /// within the limits of `policy`.
+    pub fn value(&self, level: Level, now: LocalTime, baseline: DeciCelsius, policy: &Policy) -> DeciCelsius {
+        policy.clamp(self.at_baseline(now, baseline).value(level)).0
+    }
+
+    /// Gives `level` the temperature `value`, where it is in use: what a
+    /// hand at the wall set and the copy does not show yet.
+    pub fn set(&mut self, level: Level, value: DeciCelsius) {
+        if self.levels.get(level).is_some() {
+            // Out of the absolute range it is no level's.
+            let _ = self.levels.set(level, value);
+        }
+    }
+
     /// The levels, with that in force at `now` at `baseline`.
     fn at_baseline(&self, now: LocalTime, baseline: DeciCelsius) -> Levels {
         let mut levels = self.levels;
         // A baseline is in the absolute range, as a level must be.
-        let _ = levels.set(levels.applying(self.week.at(now)), baseline);
+        let _ = levels.set(self.in_force(now), baseline);
         levels
     }
 }
@@ -121,6 +191,43 @@ mod tests {
     }
 
     const FRIDAY_NOON: LocalTime = LocalTime::new(4, 12, 0);
+
+    #[test]
+    fn it_tells_which_levels_take_turns_and_when_each_applies() {
+        let level = |n| Level::new(n).unwrap();
+        let shown = |plan: &Plan| Level::all().filter(|&l| plan.taking_turns().has(l)).map(Level::number).collect();
+        let shown: &dyn Fn(&Plan) -> Vec<u8> = &shown;
+        let plan = workdays();
+        assert_eq!(shown(&plan), [0, 1, 2]);
+        assert_eq!(plan.hours(level(1)), [0b111 << 13, 0b111 << 13, 0b111 << 13, 0b111 << 13, 0b111 << 13, 0, 0]);
+        assert_eq!(plan.hours(level(2))[4], 0b1111 << 44);
+        let day = (1 << 48) - 1;
+        assert_eq!(plan.hours(Level::NORMAL)[4..], [day & !(0b111 << 13 | 0b1111 << 44), day, day]);
+
+        // A level the zone does not have is Normal's.
+        let without = Plan::new(Levels::of(d(200), &[Some(d(210)), None, None, None, None, None, None]), plan.week);
+        assert_eq!(shown(&without), [0, 1]);
+        assert_eq!(without.hours(Level::NORMAL)[4], day & !(0b111 << 13));
+
+        // One level all week, Normal or another, takes no turns.
+        assert_eq!(shown(&Plan::FLAT), []);
+        let mut one = Week::NORMAL;
+        (0..HALF_HOURS).for_each(|h| one.set(h, level(1)));
+        assert_eq!(shown(&Plan::new(plan.levels, one)), []);
+    }
+
+    #[test]
+    fn a_levels_value_is_the_baseline_while_it_is_in_force() {
+        let level = |n| Level::new(n).unwrap();
+        let mut plan = workdays();
+        let value = |plan: &Plan, l| plan.value(l, FRIDAY_NOON, d(225), &Policy::DEFAULT);
+        assert_eq!([0, 1, 2].map(|n| value(&plan, level(n))), [d(225), d(210), d(180)]);
+        plan.set(level(2), d(190));
+        plan.set(level(5), d(190));
+        assert_eq!([2, 5].map(|n| value(&plan, level(n))), [d(190), d(225)], "one not in use stays so");
+        let narrow = Policy::new(d(195), d(300), 0).unwrap();
+        assert_eq!(plan.value(level(2), FRIDAY_NOON, d(225), &narrow), d(195), "within the limits");
+    }
 
     #[test]
     fn its_registers_round_trip_and_its_check_tells_it_from_others() {

@@ -6,13 +6,17 @@
 //!  │        the home page; a turn wakes it into ADJUST
 //!  │ press / swipe
 //! DISPLAY   pages: home (room and target temperature, a hold's time left),
-//!  │        then one per fitted sensor; a swipe moves between them; 10 s → IDLE
+//!  │        then one per fitted sensor, and before home one a level of
+//!  │        the week; a swipe moves between them; 10 s → IDLE
 //!  ├─ press on home while a hold runs
 //!  │  TIMER     the hold's end; rotate to change it, down to END, or where
 //!  │            changes go back, to END only; press, or 3 s →
 //!  │            applied, DISPLAY; untouched, nothing changes; its end
 //!  │            button → the hold ends, DISPLAY
-//!  │ rotate, on any page or in IDLE: the first detent only opens ADJUST
+//!  ├─ rotate on a level's page, where a change stays
+//!  │  LEVEL     that level's temperature, not applied; rotate to change
+//!  │            it; press, or 3 s → the level's for good, back to its page
+//!  │ rotate, on any other page or in IDLE: the first detent only opens ADJUST
 //! ADJUST    a candidate setpoint, not applied, from the setpoint as it is;
 //!  │        rotate to change it
 //!  ├─ press, or 3 s → at the baseline, normally, ending any hold; during
@@ -31,7 +35,8 @@
 //!  └─ held until the chosen end, or kept for good → DISPLAY
 //! ```
 //!
-//! A long press ends an active hold, in every state but IDLE.
+//! A long press ends an active hold, in every state but IDLE and LEVEL,
+//! where it only drops the candidate.
 //!
 //! Contract: time is milliseconds of uptime and never goes back. The
 //! platform turns what it senses into [`Input`]s and passes each to
@@ -105,7 +110,20 @@
 //! from elsewhere, is shown as it is, and the ring moves it only into the
 //! range ([`Policy::turned`]).
 //!
+//! **A page a level** (§8.7, the owner's idea; the look and the way there
+//! agreed on 01.01.2027 from pictures): in a room whose week changes, the
+//! pages before home show the week a level at a time, Normal next to home,
+//! and there the ring sets the level shown, for good, in every half hour it
+//! has, also while another is in force or a hold runs. As in ADJUST the
+//! first detent only shows the value. Where a change at the wall goes back,
+//! the wall sets no level: the pages are there to look at, and a turn opens
+//! ADJUST as anywhere.
+//!
 //! Where the design is silent, this module chooses, as proposals:
+//! - a level set on its page leads back to that page, which shows what came
+//!   of it, and not home;
+//! - a level's page that goes (the week changed, the coordinator silent)
+//!   gives way to home;
 //! - a hold of a value outside the wall's range can be given another end at
 //!   the wall, but not for good, which would make the value a level's;
 //! - TIMER's ring, where a change goes back, has two places: END, turned
@@ -126,12 +144,14 @@
 //!   (31.12.2026; it was the last, past 12 h): a turn back always finds it.
 //!   TIMER lacks it, as ADJUST's button leads to it, and TIMER's first
 //!   place is END;
-//! - pages run home, humidity, CO₂, air (VOC and NOx), pressure, each only
-//!   where its sensor answered at boot; a swipe wraps round, and waking
-//!   always starts at home;
+//! - pages run from the last level to Normal, then home, humidity, CO₂, air
+//!   (VOC and NOx), pressure, a reading's only where its sensor answered at
+//!   boot; a swipe wraps round, and waking always starts at home;
 //! - a press on any other page, or on home without a hold, only keeps the
 //!   screen awake; a swipe outside DISPLAY does nothing.
 
+use heatbus_control::levels::Level;
+use heatbus_control::plan::LevelSet;
 use heatbus_control::setpoint::{Limit, Policy};
 use heatbus_protocol::units::DeciCelsius;
 use heatbus_registers::bits::sensor_flags;
@@ -185,6 +205,9 @@ pub enum Swipe {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum Page {
+    /// One of the zone's levels: its temperature, and its half hours of the
+    /// week (§8.7).
+    Level(Level),
     /// The room's temperature, the setpoint, and a hold's time left (§9.6).
     Home,
     /// Relative humidity.
@@ -197,25 +220,63 @@ pub enum Page {
     Pressure,
 }
 
-impl Page {
-    /// Every page, in the order a swipe to the next one visits them.
-    pub const ALL: [Page; 5] = [Page::Home, Page::Humidity, Page::Co2, Page::Air, Page::Pressure];
+/// What a unit has pages for beside home.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct Pages {
+    /// `sensor_flags`: a page for each sensor that answered at boot.
+    pub sensors: u16,
+    /// The levels that take turns in the week ([`RoomUnit::level_pages`]).
+    pub levels: LevelSet,
+}
 
-    /// Whether a unit whose `sensor_flags` read `flags` shows this page: the
-    /// home page always, the others where their sensor answered at boot.
-    pub const fn shown(self, flags: u16) -> bool {
+impl Pages {
+    /// Those of `unit` now.
+    pub fn of(unit: &RoomUnit) -> Pages {
+        Pages { sensors: unit.sensor_flags(), levels: unit.level_pages() }
+    }
+
+    /// The pages there are, in the order a swipe to the next one visits
+    /// them, which is also that of the dots.
+    pub fn shown(self) -> impl Iterator<Item = Page> + Clone {
+        Page::ALL.into_iter().filter(move |page| page.shown(self))
+    }
+}
+
+impl Page {
+    /// Every page, in the order a swipe to the next one visits them: a
+    /// swipe back from home comes to Normal, then the other levels.
+    pub const ALL: [Page; 13] = [
+        Page::Level(Level::of(7)),
+        Page::Level(Level::of(6)),
+        Page::Level(Level::of(5)),
+        Page::Level(Level::of(4)),
+        Page::Level(Level::of(3)),
+        Page::Level(Level::of(2)),
+        Page::Level(Level::of(1)),
+        Page::Level(Level::NORMAL),
+        Page::Home,
+        Page::Humidity,
+        Page::Co2,
+        Page::Air,
+        Page::Pressure,
+    ];
+
+    /// Whether a unit with `pages` shows this one: the home page always.
+    pub const fn shown(self, pages: Pages) -> bool {
         let sensor = match self {
             Page::Home => return true,
+            Page::Level(level) => return pages.levels.has(level),
             Page::Humidity => sensor_flags::SHT4X_PRESENT,
             Page::Co2 => sensor_flags::SCD4X_PRESENT,
             Page::Air => sensor_flags::SGP4X_PRESENT,
             Page::Pressure => sensor_flags::BMP390_PRESENT,
         };
-        flags & sensor != 0
+        pages.sensors & sensor != 0
     }
 
     /// The page `swipe` leads to: the next one shown that way, round the end.
-    fn after(self, swipe: Swipe, flags: u16) -> Page {
+    fn after(self, swipe: Swipe, pages: Pages) -> Page {
         let n = Page::ALL.len();
         let at = Page::ALL.iter().position(|&p| p == self).unwrap_or(0);
         (1..n)
@@ -223,7 +284,7 @@ impl Page {
                 Swipe::Next => Page::ALL[(at + k) % n],
                 Swipe::Previous => Page::ALL[(at + n - k) % n],
             })
-            .find(|p| p.shown(flags))
+            .find(|p| p.shown(pages))
             .unwrap_or(self)
     }
 }
@@ -245,6 +306,15 @@ pub enum Screen {
         candidate: DeciCelsius,
         /// The end of the wall's range it stands at, or beyond (§9.6: "22.0
         /// MAX").
+        limit: Option<Limit>,
+    },
+    /// LEVEL: a level's temperature, on its page.
+    Level {
+        /// Which level.
+        level: Level,
+        /// Its temperature not applied yet, shown large.
+        candidate: DeciCelsius,
+        /// The end of the wall's range it stands at, or beyond.
         limit: Option<Limit>,
     },
     /// DURATION: until when a value will last, not applied yet.
@@ -273,8 +343,9 @@ pub struct Interaction {
     screen: Screen,
     /// When the screen times out. Meaningless while it is off.
     deadline_ms: u64,
-    /// The setpoint when ADJUST opened. Still shown at its timeout, it was
-    /// not chosen: a bump of the ring, whatever the setpoint is by then.
+    /// The setpoint when ADJUST opened, or the level's temperature when
+    /// LEVEL did. Still shown at its timeout, it was not chosen: a bump of
+    /// the ring, whatever the setpoint is by then.
     opened_at: DeciCelsius,
     /// A finger is on the glass.
     touched: bool,
@@ -298,14 +369,14 @@ impl Interaction {
     }
 
     /// When [`Interaction::tick`] has the next timeout to apply; `None`
-    /// while the screen is dark, or while a finger keeps ADJUST, DURATION or
-    /// TIMER open ([`Interaction::touched`]).
+    /// while the screen is dark, or while a finger keeps ADJUST, LEVEL,
+    /// DURATION or TIMER open ([`Interaction::touched`]).
     pub const fn deadline_ms(&self) -> Option<u64> {
         match self.screen {
             Screen::Off => None,
-            Screen::Adjust { .. } | Screen::Duration { .. } | Screen::Timer { .. } if self.touched => None,
-            Screen::Display { .. } | Screen::Adjust { .. } | Screen::Duration { .. } | Screen::Timer { .. } => {
-                Some(self.deadline_ms)
+            Screen::Display { .. } => Some(self.deadline_ms),
+            Screen::Adjust { .. } | Screen::Level { .. } | Screen::Duration { .. } | Screen::Timer { .. } => {
+                if self.touched { None } else { Some(self.deadline_ms) }
             }
         }
     }
@@ -313,8 +384,14 @@ impl Interaction {
     /// Applies every timeout due by `now_ms`. Each one counts from the one
     /// before, not from `now_ms`, so a late tick ends where timely ones would.
     /// Closes TIMER if its hold has run out; DURATION, if it was keeping the
-    /// hold's end, then starts where it starts without one.
+    /// hold's end, then starts where it starts without one. A level that
+    /// has no page any more gives way to home, with what was turned to.
     pub fn tick(&mut self, now_ms: u64, unit: &mut RoomUnit) {
+        if let Screen::Display { page: Page::Level(level) } | Screen::Level { level, .. } = self.screen
+            && !unit.level_pages().has(level)
+        {
+            self.show(HOME, now_ms);
+        }
         if !unit.setpoint().hold_active() {
             match self.screen {
                 Screen::Timer { .. } => self.show(HOME, now_ms),
@@ -334,6 +411,12 @@ impl Interaction {
                         confirm(unit, candidate);
                     }
                     self.show(HOME, deadline);
+                }
+                Screen::Level { level, candidate, .. } => {
+                    if candidate != self.opened_at {
+                        confirm_level(unit, level, candidate);
+                    }
+                    self.show(Screen::Display { page: Page::Level(level) }, deadline);
                 }
                 Screen::Timer { span } => {
                     if let Some(span) = span {
@@ -372,29 +455,43 @@ impl Interaction {
         let button = match self.screen {
             Screen::Adjust { candidate, .. } => hold_button(unit, candidate) != HoldButton::Absent,
             Screen::Timer { .. } => true,
-            Screen::Off | Screen::Display { .. } | Screen::Duration { .. } => false,
+            Screen::Off | Screen::Display { .. } | Screen::Level { .. } | Screen::Duration { .. } => false,
         };
         let input = if input == Input::Button && !button { Input::Press } else { input };
         #[expect(clippy::match_same_arms, reason = "the arms between them come first")]
         let next = match (self.screen, input) {
             (_, Input::Rotate(0)) => return,
+            (Screen::Display { page: Page::Level(level) }, Input::Rotate(detents)) if !goes_back(unit) => {
+                self.opened_at = unit.level_value(level);
+                let (candidate, limit) = turned(self.opened_at, detents - detents.signum(), policy);
+                Screen::Level { level, candidate, limit }
+            }
             (Screen::Off | Screen::Display { .. }, Input::Rotate(detents)) => {
                 self.opened_at = unit.setpoint().effective();
                 adjust(self.opened_at, detents - detents.signum(), policy)
             }
             (Screen::Off, _) => HOME,
+            (Screen::Level { level, .. }, Input::LongPress) => Screen::Display { page: Page::Level(level) },
             (_, Input::LongPress) => {
                 unit.cancel_hold();
                 HOME
             }
             (Screen::Display { page }, Input::Swipe(swipe)) => {
-                Screen::Display { page: page.after(swipe, unit.sensor_flags()) }
+                Screen::Display { page: page.after(swipe, Pages::of(unit)) }
             }
             (_, Input::Swipe(_)) => return,
             (Screen::Display { page: Page::Home }, Input::Press) if unit.setpoint().hold_active() => {
                 Screen::Timer { span: None }
             }
             (Screen::Display { page }, Input::Press) => Screen::Display { page },
+            (Screen::Level { level, candidate, .. }, Input::Rotate(detents)) => {
+                let (candidate, limit) = turned(candidate, detents, policy);
+                Screen::Level { level, candidate, limit }
+            }
+            (Screen::Level { level, candidate, .. }, Input::Press) => {
+                confirm_level(unit, level, candidate);
+                Screen::Display { page: Page::Level(level) }
+            }
             (Screen::Adjust { candidate, .. }, Input::Rotate(detents)) => adjust(candidate, detents, policy),
             (Screen::Adjust { candidate, .. }, Input::Press) => {
                 confirm(unit, candidate);
@@ -448,15 +545,24 @@ impl Interaction {
     const fn show(&mut self, screen: Screen, from_ms: u64) {
         let timeout = match screen {
             Screen::Off | Screen::Display { .. } => DISPLAY_TIMEOUT_MS,
-            Screen::Adjust { .. } | Screen::Duration { .. } | Screen::Timer { .. } => EDIT_TIMEOUT_MS,
+            Screen::Adjust { .. } | Screen::Level { .. } | Screen::Duration { .. } | Screen::Timer { .. } => {
+                EDIT_TIMEOUT_MS
+            }
         };
         self.screen = screen;
         self.deadline_ms = from_ms + timeout;
     }
 }
 
-/// ADJUST, `detents` away from `from`, as the wall's range lets it.
+/// ADJUST, `detents` away from `from`.
 fn adjust(from: DeciCelsius, detents: i16, policy: Policy) -> Screen {
+    let (candidate, limit) = turned(from, detents, policy);
+    Screen::Adjust { candidate, limit }
+}
+
+/// `from` turned by `detents`, as the wall's range lets it, and the end of
+/// that range it then stands at.
+fn turned(from: DeciCelsius, detents: i16, policy: Policy) -> (DeciCelsius, Option<Limit>) {
     let candidate = policy.turned(from, DeciCelsius(detents.saturating_mul(STEP.0)));
     let (low, high) = policy.wall();
     let limit = if candidate >= high {
@@ -466,7 +572,7 @@ fn adjust(from: DeciCelsius, detents: i16, policy: Policy) -> Screen {
     } else {
         None
     };
-    Screen::Adjust { candidate, limit }
+    (candidate, limit)
 }
 
 /// Whether a change at the wall goes back by itself (§8.7), so that the
@@ -527,6 +633,7 @@ pub fn hold_shown_s(screen: Screen, unit: &RoomUnit) -> Option<u32> {
     match screen {
         Screen::Adjust { candidate, .. } if candidate == unit.setpoint().baseline() => None,
         Screen::Adjust { .. } => time_left(unit).or_else(|| unit.goes_back_s()),
+        Screen::Level { .. } => None,
         Screen::Off | Screen::Display { .. } | Screen::Timer { span: None } => time_left(unit),
         Screen::Duration { value, span } => chosen(span, unit, value).seconds(unit),
         Screen::Timer { span: Some(span) } => span.seconds(unit),
@@ -565,6 +672,14 @@ fn confirm(unit: &mut RoomUnit, value: DeciCelsius) {
         _ = unit.apply_local_hold(value, unit.setpoint().remaining_s());
     } else {
         _ = unit.apply_local(value);
+    }
+}
+
+/// Gives `level` LEVEL's `value`, unless changes began to go back while it
+/// was open: the wall sets no level then.
+fn confirm_level(unit: &mut RoomUnit, level: Level, value: DeciCelsius) {
+    if !goes_back(unit) {
+        unit.set_level_local(level, value);
     }
 }
 
@@ -1162,7 +1277,7 @@ mod tests {
         let mut ui = awake(&mut u, 0);
         ui.input(Input::Swipe(Swipe::Next), 100, &mut u);
         assert_eq!(ui.screen(), HOME);
-        assert!(Page::ALL.iter().all(|p| p.shown(0xFFFF)));
+        assert_eq!(Pages { sensors: 0xFFFF, levels: LevelSet::NONE }.shown().count(), 5);
     }
 
     #[test]
@@ -1178,6 +1293,135 @@ mod tests {
         assert!(matches!(ui.screen(), Screen::Adjust { .. }), "no pages while adjusting");
         ui.input(Input::Press, 500, &mut u);
         assert_eq!(ui.screen(), HOME, "a confirmed value is shown at home");
+    }
+
+    const LEVEL_1: Level = Level::of(1);
+
+    /// The page of `level`, and LEVEL on it with `candidate`.
+    const fn level_page(level: Level) -> Screen {
+        Screen::Display { page: Page::Level(level) }
+    }
+    const fn setting(level: Level, candidate: i16) -> Screen {
+        Screen::Level { level, candidate: DeciCelsius(candidate), limit: None }
+    }
+
+    #[test]
+    fn a_swipe_back_from_home_shows_the_week_a_level_at_a_time() {
+        let mut u = scheduled_unit();
+        u.set_sensor_flags(0x0101);
+        let mut ui = awake(&mut u, 0);
+        let mut seen = Vec::new();
+        for t in 1..=4 {
+            ui.input(Input::Swipe(Swipe::Previous), t * 100, &mut u);
+            seen.extend(page(&ui));
+        }
+        assert_eq!(seen, [Page::Level(Level::NORMAL), Page::Level(LEVEL_1), Page::Humidity, Page::Home]);
+        assert_eq!([Level::NORMAL, LEVEL_1].map(|l| u.level_value(l).0), [200, 210]);
+        assert_eq!(u.level_hours(LEVEL_1), [0, 0b111 << 13, 0, 0, 0, 0, 0]);
+
+        // A week that changes nothing has none, nor one nobody can tell.
+        ui.input(Input::Swipe(Swipe::Previous), 500, &mut u);
+        with_week(&mut u, 0..0);
+        ui.tick(600, &mut u);
+        assert_eq!(ui.screen(), HOME, "the page is gone");
+        ui.input(Input::Swipe(Swipe::Previous), 700, &mut u);
+        assert_eq!(page(&ui), Some(Page::Humidity));
+        with_week(&mut u, 13..16);
+        assert!(u.level_pages().has(LEVEL_1));
+        u.advance(crate::room_unit::LINK_LOST_S);
+        assert_eq!(u.level_pages(), LevelSet::NONE, "the coordinator is silent");
+    }
+
+    #[test]
+    fn the_ring_sets_the_level_shown_and_a_hold_goes_on() {
+        let mut u = scheduled_unit();
+        u.apply_local_hold(DeciCelsius(230), 7_200);
+        let changes = u.image().wall_change;
+        let mut ui = awake(&mut u, 0);
+        ui.input(Input::Swipe(Swipe::Previous), 100, &mut u);
+        ui.input(Input::Swipe(Swipe::Previous), 200, &mut u);
+        ui.input(Input::Rotate(1), 300, &mut u);
+        assert_eq!((ui.screen(), ui.deadline_ms()), (setting(LEVEL_1, 210), Some(300 + EDIT_TIMEOUT_MS)), "only shown");
+        ui.tick(300 + EDIT_TIMEOUT_MS, &mut u);
+        assert_eq!((ui.screen(), u.image().wall_change), (level_page(LEVEL_1), changes), "a bump changes nothing");
+
+        ui.input(Input::Rotate(-3), 4_000, &mut u);
+        assert_eq!(ui.screen(), setting(LEVEL_1, 200));
+        ui.input(Input::Button, 4_100, &mut u);
+        assert_eq!(ui.screen(), level_page(LEVEL_1), "a tap anywhere, back to its page");
+        let img = u.image();
+        assert_eq!((img.wall_level_1, img.wall_normal, img.wall_change), (200, 0, changes + 1));
+        assert_eq!((u.level_value(LEVEL_1).0, img.setpoint_baseline, img.setpoint_effective), (200, 200, 230));
+        assert_eq!(img.hold_remaining, 7_200);
+
+        // Left alone it applies too, and a long press drops it.
+        ui.input(Input::Rotate(-3), 5_000, &mut u);
+        ui.input(Input::LongPress, 5_100, &mut u);
+        assert_eq!((ui.screen(), u.level_value(LEVEL_1).0), (level_page(LEVEL_1), 200));
+        assert!(u.setpoint().hold_active());
+        ui.input(Input::Rotate(-3), 6_000, &mut u);
+        ui.tick(6_000 + EDIT_TIMEOUT_MS, &mut u);
+        assert_eq!((ui.screen(), u.level_value(LEVEL_1).0), (level_page(LEVEL_1), 190));
+        // What comes next is the new one.
+        u.cancel_hold();
+        assert_eq!(u.next_change(), Some((4_800, DeciCelsius(190))));
+    }
+
+    #[test]
+    fn the_level_in_force_set_on_its_page_is_the_baseline() {
+        let mut u = scheduled_unit();
+        u.apply_local_hold(DeciCelsius(230), 7_200);
+        let mut ui = awake(&mut u, 0);
+        ui.input(Input::Swipe(Swipe::Previous), 100, &mut u);
+        ui.input(Input::Rotate(4), 200, &mut u);
+        ui.input(Input::Press, 300, &mut u);
+        assert_eq!(ui.screen(), level_page(Level::NORMAL));
+        let img = u.image();
+        assert_eq!((img.setpoint_baseline, img.wall_normal, img.wall_baseline_age), (215, 0, 0));
+        assert_eq!((img.setpoint_effective, img.hold_remaining), (230, 7_200), "the hold goes on");
+        assert_eq!(u.level_value(Level::NORMAL).0, 215);
+    }
+
+    #[test]
+    fn where_changes_go_back_a_levels_page_is_there_to_look_at() {
+        let mut u = scheduled_unit();
+        let mut ui = awake(&mut u, 0);
+        ui.input(Input::Swipe(Swipe::Previous), 100, &mut u);
+        ui.input(Input::Swipe(Swipe::Previous), 150, &mut u);
+        ui.input(Input::Rotate(3), 200, &mut u);
+        write(&mut u, ru::OVERRIDE_DURATION.addr, &[7_200]).unwrap();
+        ui.input(Input::Press, 300, &mut u);
+        assert_eq!((ui.screen(), u.level_value(LEVEL_1).0), (level_page(LEVEL_1), 210), "as they begin to");
+        ui.input(Input::Rotate(2), 400, &mut u);
+        assert_eq!(ui.screen(), adjusting(205), "the ring is the room's");
+    }
+
+    #[test]
+    fn a_level_stays_in_the_walls_range() {
+        let mut u = scheduled_unit();
+        write(&mut u, ru::WALL_MIN.addr, &[180, 205]).unwrap();
+        let mut ui = awake(&mut u, 0);
+        ui.input(Input::Swipe(Swipe::Previous), 100, &mut u);
+        ui.input(Input::Swipe(Swipe::Previous), 200, &mut u);
+        ui.input(Input::Rotate(5), 300, &mut u);
+        let at = |candidate, limit| Screen::Level { level: LEVEL_1, candidate: DeciCelsius(candidate), limit };
+        assert_eq!(ui.screen(), at(210, Some(Limit::Max)), "shown as it is, and no further out");
+        // It was changed elsewhere: nobody chose what is shown.
+        let words = Plan::new(
+            Levels::of(DeciCelsius(200), &[Some(DeciCelsius(190)), None, None, None, None, None, None]),
+            Week::from_words(
+                &read(&mut u, heatbus_registers::room_unit_week::BASE + 8, 84).unwrap().try_into().unwrap(),
+            )
+            .unwrap(),
+        )
+        .words();
+        write(&mut u, heatbus_registers::room_unit_week::BASE, &words).unwrap();
+        ui.input(Input::Press, 400, &mut u);
+        assert_eq!((u.level_value(LEVEL_1).0, u.image().wall_change), (190, 0));
+        ui.input(Input::Rotate(-30), 500, &mut u);
+        assert_eq!(ui.screen(), at(180, Some(Limit::Min)));
+        ui.input(Input::Press, 600, &mut u);
+        assert_eq!(u.image().wall_level_1, 180);
     }
 
     #[test]

@@ -25,6 +25,7 @@ use crate::font::{self, Style};
 use crate::frame::{Frame, Ink, Rect, Rows};
 use crate::shape::{self, Point, SUB};
 use crate::text::Text;
+use crate::week::WeekGrid;
 
 /// Room for the most elements a screen draws: home during a hold, its
 /// setpoint below the condensation guard's floor, draws 21
@@ -72,7 +73,21 @@ enum Item {
         up: bool,
         progress: u16,
     },
+    /// A row of dots, `count` of them `step` apart from `first` on; the one
+    /// at `lit` larger and brighter.
+    Dots {
+        first: Point,
+        step: i32,
+        count: u8,
+        lit: u8,
+    },
+    /// A level's half hours of the week.
+    Week(WeekGrid),
 }
+
+/// The dots of [`Item::Dots`], in pixels: the one lit and the others.
+const LIT_DOT: (i32, Ink) = (6, Ink::WHITE);
+const DOT: (i32, Ink) = (4, Ink::white(3));
 
 /// What a screen draws, in order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -130,6 +145,15 @@ impl Scene {
 
     pub(crate) fn text(&mut self, text: &str, centre: Point, style: &Style) {
         self.push(Item::Text { text: Text::of(text), centre, style: *style });
+    }
+
+    /// `count` dots `step` apart, from `first` on, the one at `lit` brighter.
+    pub(crate) fn dots(&mut self, first: Point, step: i32, count: u8, lit: u8) {
+        self.push(Item::Dots { first, step, count, lit });
+    }
+
+    pub(crate) fn week(&mut self, week: WeekGrid) {
+        self.push(Item::Week(week));
     }
 
     /// `from` rolling into `to`, `progress` of [`DONE`] of the way; just
@@ -334,6 +358,13 @@ impl Item {
             Item::Disc { centre, radius, ink } => shape::disc(frame, centre, radius, ink),
             Item::Text { text, centre, style } => font::draw_centred(frame, text.as_str(), centre, &style),
             Item::Roll { .. } => self.render_roll(frame),
+            Item::Dots { first, step, count, lit } => {
+                for i in 0..count {
+                    let (radius, ink) = if i == lit { LIT_DOT } else { DOT };
+                    shape::disc(frame, Point { x: first.x + step * i32::from(i), ..first }, radius * SUB, ink);
+                }
+            }
+            Item::Week(week) => week.render(frame),
         }
     }
 
@@ -420,6 +451,11 @@ impl Item {
             Item::Roll { from, from_style, to, to_style, centre, .. } => {
                 either_bounds((&from, &from_style), (&to, &to_style), centre)
             }
+            Item::Dots { first, step, count, .. } => {
+                let last = Point { x: first.x + step * i32::from(count.saturating_sub(1)), ..first };
+                [first, last].into_iter().filter_map(|at| shape::disc_bounds(at, LIT_DOT.0 * SUB)).reduce(Rect::union)
+            }
+            Item::Week(_) => Some(WeekGrid::bounds()),
         }
     }
 

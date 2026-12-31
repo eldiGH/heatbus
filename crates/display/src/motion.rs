@@ -173,11 +173,12 @@ mod tests {
     use crate::frame::{Frame, Rows};
     use crate::scene::Scene;
     use crate::screen::{End, scene};
+    use heatbus_control::plan::LevelSet;
     use heatbus_control::setpoint::Limit;
     use heatbus_node::room_unit::Appearance;
     use heatbus_node::room_unit::Persistent;
     use heatbus_node::room_unit::ends::Span;
-    use heatbus_node::room_unit::interaction::{HoldButton, Page, Screen};
+    use heatbus_node::room_unit::interaction::{HoldButton, Page, Pages, Screen};
     use heatbus_protocol::units::{CentiCelsius, DeciCelsius};
     use heatbus_registers::enums::Language;
 
@@ -199,7 +200,8 @@ mod tests {
             floor: None,
             min: DeciCelsius(50),
             max: DeciCelsius(300),
-            sensors: 0x0F0F,
+            pages: Pages { sensors: 0x0F0F, levels: LevelSet::NONE },
+            level: None,
             humidity: Some(4_500),
             co2: Some(800),
             voc: Some(100),

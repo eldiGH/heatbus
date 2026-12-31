@@ -217,6 +217,84 @@ fn a_turn_is_acknowledged_once_it_had_time_to_be_stored() {
     assert_eq!(temperatures(&t), ([(235, 170); 2], 235));
 }
 
+/// Level 1's temperature given on its page of the glass while Normal is in
+/// force.
+fn on_its_page(t: &mut Tree, to: i16) {
+    t.unit.set_level_local(Level::of(1), DeciCelsius(to));
+    assert_eq!(t.unit.level_value(Level::of(1)), DeciCelsius(to), "shown at once");
+}
+
+#[test]
+fn a_level_set_on_its_page_goes_up_and_the_baseline_stays() {
+    let mut t = tree(0);
+    on_its_page(&mut t, 180);
+    t.run(10_000);
+    assert_eq!(temperatures(&t), ([(200, 180); 2], 200));
+    let noted = t.k[1].config().zones[0].changed.of(Level::of(1));
+    assert_eq!(noted.by, By::Wall);
+    assert!(noted.at_utc_s.unwrap().abs_diff(NOON + 20) <= 2, "{noted:?}");
+    t.until(|t| t.unit.image().wall_change == 0);
+    assert_eq!((t.unit.image().wall_level_1, t.unit.image().wall_level_age), (0, u32::MAX), "stored, and told so");
+    assert_eq!(t.unit.level_value(Level::of(1)), DeciCelsius(180), "now by the week the unit was given");
+    // Its half hour begins: the unit heats to it.
+    t.run(1_800_000);
+    assert_eq!(temperatures(&t), ([(200, 180); 2], 180));
+}
+
+/// Read or not, a coordinator that restarts before it stored the change
+/// finds it on the unit.
+#[test]
+fn a_level_set_on_its_page_outlives_a_restart_of_its_coordinator() {
+    for (before, away) in [(0, 3_000), (1_500, 3_000), (5_000, 1_500), (0, 40_000)] {
+        let mut t = tree(0);
+        let stored = stored_and_read(t.k[1].config());
+        on_its_page(&mut t, 180);
+        t.run(before);
+        restart_child(&mut t, &stored, away);
+        t.run(20_000);
+        assert_eq!(temperatures(&t), ([(200, 180); 2], 200), "{before} ms before, away {away} ms");
+    }
+}
+
+/// Changed on the glass, then from the admin page: the later stands, also
+/// while the unit still tells of its own.
+#[test]
+fn the_later_of_a_level_set_on_its_page_and_a_change_from_above_stands() {
+    let from_above = |t: &mut Tree, to: i16| {
+        write(&mut t.k[0].bank(&t.ports[0], t.now), LEVEL_1, &[to.cast_unsigned()]).unwrap();
+    };
+    // Taken, and not acknowledged yet.
+    let mut t = tree(0);
+    on_its_page(&mut t, 180);
+    t.run(5_000);
+    from_above(&mut t, 190);
+    t.run(30_000);
+    assert_eq!((temperatures(&t), t.unit.level_value(Level::of(1)).0), (([(200, 190); 2], 200), 190));
+    // The unit's line cut before it could be read.
+    let mut t = tree(0);
+    on_its_page(&mut t, 180);
+    t.cut[1] = true;
+    t.run(10_000);
+    from_above(&mut t, 190);
+    t.run(20_000);
+    t.cut[1] = false;
+    t.run(40_000);
+    assert_eq!(temperatures(&t), ([(200, 190); 2], 200));
+}
+
+/// Set on its page a moment before it begins, then turned at home once it
+/// is in force: the turn at home is the later.
+#[test]
+fn a_level_set_on_its_page_gives_way_to_a_turn_once_it_is_in_force() {
+    let mut t = tree(1_760);
+    t.until(|t| t.unit.local_s().unwrap() % HOUR >= 1_797);
+    on_its_page(&mut t, 180);
+    t.until(|t| t.unit.setpoint().baseline() == DeciCelsius(180));
+    t.turn(190);
+    t.run(30_000);
+    assert_eq!(temperatures(&t), ([(200, 190); 2], 190));
+}
+
 /// The root is away with the time: whose turn it was is not known yet, and
 /// the unit keeps what it was turned to.
 #[test]

@@ -264,6 +264,15 @@ What is shared is a week's shape, which level applies when; the levels' temperat
 
 The default stays 5.0–30.0 °C (owner, 2026-12-14), as `spec/registers.toml` has it; a zone is narrowed in its configuration. Open: whether the schedule keeps within the limits (§8.2). The coordinator keeps a zone's policy on its unit through the write path, as its parent configures it through the slave side (2026-12-14). On the interface bench, which has no coordinator, the console sets them.
 
+## A level set on its page of the glass (01.01.2027, a proposal)
+
+The unit's baseline is the level in force, so a turn on another level's page (`room-unit.md`, "The week on the glass") had no way up.
+
+- **`wall_normal` to `wall_level_7` (0x0054–0x005B on the unit), read-only:** the temperature each level was given on its page while another was in force, 0 for none, and `wall_level_age` (0x005C, 32 bits), how long ago the last of them was. `wall_change` counts them with the unit's other changes, and its acknowledgement, 10 s after the coordinator took them, clears them; so does a restart of the unit. Until then the unit shows them over its copy of the week. The level in force, set on its own page, is `setpoint_baseline` as from any turn, but that a hold goes on.
+- **The coordinator takes them at every step until it has acknowledged them** (`baseline::take_levels`), so one that restarted before it had stored them finds them again. One changed elsewhere since stands, by the time each was made; one the zone does not have any more is dropped. Noted as the wall's, it goes up the tree as any level's temperature does.
+- **Not at 0x0061–0x006E,** which are free: a unit of a release before 0.280 has the schedule ahead there, and would tell its updated coordinator of temperatures nobody set.
+- **Known gaps:** one age stands for all that wait, so where two levels are set within those 10 s, and the first changed from the page between the two, the wall's stands. A hold on its way to the unit as its coordinator restarts is taken for one ended at the wall where a level was set there in the 10 s before. Without the time the coordinator cannot tell which is later, and takes the wall's.
+
 ## The week on the unit (31.12.2026, a proposal)
 
 §8.7 has the unit hold copies of the levels and the week. Until this it held the next seven changes of a day (`ahead_1_time`…), so the glass could not say what follows a hold that ends on Sunday.

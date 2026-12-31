@@ -10,12 +10,14 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use clap::Parser;
+use heatbus_control::levels::Level;
+use heatbus_control::plan::LevelSet;
 use heatbus_control::setpoint::Limit;
 use heatbus_display::frame::{Frame, SIZE};
 use heatbus_display::palette::Palette;
-use heatbus_display::screen::{self, End, View};
+use heatbus_display::screen::{self, End, LevelView, View};
 use heatbus_node::room_unit::ends::Span;
-use heatbus_node::room_unit::interaction::{HoldButton, Page, Screen};
+use heatbus_node::room_unit::interaction::{HoldButton, Page, Pages, Screen};
 use heatbus_node::room_unit::{Appearance, Persistent};
 use heatbus_protocol::units::{CentiCelsius, DeciCelsius};
 use heatbus_registers::bits::sensor_flags as sensors;
@@ -48,7 +50,7 @@ fn main() -> Result<()> {
 
 /// Every screen drawn, by file name.
 #[expect(clippy::too_many_lines, reason = "a table, one entry per screen")]
-fn views() -> impl IntoIterator<Item = (&'static str, View)> {
+fn views() -> Vec<(&'static str, View)> {
     let base = View {
         screen: Screen::Display { page: Page::Home },
         temp_air: Some(CentiCelsius(2_143)),
@@ -68,14 +70,11 @@ fn views() -> impl IntoIterator<Item = (&'static str, View)> {
         min: DeciCelsius(50),
         max: DeciCelsius(300),
         // The full variant's sensors (§7.5), all present and healthy.
-        sensors: sensors::SHT4X_PRESENT
-            | sensors::SCD4X_PRESENT
-            | sensors::SGP4X_PRESENT
-            | sensors::BMP390_PRESENT
-            | sensors::SHT4X_HEALTHY
-            | sensors::SCD4X_HEALTHY
-            | sensors::SGP4X_HEALTHY
-            | sensors::BMP390_HEALTHY,
+        pages: Pages {
+            sensors: sensors::SHT4X_PRESENT | sensors::SCD4X_PRESENT | sensors::SGP4X_PRESENT | sensors::BMP390_PRESENT,
+            levels: LevelSet::NONE,
+        },
+        level: None,
         humidity: Some(4_520),
         co2: Some(840),
         voc: Some(102),
@@ -140,7 +139,42 @@ fn views() -> impl IntoIterator<Item = (&'static str, View)> {
     let scheduled = View { next: at(0, 22, 0).map(|end| (end, DeciCelsius(180))), ..base };
     let adjust_at =
         |candidate| View { screen: Screen::Adjust { candidate: DeciCelsius(candidate), limit: None }, ..scheduled };
-    [
+    // A week of three levels: Normal at 21,0°, nights at 17,0° and, at the
+    // weekend, days at 22,0°.
+    let night =
+        [0xF000_0000_0FFF, 0xF000_0000_0FFF, 0xF000_0400_0FFF, 0xF000_0000_0FFF, 0xFFF, 0x1_FFFF, 0xF000_0001_FFFF];
+    let weekend = [0, 0, 0, 0, 0, 0x0FFF_FFFE_0000, 0x0FFF_FFFE_0000];
+    let level_view = |n: usize, value: i16| {
+        let day = (1_u64 << 48) - 1;
+        let mut others = [None; 8];
+        for (other, t) in [210, 170, 220].into_iter().enumerate().filter(|&(other, _)| other != n) {
+            others[other] = Some(DeciCelsius(t));
+        }
+        let hours = [std::array::from_fn(|d| day & !(night[d] | weekend[d])), night, weekend][n];
+        View {
+            pages: Pages {
+                levels: [0, 1, 2].map(Level::of).into_iter().fold(LevelSet::NONE, LevelSet::with),
+                ..base.pages
+            },
+            level: Some(LevelView { value: DeciCelsius(value), others, hours }),
+            ..base
+        }
+    };
+    let level_page = |n: u8, value| View {
+        screen: Screen::Display { page: Page::Level(Level::of(n)) },
+        ..level_view(n.into(), value)
+    };
+    let set_level = |candidate, limit| View {
+        screen: Screen::Level { level: Level::of(1), candidate: DeciCelsius(candidate), limit },
+        ..level_view(1, 170)
+    };
+    vec![
+        ("29-level-normal", level_page(0, 210)),
+        ("29-level-night", level_page(1, 170)),
+        ("29-level-weekend", level_page(2, 220)),
+        ("29-level-night-english", look(english, level_page(1, 170))),
+        ("29-level-night-turned", set_level(185, None)),
+        ("29-level-night-min", set_level(50, Some(Limit::Min))),
         ("01-off", View { screen: Screen::Off, ..base }),
         ("02-home", base),
         ("02-home-cold", View { temp_air: Some(CentiCelsius(1_820)), ..base }),
@@ -149,7 +183,7 @@ fn views() -> impl IntoIterator<Item = (&'static str, View)> {
         ("03-home-hold-sunday", View { ends: at(3, 16, 0), ..held }),
         ("03-home-hold-weeks", View { ends: at(24, 0, 0), ..held }),
         ("03-home-hold-sunday-english", look(english_12h, View { ends: at(3, 16, 0), ..held })),
-        ("04-home-no-sensor", View { temp_air: None, sensors: 0, ..base }),
+        ("04-home-no-sensor", View { temp_air: None, pages: Pages { sensors: 0, levels: LevelSet::NONE }, ..base }),
         ("05-humidity", page(Page::Humidity)),
         ("06-co2", page(Page::Co2)),
         ("07-air", page(Page::Air)),
