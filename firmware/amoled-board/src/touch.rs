@@ -191,9 +191,10 @@ pub async fn task(
     controller: Controller,
     out: Sender<'static, CriticalSectionRawMutex, Option<Point>, 8>,
 ) -> ! {
-    let mut down = false;
+    // Where the finger was last read, while one is down.
+    let mut down = None;
     loop {
-        if down {
+        if down.is_some() {
             Timer::after(POLL).await;
         } else {
             int.wait_for_falling_edge().await;
@@ -206,18 +207,17 @@ pub async fn task(
         match report {
             Ok(Ok(Report::Nothing)) => {}
             Ok(Ok(Report::Down(point))) => {
-                if !down {
+                if down.is_none() {
                     info!("touch down at {}", point);
                 }
-                down = true;
+                down = Some(point);
                 out.send(Some(point)).await;
             }
             Ok(Ok(Report::Up)) => {
-                if down {
-                    info!("touch up");
+                if let Some(last) = down.take() {
+                    info!("touch up from {}", last);
                     out.send(None).await;
                 }
-                down = false;
             }
             failed => {
                 if let Ok(Err(e)) = failed {
@@ -225,10 +225,9 @@ pub async fn task(
                 } else {
                     warn!("touch read not done in {}", READ);
                 }
-                if down {
+                if down.take().is_some() {
                     out.send(None).await;
                 }
-                down = false;
             }
         }
     }

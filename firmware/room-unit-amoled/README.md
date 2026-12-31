@@ -37,7 +37,7 @@ What stands in for what the board lacks:
 | The bus, on the 1.43" board | None (the 1.75" board has the link). The console's `h` writes `override_duration`, and `k` the wall's range, `wall_min` and `wall_max`, through the model, as Home Assistant would over Modbus; `@YYYYMMDDHHMMSS` and the appearance keys write `local_time` and the appearance registers as the coordinator would. `ui_console.py` sends the PC's date and time, to the second, when it starts and as every hour starts. |
 | The coordinator, on the 1.43" board | A stand-in in the firmware that "polls" once a second (`RoomUnit::heard`); `c` silences it, and again starts it. |
 
-The glass taps (a press, or the hold button where ADJUST shows it, in the bottom quarter), holds still for 2 s (a long press), and swipes across (a page: right to left for the next one). The words on it are Polish by default; `g` switches to English.
+The glass taps (a press, or the hold button where ADJUST shows it, in the bottom quarter; the finger may slide up to 40 px), holds still for 2 s (a long press), and swipes across (a page: right to left for the next one). The words on it are Polish by default; `g` switches to English.
 
 With the spec's defaults, a tap in ADJUST keeps the change for good (during a hold, it changes the hold), and the hold button, a clock, leads to DURATION, which starts at 2h. `h` makes a change go back after 2 h, as a child's room might have it, with no hold button then; `k` narrows what the ring can set to 18 to 22 °C.
 

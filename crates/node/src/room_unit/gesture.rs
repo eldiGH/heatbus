@@ -1,7 +1,8 @@
 //! Touch on the round glass, as [`Input`]s for the interaction state machine
 //! (§9.5, "Inputs on the round unit", a proposal of 07.12.2026):
 //!
-//! - a tap is a press, or the screen's button where it lands at the bottom
+//! - a tap, whose finger may slide a little ([`TAP_PX`]), is a press, or the
+//!   screen's button where it lands at the bottom
 //!   of the glass, from [`BUTTON_FROM_Y_PX`] down (ADJUST and TIMER draw
 //!   their buttons there, `heatbus_display`; elsewhere it is a press);
 //! - a touch held still for [`LONG_PRESS_MS`] is a long press, reported
@@ -35,7 +36,13 @@ pub const PANEL_PX: u16 = 466;
 pub const RING_FROM_PX: u16 = 150;
 /// Detents in a full turn of the stand-in ring: one every 15°.
 pub const DETENTS_PER_TURN: u16 = 24;
-/// A finger that moves this far from where it landed is dragging.
+/// With [`Ring::Knob`], a finger that stays this close to where it landed
+/// taps, however it slides: about 3 mm on the 1.43" glass, 3.7 mm on the
+/// 1.75" (§7.1). A drag from here to [`SWIPE_PX`] is nothing, so that a
+/// swipe given up half way sets no temperature (a proposal, 31.12.2026).
+pub const TAP_PX: u16 = 40;
+/// With [`Ring::Glass`], a finger that moves this far from where it landed
+/// is dragging: soon, so that the stand-in ring follows it.
 pub const SLOP_PX: u16 = 16;
 /// A drag inside the band is a swipe if it ends this far across from where
 /// it landed: about 6 mm on the 1.43" glass, 7.5 mm on the 1.75" (§7.1).
@@ -53,6 +60,7 @@ const CENTRE: i64 = PANEL_PX as i64 / 2;
 const MIN_RADIUS_PX: i64 = 24;
 
 const _: () = assert!(RING_FROM_PX < PANEL_PX / 2, "the ring band lies on the panel");
+const _: () = assert!(TAP_PX < SWIPE_PX && SLOP_PX < SWIPE_PX, "a swipe is no tap");
 
 /// A touch, in panel pixels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -75,7 +83,7 @@ impl Point {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 enum Kind {
-    /// Not moved past [`SLOP_PX`] yet: a tap or a long press.
+    /// Not moved past [`Ring::slop_px`] yet: a tap or a long press.
     Still,
     /// The long press has been reported.
     Held,
@@ -105,6 +113,16 @@ pub enum Ring {
     Glass,
     /// A real ring (`knob`): a drag on the glass is a swipe or nothing.
     Knob,
+}
+
+impl Ring {
+    /// How far from where it landed a finger still taps.
+    const fn slop_px(self) -> u16 {
+        match self {
+            Ring::Glass => SLOP_PX,
+            Ring::Knob => TAP_PX,
+        }
+    }
 }
 
 /// The gesture recogniser, one per touch layer.
@@ -138,8 +156,9 @@ impl Gestures {
             return None;
         };
         let last = core::mem::replace(&mut contact.last, point);
+        let slop = i64::from(self.ring.slop_px());
         match contact.kind {
-            Kind::Still if distance_sq(contact.start, point) > i64::from(SLOP_PX).pow(2) => {
+            Kind::Still if distance_sq(contact.start, point) > slop.pow(2) => {
                 let on_ring = distance_sq(contact.start, centre()) >= i64::from(RING_FROM_PX).pow(2);
                 if self.ring == Ring::Glass && on_ring {
                     // From where it landed: the slop counts towards the turn.
@@ -147,7 +166,7 @@ impl Gestures {
                     turn(&mut contact.kind, contact.start, point)
                 } else {
                     contact.kind = Kind::Swipe;
-                    None
+                    self.swiped()
                 }
             }
             Kind::Still if now_ms.saturating_sub(contact.since_ms) >= LONG_PRESS_MS => {
@@ -155,15 +174,18 @@ impl Gestures {
                 Some(Input::LongPress)
             }
             Kind::Ring { .. } => turn(&mut contact.kind, last, point),
-            Kind::Swipe if self.ring == Ring::Knob => {
-                let swiped = swipe(contact.start, point);
-                if swiped.is_some() {
-                    contact.kind = Kind::Swiped;
-                }
-                swiped
-            }
-            Kind::Still | Kind::Held | Kind::Swipe | Kind::Swiped => None,
+            Kind::Swipe => self.swiped(),
+            Kind::Still | Kind::Held | Kind::Swiped => None,
         }
+    }
+
+    /// The page turned by a drag that has just got far enough, the finger
+    /// still down: once, and only with [`Ring::Knob`].
+    fn swiped(&mut self) -> Option<Input> {
+        let contact = self.contact.as_mut().filter(|_| self.ring == Ring::Knob)?;
+        let swiped = swipe(contact.start, contact.last)?;
+        contact.kind = Kind::Swiped;
+        Some(swiped)
     }
 }
 
@@ -341,6 +363,44 @@ mod tests {
         assert_eq!(at(60, 280), Some(Input::Swipe(Swipe::Next)), "80 px: the page turns with the finger down");
         assert_eq!(at(80, 200), None, "the rest of the drag turns no second page");
         assert_eq!(g.sample(100, None), None, "nor does the lift");
+    }
+
+    #[test]
+    fn a_tap_whose_finger_slides_is_still_a_tap() {
+        // On the bench 2 of 15 taps slid past 16 px, and were lost (30.12.2026).
+        let mut g = Gestures::new(Ring::Knob);
+        assert_eq!(line(&mut g, p(233, 200), p(233 + TAP_PX, 200)), [Input::Press], "across");
+        assert_eq!(line(&mut g, p(233, 200), p(225, 170)), [Input::Press], "up");
+        let button = p(233, BUTTON_FROM_Y_PX + 5);
+        assert_eq!(line(&mut g, button, p(240, BUTTON_FROM_Y_PX - 25)), [Input::Button], "where it landed");
+    }
+
+    #[test]
+    fn a_half_hearted_swipe_is_neither_a_page_nor_a_press() {
+        let mut g = Gestures::new(Ring::Knob);
+        assert_eq!(line(&mut g, p(300, 233), p(300 - TAP_PX - 1, 233)), []);
+        assert_eq!(line(&mut g, p(300, 233), p(300 - SWIPE_PX + 1, 233)), []);
+        // There and back: it was a drag, wherever it lifts.
+        g.sample(0, Some(p(300, 233)));
+        g.sample(20, Some(p(240, 233)));
+        g.sample(40, Some(p(300, 233)));
+        assert_eq!(g.sample(60, None), None);
+    }
+
+    #[test]
+    fn a_flick_past_both_distances_in_one_reading_turns_the_page_at_once() {
+        let mut g = Gestures::new(Ring::Knob);
+        g.sample(0, Some(p(300, 233)));
+        assert_eq!(g.sample(20, Some(p(200, 233))), Some(Input::Swipe(Swipe::Next)));
+        assert_eq!(g.sample(40, None), None, "once");
+    }
+
+    #[test]
+    fn a_held_finger_that_drifts_is_still_a_long_press() {
+        let mut g = Gestures::new(Ring::Knob);
+        g.sample(0, Some(p(233, 233)));
+        g.sample(1_000, Some(p(255, 240)));
+        assert_eq!(g.sample(LONG_PRESS_MS, Some(p(258, 240))), Some(Input::LongPress));
     }
 
     #[test]

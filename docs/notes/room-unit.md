@@ -30,6 +30,8 @@
 
 **A hold of days on the glass (27.12.2026, a proposal until the glass's own task, `next.md`):** the unit counts a hold in 32 bits of seconds (`hold_remaining`, [`regulation.md`](regulation.md), "A hold kept by its coordinator"), and one may come from the admin page or MQTT with days left. With a day or more left the glass shows the time left where a hold's hour stands, as the hour alone would mislead: "3 DNI", "2 DNI 5h" ("3 DAYS", "2 DAYS 5h"; `Words::days`, hours rounded up, days from 48 h on, hours before). POTEM is as before: the base when it ends, where the changes ahead tell it. The DURATION and TIMER ladders are unchanged and end at 12 h: turning one on such a hold shortens it.
 
+**A tap may slide (31.12.2026, a proposal; `gesture::TAP_PX`):** on the bench 2 of 15 taps were lost (30.12.2026), as a finger that moved more than 16 px (1.5 mm) was dragging, and a drag short of the 80 px of a swipe did nothing. With a real ring a touch that stays within 40 px of where it landed (3.7 mm on the 1.75" glass) is now a tap, or a long press where it is held, on the button or not by where it landed. From 40 to 80 px it is still nothing, so that a swipe given up half way in ADJUST sets no temperature. The log has where a finger landed and where it lifted ("touch down at", "touch up from"), which tells whether 40 is right.
+
 **A finger on the glass keeps ADJUST, DURATION and TIMER open (owner, 17.12.2026):** their 3 s wait while it is down and count anew once it lifts (`Interaction::touched`), so a long press begun just before the timeout still cancels. Before, the timeout applied the value under the finger.
 
 ## The condensation guard on the glass
