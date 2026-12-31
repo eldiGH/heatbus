@@ -372,7 +372,7 @@ impl View {
             temp_air: (img.temp_air != na::I16).then_some(CentiCelsius(img.temp_air)),
             setpoint: DeciCelsius(img.setpoint_effective),
             baseline: DeciCelsius(img.setpoint_baseline),
-            then: shown_s.and_then(|s| unit.base_after(s)),
+            then: shown_s.map(|s| unit.base_after(s)),
             press_ends_min: match screen {
                 Screen::Adjust { .. } if !held => shown_s.zip(now_s).map(|(s, now)| minutes(now + s)),
                 _ => None,

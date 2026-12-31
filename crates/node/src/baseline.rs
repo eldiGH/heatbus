@@ -12,8 +12,8 @@
 //! a command ([`crate::poll::commands`]) whenever the base changes: a new
 //! half hour of another temperature, a level's new temperature, a new
 //! limit, a unit seen for the first time (after a boot the coordinator's
-//! value wins). With it goes the schedule ahead ([`ahead`], §8.6), so that
-//! the unit knows when the base changes next.
+//! value wins). Beside it the unit keeps a copy of the zone's levels and
+//! week ([`plan`], §8.7), so that it knows what comes next.
 //!
 //! **The ring changes the level in force, for good** (§8.7; owner,
 //! 26.12.2026): a baseline the unit changes on its own is the new
@@ -49,13 +49,14 @@
 //!
 //! The caller's contract: call [`Keeper::step`] once a second for each zone
 //! with a room unit, with the zone's [`Base`] and [`Keeper::turn`], not while
-//! that is not known yet, and keep [`ahead`] on the unit; give the level the
+//! that is not known yet, and keep [`plan`] on the unit; give the level the
 //! temperature the keeper returns ([`Zone::set_level`]), and store the zone
 //! within [`STORED_MS`]; then [`Keeper::acknowledge`].
 
 use heatbus_control::DeciCelsius;
-use heatbus_control::levels::Level;
-use heatbus_control::schedule::{self, Ahead, Source};
+use heatbus_control::levels::{self, Level};
+use heatbus_control::plan::Plan;
+use heatbus_control::schedule::{self, Source};
 use heatbus_control::time::{LocalTime, TimeZone};
 use heatbus_registers::enums::{SetpointCommand, SetpointSource};
 use heatbus_registers::room_unit as ru;
@@ -109,10 +110,22 @@ impl Base {
     }
 }
 
-/// The schedule ahead of `zone` at `now` (§8.6): the next changes of its
-/// base, as its limits clamp them; none without valid time.
-pub fn ahead(zone: &Zone, now: Option<LocalTime>) -> Ahead {
-    now.map_or(Ahead::NONE, |now| Ahead::of(&zone.levels(), &zone.week, &zone.policy, now))
+/// How far ahead [`next_change`] looks, in seconds: 24 h (§8.6).
+const HORIZON_S: u32 = 86_400;
+
+/// The next change of the base of `zone` after `now`, within a day: in how
+/// many seconds of the local clock, and to what, as its limits clamp it.
+/// None without valid time.
+pub fn next_change(zone: &Zone, now: Option<LocalTime>) -> Option<(u32, DeciCelsius)> {
+    let levels = zone.levels();
+    let change = levels::changes(&levels, &zone.week, &zone.policy, now?).next()?;
+    (change.in_s <= HORIZON_S).then_some((change.in_s, change.value))
+}
+
+/// What the unit of `zone` is to know of its week: its levels and its week,
+/// or while the time is not valid and the week cannot run, Normal alone.
+pub fn plan(zone: &Zone, now: Option<LocalTime>) -> Plan {
+    now.map_or(Plan::FLAT, |_| Plan::new(zone.levels(), zone.week))
 }
 
 /// A setpoint command from the parent for one zone (`setpoint_command`).

@@ -2123,8 +2123,8 @@ pub mod bits {
         pub const CLOCK: u16 = 0x0008; // bit 3
         /// A setpoint command (§9.4), sent once rather than kept.
         pub const SETPOINT: u16 = 0x0010; // bit 4
-        /// The schedule ahead (§8.6).
-        pub const SCHEDULE_AHEAD: u16 = 0x0020; // bit 5
+        /// The zone's levels and week (§8.7).
+        pub const WEEK: u16 = 0x0020; // bit 5
 
         /// The bitfield as the spec describes it.
         pub const DEF: crate::BitfieldDef = crate::BitfieldDef {
@@ -2138,7 +2138,7 @@ pub mod bits {
                 crate::Bit { name: "condensation_floor", bit: 2, #[cfg(feature = "docs")] doc: "The condensation guard's floor." },
                 crate::Bit { name: "clock", bit: 3, #[cfg(feature = "docs")] doc: "The local date and time." },
                 crate::Bit { name: "setpoint", bit: 4, #[cfg(feature = "docs")] doc: "A setpoint command (§9.4), sent once rather than kept." },
-                crate::Bit { name: "schedule_ahead", bit: 5, #[cfg(feature = "docs")] doc: "The schedule ahead (§8.6)." },
+                crate::Bit { name: "week", bit: 5, #[cfg(feature = "docs")] doc: "The zone's levels and week (§8.7)." },
             ],
         };
     }
@@ -2147,7 +2147,7 @@ pub mod bits {
     pub mod down_pending {
         /// The house's settings, and the appearance they give the units' glass.
         pub const HOUSE: u16 = 0x0001; // bit 0
-        /// A zone's configuration (settings, name, levels, week, unit), and the policy and schedule ahead it gives its unit.
+        /// A zone's configuration (settings, name, levels, week, unit), and the policy, levels and week it gives its unit.
         pub const ZONES: u16 = 0x0002; // bit 1
         /// A setpoint command (§9.4).
         pub const SETPOINT: u16 = 0x0004; // bit 2
@@ -2162,7 +2162,7 @@ pub mod bits {
             provisional: true,
             bits: &[
                 crate::Bit { name: "house", bit: 0, #[cfg(feature = "docs")] doc: "The house's settings, and the appearance they give the units' glass." },
-                crate::Bit { name: "zones", bit: 1, #[cfg(feature = "docs")] doc: "A zone's configuration (settings, name, levels, week, unit), and the policy and schedule ahead it gives its unit." },
+                crate::Bit { name: "zones", bit: 1, #[cfg(feature = "docs")] doc: "A zone's configuration (settings, name, levels, week, unit), and the policy, levels and week it gives its unit." },
                 crate::Bit { name: "setpoint", bit: 2, #[cfg(feature = "docs")] doc: "A setpoint command (§9.4)." },
                 crate::Bit { name: "board", bit: 3, #[cfg(feature = "docs")] doc: "A setting of one board's own (`board_path`)." },
             ],
@@ -2658,7 +2658,7 @@ pub mod room_unit {
 
     /// `0x000c` `override_duration`: u16, R/W, s, NVM.
     ///
-    /// What a change confirmed at the room unit does (§8.7, §9.5, §12.3): 0, the default, it stays, and the hold button may give it an end; otherwise it goes back after this long, or at the week's next change (`ahead_1_time`) where that is sooner, and the wall can end it but not choose another end. A write of `setpoint_override` alone follows it.
+    /// What a change confirmed at the room unit does (§8.7, §9.5, §12.3): 0, the default, it stays, and the hold button may give it an end; otherwise it goes back after this long, or at the week's next change where that is sooner, and the wall can end it but not choose another end. A write of `setpoint_override` alone follows it.
     pub const OVERRIDE_DURATION: crate::Reg = crate::Reg {
         name: "override_duration",
         addr: 0x000c,
@@ -2675,7 +2675,7 @@ pub mod room_unit {
         since_minor: 0,
         provisional: false,
         #[cfg(feature = "docs")]
-        doc: "What a change confirmed at the room unit does (§8.7, §9.5, §12.3): 0, the default, it stays, and the hold button may give it an end; otherwise it goes back after this long, or at the week's next change (`ahead_1_time`) where that is sooner, and the wall can end it but not choose another end. A write of `setpoint_override` alone follows it.",
+        doc: "What a change confirmed at the room unit does (§8.7, §9.5, §12.3): 0, the default, it stays, and the hold button may give it an end; otherwise it goes back after this long, or at the week's next change where that is sooner, and the wall can end it but not choose another end. A write of `setpoint_override` alone follows it.",
     };
 
     /// `0x000d` `mode`: u16, R/W.
@@ -3624,312 +3624,26 @@ pub mod room_unit {
         doc: "Write a command. Reads 0. A command the device does not support gets exception 03. Never moves.",
     };
 
-    /// `0x0061` `ahead_1_time`: u16, R/W, since protocol 1.1, provisional.
+    /// `0x006f` `week_check`: u16, R, since protocol 1.1, provisional.
     ///
-    /// Change 1 of the schedule ahead: its local minute of the week, Monday 00:00 = 0.
-    pub const AHEAD_1_TIME: crate::Reg = crate::Reg {
-        name: "ahead_1_time",
-        addr: 0x0061,
+    /// Which levels and week the unit holds (0x0200): the CRC-16 of Modbus over those 92 registers as they travel, the high byte of each first, or 1 where that is 0. 0 while it holds none, as after a restart. The coordinator writes them where this differs from what it wants there.
+    pub const WEEK_CHECK: crate::Reg = crate::Reg {
+        name: "week_check",
+        addr: 0x006f,
         ty: crate::Type::U16,
-        access: crate::Access::ReadWrite,
+        access: crate::Access::Read,
         unit: "",
         decimals: 0,
         nvm: false,
         default: None,
-        range: Some((0, 10079)),
-        na: Some(0xffff),
+        range: None,
+        na: None,
         kind: crate::Kind::Plain,
         alias_of: None,
         since_minor: 1,
         provisional: true,
         #[cfg(feature = "docs")]
-        doc: "Change 1 of the schedule ahead: its local minute of the week, Monday 00:00 = 0.",
-    };
-
-    /// `0x0062` `ahead_1_value`: i16, R/W, 0.1 °C, since protocol 1.1, provisional.
-    ///
-    /// Change 1 of the schedule ahead: the base from that minute.
-    pub const AHEAD_1_VALUE: crate::Reg = crate::Reg {
-        name: "ahead_1_value",
-        addr: 0x0062,
-        ty: crate::Type::I16,
-        access: crate::Access::ReadWrite,
-        unit: "°C",
-        decimals: 1,
-        nvm: false,
-        default: None,
-        range: Some((50, 300)),
-        na: Some(0x8000),
-        kind: crate::Kind::Plain,
-        alias_of: None,
-        since_minor: 1,
-        provisional: true,
-        #[cfg(feature = "docs")]
-        doc: "Change 1 of the schedule ahead: the base from that minute.",
-    };
-
-    /// `0x0063` `ahead_2_time`: u16, R/W, since protocol 1.1, provisional.
-    ///
-    /// Change 2 of the schedule ahead: its local minute of the week, Monday 00:00 = 0.
-    pub const AHEAD_2_TIME: crate::Reg = crate::Reg {
-        name: "ahead_2_time",
-        addr: 0x0063,
-        ty: crate::Type::U16,
-        access: crate::Access::ReadWrite,
-        unit: "",
-        decimals: 0,
-        nvm: false,
-        default: None,
-        range: Some((0, 10079)),
-        na: Some(0xffff),
-        kind: crate::Kind::Plain,
-        alias_of: None,
-        since_minor: 1,
-        provisional: true,
-        #[cfg(feature = "docs")]
-        doc: "Change 2 of the schedule ahead: its local minute of the week, Monday 00:00 = 0.",
-    };
-
-    /// `0x0064` `ahead_2_value`: i16, R/W, 0.1 °C, since protocol 1.1, provisional.
-    ///
-    /// Change 2 of the schedule ahead: the base from that minute.
-    pub const AHEAD_2_VALUE: crate::Reg = crate::Reg {
-        name: "ahead_2_value",
-        addr: 0x0064,
-        ty: crate::Type::I16,
-        access: crate::Access::ReadWrite,
-        unit: "°C",
-        decimals: 1,
-        nvm: false,
-        default: None,
-        range: Some((50, 300)),
-        na: Some(0x8000),
-        kind: crate::Kind::Plain,
-        alias_of: None,
-        since_minor: 1,
-        provisional: true,
-        #[cfg(feature = "docs")]
-        doc: "Change 2 of the schedule ahead: the base from that minute.",
-    };
-
-    /// `0x0065` `ahead_3_time`: u16, R/W, since protocol 1.1, provisional.
-    ///
-    /// Change 3 of the schedule ahead: its local minute of the week, Monday 00:00 = 0.
-    pub const AHEAD_3_TIME: crate::Reg = crate::Reg {
-        name: "ahead_3_time",
-        addr: 0x0065,
-        ty: crate::Type::U16,
-        access: crate::Access::ReadWrite,
-        unit: "",
-        decimals: 0,
-        nvm: false,
-        default: None,
-        range: Some((0, 10079)),
-        na: Some(0xffff),
-        kind: crate::Kind::Plain,
-        alias_of: None,
-        since_minor: 1,
-        provisional: true,
-        #[cfg(feature = "docs")]
-        doc: "Change 3 of the schedule ahead: its local minute of the week, Monday 00:00 = 0.",
-    };
-
-    /// `0x0066` `ahead_3_value`: i16, R/W, 0.1 °C, since protocol 1.1, provisional.
-    ///
-    /// Change 3 of the schedule ahead: the base from that minute.
-    pub const AHEAD_3_VALUE: crate::Reg = crate::Reg {
-        name: "ahead_3_value",
-        addr: 0x0066,
-        ty: crate::Type::I16,
-        access: crate::Access::ReadWrite,
-        unit: "°C",
-        decimals: 1,
-        nvm: false,
-        default: None,
-        range: Some((50, 300)),
-        na: Some(0x8000),
-        kind: crate::Kind::Plain,
-        alias_of: None,
-        since_minor: 1,
-        provisional: true,
-        #[cfg(feature = "docs")]
-        doc: "Change 3 of the schedule ahead: the base from that minute.",
-    };
-
-    /// `0x0067` `ahead_4_time`: u16, R/W, since protocol 1.1, provisional.
-    ///
-    /// Change 4 of the schedule ahead: its local minute of the week, Monday 00:00 = 0.
-    pub const AHEAD_4_TIME: crate::Reg = crate::Reg {
-        name: "ahead_4_time",
-        addr: 0x0067,
-        ty: crate::Type::U16,
-        access: crate::Access::ReadWrite,
-        unit: "",
-        decimals: 0,
-        nvm: false,
-        default: None,
-        range: Some((0, 10079)),
-        na: Some(0xffff),
-        kind: crate::Kind::Plain,
-        alias_of: None,
-        since_minor: 1,
-        provisional: true,
-        #[cfg(feature = "docs")]
-        doc: "Change 4 of the schedule ahead: its local minute of the week, Monday 00:00 = 0.",
-    };
-
-    /// `0x0068` `ahead_4_value`: i16, R/W, 0.1 °C, since protocol 1.1, provisional.
-    ///
-    /// Change 4 of the schedule ahead: the base from that minute.
-    pub const AHEAD_4_VALUE: crate::Reg = crate::Reg {
-        name: "ahead_4_value",
-        addr: 0x0068,
-        ty: crate::Type::I16,
-        access: crate::Access::ReadWrite,
-        unit: "°C",
-        decimals: 1,
-        nvm: false,
-        default: None,
-        range: Some((50, 300)),
-        na: Some(0x8000),
-        kind: crate::Kind::Plain,
-        alias_of: None,
-        since_minor: 1,
-        provisional: true,
-        #[cfg(feature = "docs")]
-        doc: "Change 4 of the schedule ahead: the base from that minute.",
-    };
-
-    /// `0x0069` `ahead_5_time`: u16, R/W, since protocol 1.1, provisional.
-    ///
-    /// Change 5 of the schedule ahead: its local minute of the week, Monday 00:00 = 0.
-    pub const AHEAD_5_TIME: crate::Reg = crate::Reg {
-        name: "ahead_5_time",
-        addr: 0x0069,
-        ty: crate::Type::U16,
-        access: crate::Access::ReadWrite,
-        unit: "",
-        decimals: 0,
-        nvm: false,
-        default: None,
-        range: Some((0, 10079)),
-        na: Some(0xffff),
-        kind: crate::Kind::Plain,
-        alias_of: None,
-        since_minor: 1,
-        provisional: true,
-        #[cfg(feature = "docs")]
-        doc: "Change 5 of the schedule ahead: its local minute of the week, Monday 00:00 = 0.",
-    };
-
-    /// `0x006a` `ahead_5_value`: i16, R/W, 0.1 °C, since protocol 1.1, provisional.
-    ///
-    /// Change 5 of the schedule ahead: the base from that minute.
-    pub const AHEAD_5_VALUE: crate::Reg = crate::Reg {
-        name: "ahead_5_value",
-        addr: 0x006a,
-        ty: crate::Type::I16,
-        access: crate::Access::ReadWrite,
-        unit: "°C",
-        decimals: 1,
-        nvm: false,
-        default: None,
-        range: Some((50, 300)),
-        na: Some(0x8000),
-        kind: crate::Kind::Plain,
-        alias_of: None,
-        since_minor: 1,
-        provisional: true,
-        #[cfg(feature = "docs")]
-        doc: "Change 5 of the schedule ahead: the base from that minute.",
-    };
-
-    /// `0x006b` `ahead_6_time`: u16, R/W, since protocol 1.1, provisional.
-    ///
-    /// Change 6 of the schedule ahead: its local minute of the week, Monday 00:00 = 0.
-    pub const AHEAD_6_TIME: crate::Reg = crate::Reg {
-        name: "ahead_6_time",
-        addr: 0x006b,
-        ty: crate::Type::U16,
-        access: crate::Access::ReadWrite,
-        unit: "",
-        decimals: 0,
-        nvm: false,
-        default: None,
-        range: Some((0, 10079)),
-        na: Some(0xffff),
-        kind: crate::Kind::Plain,
-        alias_of: None,
-        since_minor: 1,
-        provisional: true,
-        #[cfg(feature = "docs")]
-        doc: "Change 6 of the schedule ahead: its local minute of the week, Monday 00:00 = 0.",
-    };
-
-    /// `0x006c` `ahead_6_value`: i16, R/W, 0.1 °C, since protocol 1.1, provisional.
-    ///
-    /// Change 6 of the schedule ahead: the base from that minute.
-    pub const AHEAD_6_VALUE: crate::Reg = crate::Reg {
-        name: "ahead_6_value",
-        addr: 0x006c,
-        ty: crate::Type::I16,
-        access: crate::Access::ReadWrite,
-        unit: "°C",
-        decimals: 1,
-        nvm: false,
-        default: None,
-        range: Some((50, 300)),
-        na: Some(0x8000),
-        kind: crate::Kind::Plain,
-        alias_of: None,
-        since_minor: 1,
-        provisional: true,
-        #[cfg(feature = "docs")]
-        doc: "Change 6 of the schedule ahead: the base from that minute.",
-    };
-
-    /// `0x006d` `ahead_7_time`: u16, R/W, since protocol 1.1, provisional.
-    ///
-    /// Change 7 of the schedule ahead: its local minute of the week, Monday 00:00 = 0.
-    pub const AHEAD_7_TIME: crate::Reg = crate::Reg {
-        name: "ahead_7_time",
-        addr: 0x006d,
-        ty: crate::Type::U16,
-        access: crate::Access::ReadWrite,
-        unit: "",
-        decimals: 0,
-        nvm: false,
-        default: None,
-        range: Some((0, 10079)),
-        na: Some(0xffff),
-        kind: crate::Kind::Plain,
-        alias_of: None,
-        since_minor: 1,
-        provisional: true,
-        #[cfg(feature = "docs")]
-        doc: "Change 7 of the schedule ahead: its local minute of the week, Monday 00:00 = 0.",
-    };
-
-    /// `0x006e` `ahead_7_value`: i16, R/W, 0.1 °C, since protocol 1.1, provisional.
-    ///
-    /// Change 7 of the schedule ahead: the base from that minute.
-    pub const AHEAD_7_VALUE: crate::Reg = crate::Reg {
-        name: "ahead_7_value",
-        addr: 0x006e,
-        ty: crate::Type::I16,
-        access: crate::Access::ReadWrite,
-        unit: "°C",
-        decimals: 1,
-        nvm: false,
-        default: None,
-        range: Some((50, 300)),
-        na: Some(0x8000),
-        kind: crate::Kind::Plain,
-        alias_of: None,
-        since_minor: 1,
-        provisional: true,
-        #[cfg(feature = "docs")]
-        doc: "Change 7 of the schedule ahead: the base from that minute.",
+        doc: "Which levels and week the unit holds (0x0200): the CRC-16 of Modbus over those 92 registers as they travel, the high byte of each first, or 1 where that is 0. 0 while it holds none, as after a restart. The coordinator writes them where this differs from what it wants there.",
     };
 
     /// `0x0070` `hot_change_counter`: u16, R.
@@ -4143,20 +3857,7 @@ pub mod room_unit {
         LAST_ERROR_CODE,
         LAST_ERROR_AGE,
         CMD,
-        AHEAD_1_TIME,
-        AHEAD_1_VALUE,
-        AHEAD_2_TIME,
-        AHEAD_2_VALUE,
-        AHEAD_3_TIME,
-        AHEAD_3_VALUE,
-        AHEAD_4_TIME,
-        AHEAD_4_VALUE,
-        AHEAD_5_TIME,
-        AHEAD_5_VALUE,
-        AHEAD_6_TIME,
-        AHEAD_6_VALUE,
-        AHEAD_7_TIME,
-        AHEAD_7_VALUE,
+        WEEK_CHECK,
         HOT_CHANGE_COUNTER,
         HOT_SETPOINT_EFFECTIVE,
         HOT_TEMP_AIR,
@@ -4166,13 +3867,13 @@ pub mod room_unit {
         HOT_HOLD_REMAINING,
     ];
 
-    /// `0x0061–0x006f`: The schedule ahead (§8.6), which the coordinator writes so the glass can show the next change and the setpoint when a hold ends: the next changes of the zone's base within 24 h, at most 7, in time order, each its local minute of the week and the value it changes to, clamped to the zone's limits. The coordinator writes all 14 registers in one request whenever the list changes: a change passing, one entering the 24 h, a new week, level or limit. An empty list (every entry 0xFFFF, 0x8000) says no change is known: a zone without one in 24 h, or no valid time. An entry counts only with both its registers set; one more than 24 h ahead of the unit's clock has passed. A full list says nothing past its last entry. Not stored, not counted by `change_counter`; a reboot empties it. 0x006F spare.
-    pub const RANGE_SCHEDULE_AHEAD: crate::RangeDef = crate::RangeDef {
-        name: "schedule_ahead",
+    /// `0x0061–0x006e`: Free. The schedule ahead stood here until 31.12.2026, the next changes of the zone's base within a day: the unit has the whole week now (0x0200).
+    pub const RANGE_RETIRED: crate::RangeDef = crate::RangeDef {
+        name: "retired",
         first: 0x0061,
-        last: 0x006f,
+        last: 0x006e,
         #[cfg(feature = "docs")]
-        doc: "The schedule ahead (§8.6), which the coordinator writes so the glass can show the next change and the setpoint when a hold ends: the next changes of the zone's base within 24 h, at most 7, in time order, each its local minute of the week and the value it changes to, clamped to the zone's limits. The coordinator writes all 14 registers in one request whenever the list changes: a change passing, one entering the 24 h, a new week, level or limit. An empty list (every entry 0xFFFF, 0x8000) says no change is known: a zone without one in 24 h, or no valid time. An entry counts only with both its registers set; one more than 24 h ahead of the unit's clock has passed. A full list says nothing past its last entry. Not stored, not counted by `change_counter`; a reboot empties it. 0x006F spare.",
+        doc: "Free. The schedule ahead stood here until 31.12.2026, the next changes of the zone's base within a day: the unit has the whole week now (0x0200).",
     };
 
     /// `0x0070–0x0077`: Short block for 1 Hz polling (§5.4): read these 8 registers every second, the whole block when `change_counter` moves or every 30 s. A unit from before the last two answers 0 there.
@@ -4186,7 +3887,7 @@ pub mod room_unit {
 
     /// Every named range of the block, by address.
     pub const RANGES: &[crate::RangeDef] = &[
-        RANGE_SCHEDULE_AHEAD,
+        RANGE_RETIRED,
         RANGE_HOT,
     ];
 
@@ -4315,34 +4016,8 @@ pub mod room_unit {
         pub last_error_code: u16,
         /// The raw value of [`LAST_ERROR_AGE`].
         pub last_error_age: u16,
-        /// The raw value of [`AHEAD_1_TIME`].
-        pub ahead_1_time: u16,
-        /// The raw value of [`AHEAD_1_VALUE`].
-        pub ahead_1_value: i16,
-        /// The raw value of [`AHEAD_2_TIME`].
-        pub ahead_2_time: u16,
-        /// The raw value of [`AHEAD_2_VALUE`].
-        pub ahead_2_value: i16,
-        /// The raw value of [`AHEAD_3_TIME`].
-        pub ahead_3_time: u16,
-        /// The raw value of [`AHEAD_3_VALUE`].
-        pub ahead_3_value: i16,
-        /// The raw value of [`AHEAD_4_TIME`].
-        pub ahead_4_time: u16,
-        /// The raw value of [`AHEAD_4_VALUE`].
-        pub ahead_4_value: i16,
-        /// The raw value of [`AHEAD_5_TIME`].
-        pub ahead_5_time: u16,
-        /// The raw value of [`AHEAD_5_VALUE`].
-        pub ahead_5_value: i16,
-        /// The raw value of [`AHEAD_6_TIME`].
-        pub ahead_6_time: u16,
-        /// The raw value of [`AHEAD_6_VALUE`].
-        pub ahead_6_value: i16,
-        /// The raw value of [`AHEAD_7_TIME`].
-        pub ahead_7_time: u16,
-        /// The raw value of [`AHEAD_7_VALUE`].
-        pub ahead_7_value: i16,
+        /// The raw value of [`WEEK_CHECK`].
+        pub week_check: u16,
     }
 
     impl Image {
@@ -4410,20 +4085,7 @@ pub mod room_unit {
                 0x0052 => Some(self.last_error_code),
                 0x0053 => Some(self.last_error_age),
                 0x0060 => Some(0),
-                0x0061 => Some(self.ahead_1_time),
-                0x0062 => Some(self.ahead_1_value.cast_unsigned()),
-                0x0063 => Some(self.ahead_2_time),
-                0x0064 => Some(self.ahead_2_value.cast_unsigned()),
-                0x0065 => Some(self.ahead_3_time),
-                0x0066 => Some(self.ahead_3_value.cast_unsigned()),
-                0x0067 => Some(self.ahead_4_time),
-                0x0068 => Some(self.ahead_4_value.cast_unsigned()),
-                0x0069 => Some(self.ahead_5_time),
-                0x006a => Some(self.ahead_5_value.cast_unsigned()),
-                0x006b => Some(self.ahead_6_time),
-                0x006c => Some(self.ahead_6_value.cast_unsigned()),
-                0x006d => Some(self.ahead_7_time),
-                0x006e => Some(self.ahead_7_value.cast_unsigned()),
+                0x006f => Some(self.week_check),
                 a if a.wrapping_sub(BASE) < LEN => Some(0),
                 _ => None,
             }
@@ -4493,26 +4155,235 @@ pub mod room_unit {
                 0x0051 => self.error_count = word,
                 0x0052 => self.last_error_code = word,
                 0x0053 => self.last_error_age = word,
-                0x0061 => self.ahead_1_time = word,
-                0x0062 => self.ahead_1_value = word.cast_signed(),
-                0x0063 => self.ahead_2_time = word,
-                0x0064 => self.ahead_2_value = word.cast_signed(),
-                0x0065 => self.ahead_3_time = word,
-                0x0066 => self.ahead_3_value = word.cast_signed(),
-                0x0067 => self.ahead_4_time = word,
-                0x0068 => self.ahead_4_value = word.cast_signed(),
-                0x0069 => self.ahead_5_time = word,
-                0x006a => self.ahead_5_value = word.cast_signed(),
-                0x006b => self.ahead_6_time = word,
-                0x006c => self.ahead_6_value = word.cast_signed(),
-                0x006d => self.ahead_7_time = word,
-                0x006e => self.ahead_7_value = word.cast_signed(),
+                0x006f => self.week_check = word,
                 a if a.wrapping_sub(BASE) < LEN => {}
                 _ => return false,
             }
             true
         }
     }
+}
+
+/// Room unit's levels and week: The levels and the week of the unit's zone (§8.7), beside its device block: a copy the coordinator writes, so that the glass can say what comes next and what follows a hold of days. All 92 registers are written in one request, or it gets exception 02; a level or a half hour that is none gets 03, and nothing changes. The unit reads them only while the coordinator is heard and its clock is set, and clamps the levels to the zone's limits. The level in force has the temperature of `setpoint_baseline`, the newer where the ring has just turned. Not stored, not counted by `change_counter`; `week_check` tells which it holds. A proposal (31.12.2026).
+pub mod room_unit_week {
+    /// The block's first address.
+    pub const BASE: u16 = 0x0200;
+    /// The block's length, in registers.
+    pub const LEN: u16 = 0x005c;
+
+    /// `0x0200` `week_normal`: i16, R/W, 0.1 °C, since protocol 1.1, provisional.
+    ///
+    /// The temperature of Normal, the zone's first level. 0 while the unit holds no week.
+    pub const WEEK_NORMAL: crate::Reg = crate::Reg {
+        name: "week_normal",
+        addr: 0x0200,
+        ty: crate::Type::I16,
+        access: crate::Access::ReadWrite,
+        unit: "°C",
+        decimals: 1,
+        nvm: false,
+        default: None,
+        range: Some((50, 300)),
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        #[cfg(feature = "docs")]
+        doc: "The temperature of Normal, the zone's first level. 0 while the unit holds no week.",
+    };
+
+    /// `0x0201` `week_level_1`: i16, R/W, 0.1 °C, since protocol 1.1, provisional.
+    ///
+    /// The temperature of the zone's level 1, 5.0–30.0 °C, or 0 where it is not in use.
+    pub const WEEK_LEVEL_1: crate::Reg = crate::Reg {
+        name: "week_level_1",
+        addr: 0x0201,
+        ty: crate::Type::I16,
+        access: crate::Access::ReadWrite,
+        unit: "°C",
+        decimals: 1,
+        nvm: false,
+        default: None,
+        range: Some((0, 300)),
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        #[cfg(feature = "docs")]
+        doc: "The temperature of the zone's level 1, 5.0–30.0 °C, or 0 where it is not in use.",
+    };
+
+    /// `0x0202` `week_level_2`: i16, R/W, 0.1 °C, since protocol 1.1, provisional.
+    ///
+    /// The temperature of the zone's level 2, 5.0–30.0 °C, or 0 where it is not in use.
+    pub const WEEK_LEVEL_2: crate::Reg = crate::Reg {
+        name: "week_level_2",
+        addr: 0x0202,
+        ty: crate::Type::I16,
+        access: crate::Access::ReadWrite,
+        unit: "°C",
+        decimals: 1,
+        nvm: false,
+        default: None,
+        range: Some((0, 300)),
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        #[cfg(feature = "docs")]
+        doc: "The temperature of the zone's level 2, 5.0–30.0 °C, or 0 where it is not in use.",
+    };
+
+    /// `0x0203` `week_level_3`: i16, R/W, 0.1 °C, since protocol 1.1, provisional.
+    ///
+    /// The temperature of the zone's level 3, 5.0–30.0 °C, or 0 where it is not in use.
+    pub const WEEK_LEVEL_3: crate::Reg = crate::Reg {
+        name: "week_level_3",
+        addr: 0x0203,
+        ty: crate::Type::I16,
+        access: crate::Access::ReadWrite,
+        unit: "°C",
+        decimals: 1,
+        nvm: false,
+        default: None,
+        range: Some((0, 300)),
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        #[cfg(feature = "docs")]
+        doc: "The temperature of the zone's level 3, 5.0–30.0 °C, or 0 where it is not in use.",
+    };
+
+    /// `0x0204` `week_level_4`: i16, R/W, 0.1 °C, since protocol 1.1, provisional.
+    ///
+    /// The temperature of the zone's level 4, 5.0–30.0 °C, or 0 where it is not in use.
+    pub const WEEK_LEVEL_4: crate::Reg = crate::Reg {
+        name: "week_level_4",
+        addr: 0x0204,
+        ty: crate::Type::I16,
+        access: crate::Access::ReadWrite,
+        unit: "°C",
+        decimals: 1,
+        nvm: false,
+        default: None,
+        range: Some((0, 300)),
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        #[cfg(feature = "docs")]
+        doc: "The temperature of the zone's level 4, 5.0–30.0 °C, or 0 where it is not in use.",
+    };
+
+    /// `0x0205` `week_level_5`: i16, R/W, 0.1 °C, since protocol 1.1, provisional.
+    ///
+    /// The temperature of the zone's level 5, 5.0–30.0 °C, or 0 where it is not in use.
+    pub const WEEK_LEVEL_5: crate::Reg = crate::Reg {
+        name: "week_level_5",
+        addr: 0x0205,
+        ty: crate::Type::I16,
+        access: crate::Access::ReadWrite,
+        unit: "°C",
+        decimals: 1,
+        nvm: false,
+        default: None,
+        range: Some((0, 300)),
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        #[cfg(feature = "docs")]
+        doc: "The temperature of the zone's level 5, 5.0–30.0 °C, or 0 where it is not in use.",
+    };
+
+    /// `0x0206` `week_level_6`: i16, R/W, 0.1 °C, since protocol 1.1, provisional.
+    ///
+    /// The temperature of the zone's level 6, 5.0–30.0 °C, or 0 where it is not in use.
+    pub const WEEK_LEVEL_6: crate::Reg = crate::Reg {
+        name: "week_level_6",
+        addr: 0x0206,
+        ty: crate::Type::I16,
+        access: crate::Access::ReadWrite,
+        unit: "°C",
+        decimals: 1,
+        nvm: false,
+        default: None,
+        range: Some((0, 300)),
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        #[cfg(feature = "docs")]
+        doc: "The temperature of the zone's level 6, 5.0–30.0 °C, or 0 where it is not in use.",
+    };
+
+    /// `0x0207` `week_level_7`: i16, R/W, 0.1 °C, since protocol 1.1, provisional.
+    ///
+    /// The temperature of the zone's level 7, 5.0–30.0 °C, or 0 where it is not in use.
+    pub const WEEK_LEVEL_7: crate::Reg = crate::Reg {
+        name: "week_level_7",
+        addr: 0x0207,
+        ty: crate::Type::I16,
+        access: crate::Access::ReadWrite,
+        unit: "°C",
+        decimals: 1,
+        nvm: false,
+        default: None,
+        range: Some((0, 300)),
+        na: None,
+        kind: crate::Kind::Plain,
+        alias_of: None,
+        since_minor: 1,
+        provisional: true,
+        #[cfg(feature = "docs")]
+        doc: "The temperature of the zone's level 7, 5.0–30.0 °C, or 0 where it is not in use.",
+    };
+
+    /// Every register of the block, by address.
+    pub const REGISTERS: &[crate::Reg] = &[
+        WEEK_NORMAL,
+        WEEK_LEVEL_1,
+        WEEK_LEVEL_2,
+        WEEK_LEVEL_3,
+        WEEK_LEVEL_4,
+        WEEK_LEVEL_5,
+        WEEK_LEVEL_6,
+        WEEK_LEVEL_7,
+    ];
+
+    /// `0x0208–0x025b`: The week: 336 half hours, Monday 00:00–00:30 first, four a register, the earliest in the most significant four bits, each the number of the level that applies in it, 0 for Normal to 7, as on the coordinator (0x0207–0x025A there).
+    pub const RANGE_WEEK: crate::RangeDef = crate::RangeDef {
+        name: "week",
+        first: 0x0208,
+        last: 0x025b,
+        #[cfg(feature = "docs")]
+        doc: "The week: 336 half hours, Monday 00:00–00:30 first, four a register, the earliest in the most significant four bits, each the number of the level that applies in it, 0 for Normal to 7, as on the coordinator (0x0207–0x025A there).",
+    };
+
+    /// Every named range of the block, by address.
+    pub const RANGES: &[crate::RangeDef] = &[
+        RANGE_WEEK,
+    ];
+
+    /// The block as a whole, for tools that walk it.
+    pub const BLOCK: crate::Block = crate::Block {
+        name: "room_unit_week",
+        title: "Room unit's levels and week",
+        #[cfg(feature = "docs")]
+        doc: "The levels and the week of the unit's zone (§8.7), beside its device block: a copy the coordinator writes, so that the glass can say what comes next and what follows a hold of days. All 92 registers are written in one request, or it gets exception 02; a level or a half hour that is none gets 03, and nothing changes. The unit reads them only while the coordinator is heard and its clock is set, and clamps the levels to the zone's limits. The level in force has the temperature of `setpoint_baseline`, the newer where the ring has just turned. Not stored, not counted by `change_counter`; `week_check` tells which it holds. A proposal (31.12.2026).",
+        base: BASE,
+        len: LEN,
+        registers: REGISTERS,
+        ranges: RANGES,
+    };
 }
 
 /// Coordinator: The coordinator's register space (§4.4, §5.7): fixed-size blocks at fixed base addresses. Itemised so far: identity, ports, clock, the house's settings, errors, `cmd`, one zone's settings, levels and week, one actuator channel's, the zone state, selection, window, inventory, the rollout, the network, the rooms' layout and the weeks rooms share.

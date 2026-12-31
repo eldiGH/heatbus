@@ -42,11 +42,11 @@
 //!   request gets exception 02;
 //! - the appearance (`language`, `clock_show`, `time_format`,
 //!   `date_format`, `accent`) is kept in NVM and moves `change_counter`;
-//! - the schedule ahead (`ahead_1_time`…`ahead_7_value`, §8.6) is held as
-//!   written, neither stored nor counted, and read only while the
+//! - the zone's levels and week (0x0200, §8.7) are held as written, all in
+//!   one request, neither stored nor counted, and read only while the
 //!   coordinator is heard and the clock set ([`RoomUnit::next_change`],
 //!   [`RoomUnit::base_after`]): a silent coordinator sends no new baseline
-//!   when a change comes, so the list no longer says what will happen.
+//!   when a change comes, so the week no longer says what will happen.
 //!
 //! The clock counts on from [`RoomUnit::advance`]'s uptime, which the
 //! platform's crystal keeps: tens of ppm, so the coordinator, which sets it
@@ -56,7 +56,7 @@
 //! unit; [`RoomUnit::link_lost`] says when the coordinator has been silent
 //! too long, which the screens show (§9.6).
 
-use heatbus_control::schedule::{AHEAD, Ahead};
+use heatbus_control::plan::{PLAN_WORDS, Plan};
 use heatbus_control::setpoint::{Applied, Policy, Setpoint};
 use heatbus_control::time::LocalTime;
 use heatbus_protocol::Exception;
@@ -65,7 +65,7 @@ use heatbus_protocol::units::DeciCelsius;
 use heatbus_registers::enums::{
     Accent, Board, ClockShow, Command, CrashKind, DateFormat, DeviceType, Language, Mode, TimeFormat,
 };
-use heatbus_registers::{PROTOCOL_VERSION, na, room_unit as ru};
+use heatbus_registers::{PROTOCOL_VERSION, na, room_unit as ru, room_unit_week as week};
 
 use crate::crash::Crash;
 use crate::errors::{Condition, Errors};
@@ -328,8 +328,8 @@ pub struct RoomUnit {
     heard_at: Option<u32>,
     /// `condensation_floor`, as the coordinator last wrote it.
     condensation_floor: Option<DeciCelsius>,
-    /// `ahead_1_time`…`ahead_7_value`, as the coordinator last wrote them.
-    ahead: [u16; 2 * AHEAD],
+    /// The zone's levels and week, as the coordinator last wrote them.
+    plan: Option<Plan>,
 }
 
 impl RoomUnit {
@@ -367,7 +367,7 @@ impl RoomUnit {
             appearance: stored.appearance,
             heard_at: None,
             condensation_floor: None,
-            ahead: Ahead::NONE.words(),
+            plan: None,
         }
     }
 
@@ -428,20 +428,20 @@ impl RoomUnit {
         self.uptime_s.saturating_sub(self.heard_at.unwrap_or(0)) >= LINK_LOST_S
     }
 
-    /// The schedule ahead and the local time to read it at, while the
-    /// coordinator is heard and has set the clock.
-    fn schedule(&self) -> Option<(Ahead, LocalTime)> {
+    /// The zone's week and the local time to read it at, while the
+    /// coordinator is heard, and has written it and set the clock.
+    fn plan(&self) -> Option<(&Plan, LocalTime)> {
         if self.link_lost() {
             return None;
         }
-        Some((Ahead::from_words(&self.ahead), LocalTime::of_2000(self.local_s()?)))
+        Some((self.plan.as_ref()?, LocalTime::of_2000(self.local_s()?)))
     }
 
     /// The next scheduled change of the zone's base (§8.6): in how many
     /// seconds, and to what; `None` where none is known.
     pub fn next_change(&self) -> Option<(u32, DeciCelsius)> {
-        let (ahead, now) = self.schedule()?;
-        ahead.next(now)
+        let (plan, now) = self.plan()?;
+        plan.next(now, self.setpoint.baseline(), &self.setpoint.policy())
     }
 
     /// In how many seconds the week next changes, if known.
@@ -457,14 +457,11 @@ impl RoomUnit {
     }
 
     /// The zone's base `seconds` from now: what returns when a hold that
-    /// long ends, the baseline or a scheduled change before then (§8.6: the
-    /// glass tells the truth). `None` where the schedule ahead cannot say.
-    pub fn base_after(&self, seconds: u32) -> Option<DeciCelsius> {
+    /// long ends, the baseline or what the week has by then (§8.6: the glass
+    /// tells the truth); the baseline too where the week is not known.
+    pub fn base_after(&self, seconds: u32) -> DeciCelsius {
         let baseline = self.setpoint.baseline();
-        match self.schedule() {
-            Some((ahead, now)) => ahead.value_after(now, seconds, baseline),
-            None => Some(baseline),
-        }
+        self.plan().map_or(baseline, |(plan, now)| plan.value_after(now, seconds, baseline, &self.setpoint.policy()))
     }
 
     /// Which sensors are present and healthy, as `sensor_flags` reads.
@@ -688,20 +685,7 @@ impl RoomUnit {
             condensation_floor: self.condensation_floor.map_or(na::I16, |f| f.0),
             wall_min: p.wall_min.map_or(0, |v| v.0),
             wall_max: p.wall_max.map_or(0, |v| v.0),
-            ahead_1_time: self.ahead[0],
-            ahead_1_value: self.ahead[1].cast_signed(),
-            ahead_2_time: self.ahead[2],
-            ahead_2_value: self.ahead[3].cast_signed(),
-            ahead_3_time: self.ahead[4],
-            ahead_3_value: self.ahead[5].cast_signed(),
-            ahead_4_time: self.ahead[6],
-            ahead_4_value: self.ahead[7].cast_signed(),
-            ahead_5_time: self.ahead[8],
-            ahead_5_value: self.ahead[9].cast_signed(),
-            ahead_6_time: self.ahead[10],
-            ahead_6_value: self.ahead[11].cast_signed(),
-            ahead_7_time: self.ahead[12],
-            ahead_7_value: self.ahead[13].cast_signed(),
+            week_check: self.plan.as_ref().map_or(0, Plan::check),
             mode: self.mode.raw(),
             lock_state: 0,
             policy_version: self.policy_version,
@@ -734,13 +718,7 @@ impl RoomUnit {
     }
 }
 
-/// The schedule ahead's registers: two an entry.
-#[expect(clippy::cast_possible_truncation, reason = "14 registers")]
-const AHEAD_REGISTERS: u16 = (2 * AHEAD) as u16;
-const _: () = assert!(
-    ru::AHEAD_7_VALUE.addr - ru::AHEAD_1_TIME.addr + 1 == AHEAD_REGISTERS,
-    "the schedule ahead's registers are its entries' pairs, in a run"
-);
+const _: () = assert!(week::LEN as usize == PLAN_WORDS, "the week's block is a plan");
 
 /// The values of one write request, by register, before they are applied.
 #[derive(Default)]
@@ -770,8 +748,6 @@ struct Staged {
     accent: Option<Accent>,
     /// `condensation_floor`: `Some(None)` clears it.
     floor: Option<Option<i16>>,
-    /// The schedule ahead's words, each where the request writes it.
-    ahead: [Option<u16>; 2 * AHEAD],
     cal: [Option<i16>; 4],
     cmd: Option<Command>,
     /// The stored registers it names, as [`Persistent::set`] counts them.
@@ -780,6 +756,12 @@ struct Staged {
 
 impl RegisterBank for RoomUnit {
     fn read(&self, start: u16, out: &mut [u16]) -> Result<(), Exception> {
+        if week::BLOCK.contains(start) {
+            let words = self.plan.as_ref().map_or([0; PLAN_WORDS], Plan::words);
+            let from = usize::from(start - week::BASE);
+            out.copy_from_slice(words.get(from..from + out.len()).ok_or(Exception::IllegalDataAddress)?);
+            return Ok(());
+        }
         let image = self.image();
         for (i, w) in (0..).zip(out) {
             *w = image.word(start.wrapping_add(i)).ok_or(Exception::IllegalDataAddress)?;
@@ -788,6 +770,14 @@ impl RegisterBank for RoomUnit {
     }
 
     fn write(&mut self, start: u16, values: &[u16]) -> Result<(), Exception> {
+        if week::BLOCK.contains(start) {
+            // Whole, so that no moment has a week of other levels.
+            if start != week::BASE || values.len() != PLAN_WORDS {
+                return Err(Exception::IllegalDataAddress);
+            }
+            self.plan = Some(Plan::from_words(values).ok_or(Exception::IllegalDataValue)?);
+            return Ok(());
+        }
         let staged = self.stage(start, values)?;
         self.apply(&staged)
     }
@@ -827,9 +817,6 @@ impl RoomUnit {
                 a if a == ru::ACCENT.addr => staged.accent = Accent::from_raw(v),
                 a if a == ru::CONDENSATION_FLOOR.addr => {
                     staged.floor = Some(Some(v.cast_signed()).filter(|&f| f != na::I16));
-                }
-                a if (ru::AHEAD_1_TIME.addr..=ru::AHEAD_7_VALUE.addr).contains(&a) => {
-                    staged.ahead[usize::from(a - ru::AHEAD_1_TIME.addr)] = Some(v);
                 }
                 a if a == ru::LOCK_STATE.addr => {} // only 0 passes the range check
                 a if a == ru::CAL_TEMP_OFFSET.addr => staged.cal[0] = Some(v.cast_signed()),
@@ -924,9 +911,6 @@ impl RoomUnit {
         // The coordinator's own figure, shown and not counted: it wrote it.
         if let Some(floor) = staged.floor {
             self.condensation_floor = floor.map(DeciCelsius);
-        }
-        for (word, written) in self.ahead.iter_mut().zip(staged.ahead) {
-            *word = written.unwrap_or(*word);
         }
         if staged.cal.iter().any(Option::is_some) {
             self.check_deadbands();
@@ -1346,20 +1330,28 @@ mod tests {
     }
 
     #[test]
-    fn the_schedule_ahead_is_held_as_written_and_neither_kept_nor_counted() {
+    fn the_week_is_written_whole_and_neither_kept_nor_counted() {
         let mut ru = unit();
-        let empty = [0xFFFF, 0x8000].repeat(7);
-        assert_eq!(read(&mut ru, ru::AHEAD_1_TIME.addr, 14).unwrap(), empty, "none at boot");
+        assert_eq!(read(&mut ru, ru::WEEK_CHECK.addr, 1).unwrap(), [0], "none at boot");
+        assert_eq!(read(&mut ru, week::BASE, week::LEN).unwrap(), [0; PLAN_WORDS]);
         let cc = ru.change_counter();
-        let mut list = empty.clone();
-        list[..2].copy_from_slice(&[1_830, 210]);
-        write(&mut ru, ru::AHEAD_1_TIME.addr, &list).unwrap();
-        assert_eq!(read(&mut ru, ru::AHEAD_1_TIME.addr, 14).unwrap(), list);
+        let mut words = Plan::FLAT.words();
+        (words[1], words[8]) = (210, 0x0001);
+        write(&mut ru, week::BASE, &words).unwrap();
+        assert_eq!(read(&mut ru, week::BASE, week::LEN).unwrap(), words);
+        let check = Plan::from_words(&words).unwrap().check();
+        assert_eq!(read(&mut ru, ru::WEEK_CHECK.addr, 1).unwrap(), [check]);
         assert_eq!(ru.change_counter(), cc);
         assert!(!ru.take_persist_request());
-        assert_eq!(exception(write(&mut ru, ru::AHEAD_1_TIME.addr, &[10_080])), Exception::IllegalDataValue);
-        assert_eq!(exception(write(&mut ru, ru::AHEAD_1_VALUE.addr, &[49])), Exception::IllegalDataValue);
-        assert_eq!(read(&mut ru, ru::AHEAD_1_TIME.addr, 2).unwrap(), [1_830, 210], "a refused write changes nothing");
+
+        let refused = |ru: &mut RoomUnit, start, words: &[u16]| exception(write(ru, start, words));
+        assert_eq!(refused(&mut ru, week::BASE, &words[..91]), Exception::IllegalDataAddress, "not whole");
+        assert_eq!(refused(&mut ru, week::BASE + 1, &words[1..]), Exception::IllegalDataAddress);
+        words[91] = 0x000F;
+        assert_eq!(refused(&mut ru, week::BASE, &words), Exception::IllegalDataValue, "no such level");
+        assert_eq!(exception(read(&mut ru, week::BASE + 90, 3)), Exception::IllegalDataAddress, "past its end");
+        assert_eq!(read(&mut ru, ru::WEEK_CHECK.addr, 1).unwrap(), [check], "a refused write changes nothing");
+        assert_eq!(RoomUnit::new(CFG, ru.persistent()).image().week_check, 0, "a reboot clears it");
     }
 
     #[test]

@@ -61,7 +61,6 @@
 //! where either changed its hold. A unit in safe mode takes no command:
 //! start anew ([`Keeper::NEW`]) while it is.
 
-use heatbus_control::schedule::Ahead;
 use heatbus_control::setpoint::{ABS_MAX, ABS_MIN, Policy};
 use heatbus_control::time::TimeZone;
 use heatbus_protocol::units::DeciCelsius;
@@ -113,13 +112,12 @@ impl Hold {
     /// ([`Policy::goes_back_s`]), to which the unit counts on the wall's
     /// clock: an hour off where the clocks change on the way, which it does
     /// not know. In how many seconds from `at` this one, begun just now,
-    /// goes back, `ahead` being the zone's schedule ahead and `time_zone`
-    /// the house's; `None` where it is right as it is, or ends by something
+    /// goes back, the week next changing in `next_s` by the wall's clock and
+    /// `time_zone` being the house's; `None` where it is right as it is, or ends by something
     /// else. A change in the hour a clock change skips is left as the unit
     /// has it, late by less than that hour.
-    pub fn goes_back_in(&self, policy: &Policy, ahead: &Ahead, at: At, time_zone: &TimeZone) -> Option<u32> {
-        let utc_s = at.utc_s?;
-        let (on_the_wall, _) = ahead.next(at.local?)?;
+    pub fn goes_back_in(&self, policy: &Policy, next_s: Option<u32>, at: At, time_zone: &TimeZone) -> Option<u32> {
+        let (utc_s, on_the_wall) = (at.utc_s?, next_s?);
         let offset_s = |in_s: u32| time_zone.offset_min(UNIX_2000_S + i64::from(utc_s) + i64::from(in_s)) * 60;
         let shift_s = offset_s(on_the_wall) - offset_s(0);
         let next = on_the_wall.checked_add_signed(-shift_s)?;

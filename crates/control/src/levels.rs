@@ -138,6 +138,9 @@ pub struct Levels {
 }
 
 impl Levels {
+    /// Normal alone, at 20.0 °C, as in a new zone.
+    pub const DEFAULT: Levels = Levels { normal: DeciCelsius(200), others: [None; LEVELS - 1] };
+
     /// Normal alone, at `normal`, which must lie in the absolute range.
     pub fn new(normal: DeciCelsius) -> Result<Levels, LevelError> {
         in_range(normal)?;

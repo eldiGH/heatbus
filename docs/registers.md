@@ -35,7 +35,7 @@ Base `0x0000`, 125 registers.
 | `0x0009` | `setpoint_baseline` | i16 | R/W | 0.1 °C | yes | 200 (20.0 °C) | 50 (5.0 °C) … 300 (30.0 °C) | The real target. HA and the schedule write here. Clamped to [min, max]. |
 | `0x000a` | `setpoint_override` | i16 | R/W | 0.1 °C |  |  | 50 (5.0 °C) … 300 (30.0 °C) | Hold value; equals the baseline after boot. Clamped to [min, max]. A write takes the knob's path (§12.3): inside the wall's range (`wall_min`, `wall_max`), with `override_duration` 0 it sets `setpoint_baseline`, otherwise it holds as `override_duration` says. Written in one request with `override_remaining`, it holds for that long. |
 | `0x000b` | `override_remaining` | u16 | R/W | s |  |  |  | Seconds left of the hold; counts down. It reads 65535 where more is left: `hold_remaining` has all of it (27.12.2026). Written alone: 0 cancels the hold, n > 0 sets the time left of an active hold and gets exception 03 when no hold is active. Written in one request with `setpoint_override`: hold that value for n s. |
-| `0x000c` | `override_duration` | u16 | R/W | s | yes | 0 |  | What a change confirmed at the room unit does (§8.7, §9.5, §12.3): 0, the default, it stays, and the hold button may give it an end; otherwise it goes back after this long, or at the week's next change (`ahead_1_time`) where that is sooner, and the wall can end it but not choose another end. A write of `setpoint_override` alone follows it. |
+| `0x000c` | `override_duration` | u16 | R/W | s | yes | 0 |  | What a change confirmed at the room unit does (§8.7, §9.5, §12.3): 0, the default, it stays, and the hold button may give it an end; otherwise it goes back after this long, or at the week's next change where that is sooner, and the wall can end it but not choose another end. A write of `setpoint_override` alone follows it. |
 | `0x000d` | `mode` | u16 | R/W |  |  | 1 (heat) | 1 (heat) … 1 (heat) | heat (2 is reserved). `off` is refused until a zone can be off (owner, 17.12.2026): it was taken and did nothing. Not in NVM per §5.6: reads heat after a reboot. Enum [`Mode`](#mode). |
 | `0x000e` | `lock_state` | u16 | R/W |  |  |  | 0 … 0 | Reserved, not implemented (§9.7). Reads 0; only 0 may be written. |
 | `0x000f` | `policy_version` | u16 | R |  |  |  |  | Increments when `setpoint_min`, `setpoint_max`, `override_duration`, `wall_min` or `wall_max` changes, so the parent can detect drift. |
@@ -79,20 +79,7 @@ Base `0x0000`, 125 registers.
 | `0x0052` | `last_error_code` | u16 | R |  |  |  |  | Code of the most recent error event. Enum [`ErrorCode`](#errorcode). |
 | `0x0053` | `last_error_age` | u16 | R | s |  |  |  | Seconds since the most recent error event. Saturates; 0xFFFF before the first one. Not available: `0xFFFF`. |
 | `0x0060` | `cmd` | u16 | W |  |  |  |  | Write a command. Reads 0. A command the device does not support gets exception 03. Never moves. Enum [`Command`](#command). |
-| `0x0061` | `ahead_1_time` | u16 | R/W |  |  |  | 0 … 10079 | Change 1 of the schedule ahead: its local minute of the week, Monday 00:00 = 0. Not available: `0xFFFF`. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
-| `0x0062` | `ahead_1_value` | i16 | R/W | 0.1 °C |  |  | 50 (5.0 °C) … 300 (30.0 °C) | Change 1 of the schedule ahead: the base from that minute. Not available: `0x8000`. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
-| `0x0063` | `ahead_2_time` | u16 | R/W |  |  |  | 0 … 10079 | Change 2 of the schedule ahead: its local minute of the week, Monday 00:00 = 0. Not available: `0xFFFF`. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
-| `0x0064` | `ahead_2_value` | i16 | R/W | 0.1 °C |  |  | 50 (5.0 °C) … 300 (30.0 °C) | Change 2 of the schedule ahead: the base from that minute. Not available: `0x8000`. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
-| `0x0065` | `ahead_3_time` | u16 | R/W |  |  |  | 0 … 10079 | Change 3 of the schedule ahead: its local minute of the week, Monday 00:00 = 0. Not available: `0xFFFF`. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
-| `0x0066` | `ahead_3_value` | i16 | R/W | 0.1 °C |  |  | 50 (5.0 °C) … 300 (30.0 °C) | Change 3 of the schedule ahead: the base from that minute. Not available: `0x8000`. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
-| `0x0067` | `ahead_4_time` | u16 | R/W |  |  |  | 0 … 10079 | Change 4 of the schedule ahead: its local minute of the week, Monday 00:00 = 0. Not available: `0xFFFF`. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
-| `0x0068` | `ahead_4_value` | i16 | R/W | 0.1 °C |  |  | 50 (5.0 °C) … 300 (30.0 °C) | Change 4 of the schedule ahead: the base from that minute. Not available: `0x8000`. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
-| `0x0069` | `ahead_5_time` | u16 | R/W |  |  |  | 0 … 10079 | Change 5 of the schedule ahead: its local minute of the week, Monday 00:00 = 0. Not available: `0xFFFF`. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
-| `0x006a` | `ahead_5_value` | i16 | R/W | 0.1 °C |  |  | 50 (5.0 °C) … 300 (30.0 °C) | Change 5 of the schedule ahead: the base from that minute. Not available: `0x8000`. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
-| `0x006b` | `ahead_6_time` | u16 | R/W |  |  |  | 0 … 10079 | Change 6 of the schedule ahead: its local minute of the week, Monday 00:00 = 0. Not available: `0xFFFF`. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
-| `0x006c` | `ahead_6_value` | i16 | R/W | 0.1 °C |  |  | 50 (5.0 °C) … 300 (30.0 °C) | Change 6 of the schedule ahead: the base from that minute. Not available: `0x8000`. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
-| `0x006d` | `ahead_7_time` | u16 | R/W |  |  |  | 0 … 10079 | Change 7 of the schedule ahead: its local minute of the week, Monday 00:00 = 0. Not available: `0xFFFF`. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
-| `0x006e` | `ahead_7_value` | i16 | R/W | 0.1 °C |  |  | 50 (5.0 °C) … 300 (30.0 °C) | Change 7 of the schedule ahead: the base from that minute. Not available: `0x8000`. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
+| `0x006f` | `week_check` | u16 | R |  |  |  |  | Which levels and week the unit holds (0x0200): the CRC-16 of Modbus over those 92 registers as they travel, the high byte of each first, or 1 where that is 0. 0 while it holds none, as after a restart. The coordinator writes them where this differs from what it wants there. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
 | `0x0070` | `hot_change_counter` | u16 | R |  |  |  |  | Hot block: alias of `change_counter`. |
 | `0x0071` | `hot_setpoint_effective` | i16 | R | 0.1 °C |  |  |  | Hot block: alias of `setpoint_effective`. |
 | `0x0072` | `hot_temp_air` | i16 | R | 0.01 °C |  |  |  | Hot block: alias of `temp_air`. Not available: `0x8000`. |
@@ -103,7 +90,7 @@ Base `0x0000`, 125 registers.
 
 | Range | Name | Contents |
 |---|---|---|
-| `0x0061–0x006f` | `schedule_ahead` | The schedule ahead (§8.6), which the coordinator writes so the glass can show the next change and the setpoint when a hold ends: the next changes of the zone's base within 24 h, at most 7, in time order, each its local minute of the week and the value it changes to, clamped to the zone's limits. The coordinator writes all 14 registers in one request whenever the list changes: a change passing, one entering the 24 h, a new week, level or limit. An empty list (every entry 0xFFFF, 0x8000) says no change is known: a zone without one in 24 h, or no valid time. An entry counts only with both its registers set; one more than 24 h ahead of the unit's clock has passed. A full list says nothing past its last entry. Not stored, not counted by `change_counter`; a reboot empties it. 0x006F spare. |
+| `0x0061–0x006e` | `retired` | Free. The schedule ahead stood here until 31.12.2026, the next changes of the zone's base within a day: the unit has the whole week now (0x0200). |
 | `0x0070–0x0077` | `hot` | Short block for 1 Hz polling (§5.4): read these 8 registers every second, the whole block when `change_counter` moves or every 30 s. A unit from before the last two answers 0 there. |
 
 Reading it with mbpoll (`-1` polls once; without it mbpoll polls every second):
@@ -114,6 +101,27 @@ mbpoll -m rtu -b 9600 -P none -a 1 -0 -r 112 -c 8 -l 1000 /dev/ttyUSB0      # th
 mbpoll -m rtu -b 9600 -P none -a 1 -0 -1 -t 4:int -B -r 3 /dev/ttyUSB0          # `uptime`, 32-bit
 mbpoll -m rtu -b 9600 -P none -a 1 -0 -1 -t 4:int16 -r 7 /dev/ttyUSB0 215     # write `setpoint_min`
 ```
+
+## Room unit's levels and week (`room_unit_week`)
+
+The levels and the week of the unit's zone (§8.7), beside its device block: a copy the coordinator writes, so that the glass can say what comes next and what follows a hold of days. All 92 registers are written in one request, or it gets exception 02; a level or a half hour that is none gets 03, and nothing changes. The unit reads them only while the coordinator is heard and its clock is set, and clamps the levels to the zone's limits. The level in force has the temperature of `setpoint_baseline`, the newer where the ring has just turned. Not stored, not counted by `change_counter`; `week_check` tells which it holds. A proposal (31.12.2026).
+
+Base `0x0200`, 92 registers.
+
+| Address | Name | Type | Access | Unit | NVM | Default | Range | Notes |
+|---|---|---|---|---|---|---|---|---|
+| `0x0200` | `week_normal` | i16 | R/W | 0.1 °C |  |  | 50 (5.0 °C) … 300 (30.0 °C) | The temperature of Normal, the zone's first level. 0 while the unit holds no week. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
+| `0x0201` | `week_level_1` | i16 | R/W | 0.1 °C |  |  | 0 (0.0 °C) … 300 (30.0 °C) | The temperature of the zone's level 1, 5.0–30.0 °C, or 0 where it is not in use. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
+| `0x0202` | `week_level_2` | i16 | R/W | 0.1 °C |  |  | 0 (0.0 °C) … 300 (30.0 °C) | The temperature of the zone's level 2, 5.0–30.0 °C, or 0 where it is not in use. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
+| `0x0203` | `week_level_3` | i16 | R/W | 0.1 °C |  |  | 0 (0.0 °C) … 300 (30.0 °C) | The temperature of the zone's level 3, 5.0–30.0 °C, or 0 where it is not in use. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
+| `0x0204` | `week_level_4` | i16 | R/W | 0.1 °C |  |  | 0 (0.0 °C) … 300 (30.0 °C) | The temperature of the zone's level 4, 5.0–30.0 °C, or 0 where it is not in use. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
+| `0x0205` | `week_level_5` | i16 | R/W | 0.1 °C |  |  | 0 (0.0 °C) … 300 (30.0 °C) | The temperature of the zone's level 5, 5.0–30.0 °C, or 0 where it is not in use. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
+| `0x0206` | `week_level_6` | i16 | R/W | 0.1 °C |  |  | 0 (0.0 °C) … 300 (30.0 °C) | The temperature of the zone's level 6, 5.0–30.0 °C, or 0 where it is not in use. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
+| `0x0207` | `week_level_7` | i16 | R/W | 0.1 °C |  |  | 0 (0.0 °C) … 300 (30.0 °C) | The temperature of the zone's level 7, 5.0–30.0 °C, or 0 where it is not in use. Since protocol 1.1; reads 0 on an older device. *(provisional)* |
+
+| Range | Name | Contents |
+|---|---|---|
+| `0x0208–0x025b` | `week` | The week: 336 half hours, Monday 00:00–00:30 first, four a register, the earliest in the most significant four bits, each the number of the level that applies in it, 0 for Normal to 7, as on the coordinator (0x0207–0x025A there). |
 
 ## Coordinator (`coordinator`)
 
@@ -781,7 +789,7 @@ What the coordinator has written to the selected device and not yet seen it hold
 | 2 | `0x0004` | `condensation_floor` | The condensation guard's floor. |
 | 3 | `0x0008` | `clock` | The local date and time. |
 | 4 | `0x0010` | `setpoint` | A setpoint command (§9.4), sent once rather than kept. |
-| 5 | `0x0020` | `schedule_ahead` | The schedule ahead (§8.6). |
+| 5 | `0x0020` | `week` | The zone's levels and week (§8.7). |
 
 ### `DownPending` *(provisional)*
 
@@ -790,7 +798,7 @@ What a coordinator still has on its way down the tree (§4.5, §5.7 0x0007): to 
 | Bit | Mask | Name | Meaning |
 |---|---|---|---|
 | 0 | `0x0001` | `house` | The house's settings, and the appearance they give the units' glass. |
-| 1 | `0x0002` | `zones` | A zone's configuration (settings, name, levels, week, unit), and the policy and schedule ahead it gives its unit. |
+| 1 | `0x0002` | `zones` | A zone's configuration (settings, name, levels, week, unit), and the policy, levels and week it gives its unit. |
 | 2 | `0x0004` | `setpoint` | A setpoint command (§9.4). |
 | 3 | `0x0008` | `board` | A setting of one board's own (`board_path`). |
 
@@ -911,21 +919,16 @@ The design leaves these open; the spec picks a value so code can exist. Each nee
 - `room_unit.condensation_floor` (`0x0048`): The lowest temperature the coordinator's condensation guard lets the zone reach (§10.5): the dew point of the unit's air plus the zone's margin, rounded up to 0.5 °C. The coordinator regulates to the higher of this and `setpoint_effective`, writes it when it first sees the unit and whenever it changes, and writes 0x8000 while its guard is off for the zone (switched off, or no humidity reading). The unit only shows it: ADJUST marks it on the ring and warns below it, home marks a setpoint below it. A reboot clears it; so does a silent coordinator, on the glass. Not stored, not counted by `change_counter`. An older unit lacks it, so a coordinator checks `Reg::present_on` first.
 - `room_unit.wall_min` (`0x0049`): The wall's range (§8.7): the lowest setpoint a hand can set at the room unit; 0, the default, as low as `setpoint_min`. 5.0 °C at least where it is not 0, and ≤ `wall_max`, or the write gets exception 03. Where it lies outside `setpoint_min`…`setpoint_max`, the nearer of those counts. A setpoint from elsewhere may lie outside the wall's range: it is shown and held as it is, and the ring moves it only into the range.
 - `room_unit.wall_max` (`0x004a`): The wall's range: the highest setpoint a hand can set at the room unit, as `wall_min`; 0, the default, as high as `setpoint_max`.
-- `room_unit.ahead_1_time` (`0x0061`): Change 1 of the schedule ahead: its local minute of the week, Monday 00:00 = 0.
-- `room_unit.ahead_1_value` (`0x0062`): Change 1 of the schedule ahead: the base from that minute.
-- `room_unit.ahead_2_time` (`0x0063`): Change 2 of the schedule ahead: its local minute of the week, Monday 00:00 = 0.
-- `room_unit.ahead_2_value` (`0x0064`): Change 2 of the schedule ahead: the base from that minute.
-- `room_unit.ahead_3_time` (`0x0065`): Change 3 of the schedule ahead: its local minute of the week, Monday 00:00 = 0.
-- `room_unit.ahead_3_value` (`0x0066`): Change 3 of the schedule ahead: the base from that minute.
-- `room_unit.ahead_4_time` (`0x0067`): Change 4 of the schedule ahead: its local minute of the week, Monday 00:00 = 0.
-- `room_unit.ahead_4_value` (`0x0068`): Change 4 of the schedule ahead: the base from that minute.
-- `room_unit.ahead_5_time` (`0x0069`): Change 5 of the schedule ahead: its local minute of the week, Monday 00:00 = 0.
-- `room_unit.ahead_5_value` (`0x006a`): Change 5 of the schedule ahead: the base from that minute.
-- `room_unit.ahead_6_time` (`0x006b`): Change 6 of the schedule ahead: its local minute of the week, Monday 00:00 = 0.
-- `room_unit.ahead_6_value` (`0x006c`): Change 6 of the schedule ahead: the base from that minute.
-- `room_unit.ahead_7_time` (`0x006d`): Change 7 of the schedule ahead: its local minute of the week, Monday 00:00 = 0.
-- `room_unit.ahead_7_value` (`0x006e`): Change 7 of the schedule ahead: the base from that minute.
+- `room_unit.week_check` (`0x006f`): Which levels and week the unit holds (0x0200): the CRC-16 of Modbus over those 92 registers as they travel, the high byte of each first, or 1 where that is 0. 0 while it holds none, as after a restart. The coordinator writes them where this differs from what it wants there.
 - `room_unit.hot_hold_remaining` (`0x0076`): Hot block: alias of `hold_remaining`, so the end of a hold of days is known as well as a shorter one's (27.12.2026).
+- `room_unit_week.week_normal` (`0x0200`): The temperature of Normal, the zone's first level. 0 while the unit holds no week.
+- `room_unit_week.week_level_1` (`0x0201`): The temperature of the zone's level 1, 5.0–30.0 °C, or 0 where it is not in use.
+- `room_unit_week.week_level_2` (`0x0202`): The temperature of the zone's level 2, 5.0–30.0 °C, or 0 where it is not in use.
+- `room_unit_week.week_level_3` (`0x0203`): The temperature of the zone's level 3, 5.0–30.0 °C, or 0 where it is not in use.
+- `room_unit_week.week_level_4` (`0x0204`): The temperature of the zone's level 4, 5.0–30.0 °C, or 0 where it is not in use.
+- `room_unit_week.week_level_5` (`0x0205`): The temperature of the zone's level 5, 5.0–30.0 °C, or 0 where it is not in use.
+- `room_unit_week.week_level_6` (`0x0206`): The temperature of the zone's level 6, 5.0–30.0 °C, or 0 where it is not in use.
+- `room_unit_week.week_level_7` (`0x0207`): The temperature of the zone's level 7, 5.0–30.0 °C, or 0 where it is not in use.
 - `coordinator.config_version` (`0x0005`): Moves by one, wrapping, on every change to this coordinator's configuration, the house's or a zone's (§5.7): a parent reads the configuration again when it moves. 0 after a boot.
 - `coordinator.uplink_port` (`0x0006`): The port that answers the parent (§4.8): configured `uplink_slave`, or a listening port that promoted itself, numbered from 1; 0 while none has heard a parent within 5 minutes.
 - `coordinator.down_pending` (`0x0007`): What this coordinator still has on its way down to the devices below it, its children's own included (§4.5). Raised as a change is accepted, so it never reads clear between a write and its going down.

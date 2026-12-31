@@ -690,6 +690,8 @@ fn retime(unit: &mut RoomUnit, span: Span) {
 mod tests {
     use super::*;
     use crate::room_unit::tests::{read, unit, write};
+    use heatbus_control::levels::{self, Level, Levels, Week};
+    use heatbus_control::plan::Plan;
     use heatbus_control::time;
     use heatbus_registers::{Reg, room_unit as ru};
 
@@ -749,11 +751,19 @@ mod tests {
         let mut u = unit();
         let days = u32::try_from(time::days_from_civil(2026, 12, 15) - time::DAYS_1970_TO_2000).unwrap();
         write(&mut u, ru::LOCAL_TIME.addr, &heatbus_registers::words_of(days * 86_400 + 5 * 3600 + 600)).unwrap();
-        let mut ahead = [0xFFFF, 0x8000].repeat(7);
-        ahead[..4].copy_from_slice(&[1_440 + 390, 210, 1_440 + 480, 200]);
-        write(&mut u, ru::AHEAD_1_TIME.addr, &ahead).unwrap();
+        with_week(&mut u, 13..16);
         assert_eq!(u.next_change(), Some((4_800, DeciCelsius(210))));
         u
+    }
+
+    /// The zone's week is Normal, 20.0 °C, but for `half_hours` of Tuesday
+    /// at 21.0 °C.
+    fn with_week(u: &mut RoomUnit, half_hours: core::ops::Range<usize>) {
+        let mut week = Week::NORMAL;
+        let tuesday = levels::HALF_HOURS_PER_DAY;
+        half_hours.for_each(|h| week.set(tuesday + h, Level::new(1).unwrap()));
+        let levels = Levels::of(DeciCelsius(200), &[Some(DeciCelsius(210)), None, None, None, None, None, None]);
+        write(u, heatbus_registers::room_unit_week::BASE, &Plan::new(levels, week).words()).unwrap();
     }
 
     /// Awake in DISPLAY since `now_ms`.
@@ -1548,7 +1558,7 @@ mod tests {
     fn a_silent_coordinators_schedule_says_nothing() {
         let mut u = scheduled_unit();
         u.advance(10);
-        assert_eq!((u.next_change(), u.base_after(3_600)), (None, Some(DeciCelsius(200))), "the baseline stays");
+        assert_eq!((u.next_change(), u.base_after(3_600)), (None, DeciCelsius(200)), "the baseline stays");
         u.heard();
         assert_eq!(u.next_change(), Some((4_790, DeciCelsius(210))));
     }
@@ -1577,7 +1587,7 @@ mod tests {
             HoldButton::Idle,
             "without a schedule the baseline is never held"
         );
-        write(&mut u, ru::AHEAD_1_TIME.addr, &[1_440 + 9 * 60, 210]).unwrap();
+        with_week(&mut u, 18..20);
         assert_eq!(hold_button(&u, DeciCelsius(200)), HoldButton::Idle, "09:00 is past a 2 h hold");
     }
 

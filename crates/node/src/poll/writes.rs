@@ -1,6 +1,6 @@
 //! What the coordinator writes to a room unit (§4.5, §4.6, §9.1, §8.1,
 //! §8.6, §10.5): the zone's setpoint limits and hold rules, the glass's
-//! appearance, the condensation floor and the schedule ahead, kept equal
+//! appearance, the condensation floor and the zone's levels and week, kept equal
 //! to what the coordinator wants, and the clock, set when the unit needs
 //! it.
 //!
@@ -23,6 +23,8 @@
 //!   what is wanted changes ([`Event::Refused`]). A write it accepts but
 //!   does not hold, by the full read after it, is tried again after
 //!   [`FULL_EVERY_MS`] at the soonest ([`Event::NotHeld`]).
+//! - The levels and the week (§8.7) lie beside the block the poller mirrors:
+//!   the unit's `week_check` there tells which it holds.
 //! - A unit of an older minor lacks some registers (§5.2: there the address
 //!   is a gap); they are not written.
 //! - Nothing is written to a device that is not identified, has no mirror
@@ -38,12 +40,12 @@
 use core::fmt;
 
 use heatbus_control::condensation::{self, Guard};
-use heatbus_control::schedule::Ahead;
+use heatbus_control::plan::{PLAN_WORDS, Plan};
 use heatbus_control::setpoint::{Policy, PolicyError};
 use heatbus_protocol::master;
 use heatbus_protocol::rtu::{Adu, MAX_ADU};
 use heatbus_protocol::units::{CentiCelsius, CentiPercent, DeciCelsius};
-use heatbus_registers::{Reg, na, room_unit as ru};
+use heatbus_registers::{Reg, na, room_unit as ru, room_unit_week as week};
 
 use heatbus_registers::enums::{Accent, ClockShow, DateFormat, Language, TimeFormat};
 
@@ -58,7 +60,7 @@ const DAY_MS: u64 = 24 * 3_600_000;
 /// just set reads up to 2 s off.
 pub const CLOCK_SLACK_S: u32 = 2;
 
-/// What the coordinator writes to a room unit: five groups of registers it
+/// What the coordinator writes to a room unit: the groups of registers it
 /// keeps there, and the setpoint commands it passes on
 /// ([`super::commands`]). Each is one bit of [`Pending`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -77,17 +79,17 @@ pub enum Group {
     Clock,
     /// A setpoint command (§9.4), sent once rather than kept.
     Setpoint,
-    /// The schedule ahead (§8.6): `ahead_1_time`…`ahead_7_value`.
-    Ahead,
+    /// The zone's levels and week (§8.7), 0x0200–0x025B.
+    Week,
 }
 
 impl Group {
     /// Every group, in the order of their bits.
     pub const ALL: [Group; 6] =
-        [Group::Policy, Group::Appearance, Group::Floor, Group::Clock, Group::Setpoint, Group::Ahead];
+        [Group::Policy, Group::Appearance, Group::Floor, Group::Clock, Group::Setpoint, Group::Week];
 
     /// For logs: `policy`, `appearance`, `condensation floor`, `clock`,
-    /// `setpoint`, `schedule ahead`.
+    /// `setpoint`, `week`.
     pub const fn name(self) -> &'static str {
         match self {
             Group::Policy => "policy",
@@ -95,7 +97,7 @@ impl Group {
             Group::Floor => "condensation floor",
             Group::Clock => "clock",
             Group::Setpoint => "setpoint",
-            Group::Ahead => "schedule ahead",
+            Group::Week => "week",
         }
     }
 
@@ -119,8 +121,10 @@ pub struct Write {
     pub group: Group,
     /// Its first register.
     pub first: &'static Reg,
-    /// Its last register.
+    /// Its last register; the week's write goes on past it.
     pub last: &'static Reg,
+    /// How many words it writes.
+    count: u16,
     /// Its place in [`WRITES`].
     index: u8,
 }
@@ -145,12 +149,17 @@ impl Write {
             let Some(next) = next else { panic!("a write has no gaps") };
             addr = next;
         }
-        Write { group, first, last, index: 0 }
+        Write { group, first, last, count: last.last() - first.addr + 1, index: 0 }
+    }
+
+    /// The levels and the week, a block of their own.
+    const fn week() -> Write {
+        Write { group: Group::Week, first: &week::WEEK_NORMAL, last: &week::WEEK_NORMAL, count: week::LEN, index: 0 }
     }
 
     /// How many words it writes.
     pub const fn count(self) -> u16 {
-        self.last.last() - self.first.addr + 1
+        self.count
     }
 
     /// Whether a unit of `protocol_version` has these registers.
@@ -189,7 +198,7 @@ pub const WRITES: [Write; 7] = numbered([
     Write::new(Group::Appearance, &ru::LANGUAGE, &ru::ACCENT),
     Write::new(Group::Floor, &ru::CONDENSATION_FLOOR, &ru::CONDENSATION_FLOOR),
     Write::new(Group::Clock, &ru::LOCAL_TIME, &ru::LOCAL_TIME),
-    Write::new(Group::Ahead, &ru::AHEAD_1_TIME, &ru::AHEAD_7_VALUE),
+    Write::week(),
 ]);
 
 const fn numbered(mut writes: [Write; 7]) -> [Write; 7] {
@@ -203,8 +212,9 @@ const fn numbered(mut writes: [Write; 7]) -> [Write; 7] {
     writes
 }
 
-/// The most words one write sets.
+/// The most words one write sets: the week's.
 const MAX_WORDS: usize = max_words();
+const _: () = assert!(MAX_WORDS == PLAN_WORDS, "the week is the longest write");
 
 const fn max_words() -> usize {
     let mut max = 0;
@@ -282,9 +292,8 @@ pub struct Wanted {
     pub appearance: Option<Appearance>,
     /// What the condensation guard heats the zone to (§10.5).
     pub floor: Option<Floor>,
-    /// The zone's schedule ahead (§8.6), [`Ahead::NONE`] where none is
-    /// known.
-    pub ahead: Option<Ahead>,
+    /// The zone's levels and week (§8.7).
+    pub plan: Option<Plan>,
 }
 
 /// Why [`Wanted::set`] did not take a value.
@@ -292,8 +301,8 @@ pub struct Wanted {
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum SetError {
     /// Not a register the coordinator keeps on the unit by name. The clock
-    /// is set by [`RoomUnitPoller::set_wall`], the schedule ahead by
-    /// [`RoomUnitPoller::want_ahead`].
+    /// is set by [`RoomUnitPoller::set_wall`], the week by
+    /// [`RoomUnitPoller::want_plan`].
     NotKept,
     /// Not a value the register takes.
     Invalid,
@@ -352,11 +361,8 @@ impl Wanted {
     /// The value wanted in the room-unit register at `addr`, as the wire
     /// has it, where a group is kept: the inverse of [`Wanted::set`].
     pub fn word(&self, addr: u16) -> Option<u16> {
-        let Wanted { policy, appearance, floor, ahead } = *self;
+        let Wanted { policy, appearance, floor, .. } = *self;
         Some(match addr {
-            a if (ru::AHEAD_1_TIME.addr..=ru::AHEAD_7_VALUE.addr).contains(&a) => {
-                ahead?.words()[usize::from(a - ru::AHEAD_1_TIME.addr)]
-            }
             a if a == ru::SETPOINT_MIN.addr => policy?.min.0.cast_unsigned(),
             a if a == ru::SETPOINT_MAX.addr => policy?.max.0.cast_unsigned(),
             a if a == ru::OVERRIDE_DURATION.addr => policy?.override_duration_s,
@@ -489,7 +495,7 @@ pub(super) struct Writes {
 impl Writes {
     /// Nothing wanted, no clock.
     pub(super) const NONE: Writes = Writes {
-        wanted: Wanted { policy: None, appearance: None, floor: None, ahead: None },
+        wanted: Wanted { policy: None, appearance: None, floor: None, plan: None },
         wall: None,
         written_ms: [None; WRITES.len()],
         refused: [false; WRITES.len()],
@@ -521,6 +527,9 @@ impl Writes {
 
     /// The words `write` would write, if every one is wanted.
     fn words(&self, write: Write, wall: Option<Wall>) -> Option<[u16; MAX_WORDS]> {
+        if write.group == Group::Week {
+            return self.wanted.plan.map(|plan| plan.words());
+        }
         let mut out = [0; MAX_WORDS];
         for (slot, addr) in out.iter_mut().zip(write.first.addr..=write.last.last()) {
             *slot = self.word(addr, wall)?;
@@ -546,9 +555,9 @@ impl RoomUnitPoller {
         self.keep(Wanted { floor, ..self.writes.wanted });
     }
 
-    /// Keep `ahead` on the unit, and the rest as it is kept now.
-    pub fn want_ahead(&mut self, ahead: Option<Ahead>) {
-        self.keep(Wanted { ahead, ..self.writes.wanted });
+    /// Keep `plan` on the unit, and the rest as it is kept now.
+    pub fn want_plan(&mut self, plan: Option<Plan>) {
+        self.keep(Wanted { plan, ..self.writes.wanted });
     }
 
     /// What the condensation guard heats the zone to, by the room's
@@ -579,7 +588,7 @@ impl RoomUnitPoller {
                 Group::Policy => old.policy != wanted.policy,
                 Group::Appearance => old.appearance != wanted.appearance,
                 Group::Floor => old.floor != wanted.floor,
-                Group::Ahead => old.ahead != wanted.ahead,
+                Group::Week => old.plan != wanted.plan,
                 Group::Clock | Group::Setpoint => false,
             };
             if changed {
@@ -709,6 +718,9 @@ impl RoomUnitPoller {
             let unit = ru::LOCAL_TIME.bits_from_words(&self.image[index(ru::LOCAL_TIME.addr)..])?;
             return Some(unit == na::U32 || wall.seconds().abs_diff(unit) > CLOCK_SLACK_S);
         }
+        if write.group == Group::Week {
+            return Some(self.image[index(ru::WEEK_CHECK.addr)] != self.writes.wanted.plan?.check());
+        }
         let words = self.writes.words(write, None)?;
         let (at, n) = (index(write.first.addr), usize::from(write.count()));
         Some(self.image[at..at + n] != words[..n])
@@ -733,9 +745,10 @@ mod tests {
     /// 5 K over the dew point, in a zone that may go to 30 °C.
     const GUARD: Option<Guard> = Some(Guard::new(DeciCelsius(50), DeciCelsius(220), DeciCelsius(300)));
     const CLOCK: Write = WRITES[5];
+    const WEEK: Write = WRITES[6];
     const ENGLISH: Appearance =
         Appearance { language: Language::English, accent: Accent::Blue, ..Persistent::DEFAULT.appearance };
-    const ENGLISH_WANTED: Wanted = Wanted { policy: None, appearance: Some(ENGLISH), floor: None, ahead: None };
+    const ENGLISH_WANTED: Wanted = Wanted { policy: None, appearance: Some(ENGLISH), floor: None, plan: None };
     /// Noon, on some day.
     const NOON: u32 = 12 * 3_600_000;
     const DAY: u16 = 9_840;
@@ -785,7 +798,7 @@ mod tests {
             policy: Some(Policy::DEFAULT),
             appearance: Some(Persistent::DEFAULT.appearance),
             floor: Some(Floor::Off),
-            ahead: Some(Ahead::NONE),
+            plan: Some(Plan::FLAT),
         };
         for write in WRITES {
             assert!(w.words(write, Wall::new(DAY, 0)).is_some(), "{write}");
@@ -802,8 +815,8 @@ mod tests {
             _ if reg.since_minor > 0 => 1,
             _ => 180,
         };
-        // The clock and the schedule ahead follow the time, not a name.
-        for write in WRITES.into_iter().filter(|w| !matches!(w.group, Group::Clock | Group::Ahead)) {
+        // The clock follows the time and the week its zone, not a name.
+        for write in WRITES.into_iter().filter(|w| !matches!(w.group, Group::Clock | Group::Week)) {
             for addr in write.first.addr..=write.last.addr {
                 let reg = ru::BLOCK.at(addr).unwrap();
                 let mut w = Writes::NONE;
@@ -821,7 +834,7 @@ mod tests {
         w.set(&ru::SETPOINT_MAX, 240).unwrap();
         assert_eq!(w.policy, Some(Policy { max: DeciCelsius(240), ..Policy::DEFAULT }));
         assert_eq!(w.appearance, None, "only the group named");
-        assert_eq!(w.set(&ru::AHEAD_1_TIME, 0), Err(SetError::NotKept), "kept from the schedule");
+        assert_eq!(w.set(&week::WEEK_NORMAL, 200), Err(SetError::NotKept), "kept from the zone");
         w.set(&ru::ACCENT, Accent::Violet.raw()).unwrap();
         assert_eq!(w.appearance, Some(Appearance { accent: Accent::Violet, ..Persistent::DEFAULT.appearance }));
         w.set(&ru::CONDENSATION_FLOOR, na::I16.cast_unsigned()).unwrap();
@@ -955,7 +968,7 @@ mod tests {
             ..Policy::new(DeciCelsius(160), DeciCelsius(230), 7_200).unwrap()
         };
         let floor = Some(Floor::At(DeciCelsius(195)));
-        b.poller.want(Wanted { policy: Some(policy), appearance: Some(ENGLISH), floor, ahead: None }).unwrap();
+        b.poller.want(Wanted { policy: Some(policy), appearance: Some(ENGLISH), floor, plan: None }).unwrap();
         b.poller.set_wall(0, Wall::new(DAY, 0));
         b.run_until(2_500);
         assert_eq!(writes(&b, 0), [LIMITS, DURATION]);
@@ -997,6 +1010,32 @@ mod tests {
         assert_eq!(writes(&b, 5_600), [APPEARANCE], "asked again for something else");
     }
 
+    #[test]
+    fn the_week_goes_down_in_one_request_and_again_only_once_the_unit_lacks_it() {
+        let mut b = Bench::new(unit(), RoomUnit::advance);
+        b.poller.want_plan(Some(Plan::FLAT));
+        b.run_until(1_500);
+        assert_eq!(writes(&b, 0), [WEEK]);
+        assert_eq!(b.device.image().week_check, Plan::FLAT.check());
+        b.poller.want_plan(Some(Plan::FLAT));
+        b.run_until(65_500);
+        assert_eq!(writes(&b, 1_500), [], "held, by its check in each full read");
+        assert!(b.poller.pending(b.now).is_empty());
+
+        let mut words = Plan::FLAT.words();
+        words[91] = 0x0001;
+        let sunday_night = Plan::from_words(&words).unwrap();
+        b.poller.want_plan(Some(sunday_night));
+        assert!(b.poller.pending(b.now).contains(Group::Week));
+        b.run_until(67_500);
+        assert_eq!((writes(&b, 65_500), b.device.image().week_check), (std::vec![WEEK], sunday_night.check()));
+
+        b.restart(unit());
+        b.run_until(100_000);
+        assert_eq!((writes(&b, 67_500), b.device.image().week_check), (std::vec![WEEK], sunday_night.check()));
+        assert_eq!(b.poller.counters().exceptions, 0);
+    }
+
     /// A room unit whose firmware refuses `language` until it is updated:
     /// a new model, of a new `fw_version`, its uptime from 0 again.
     struct Updated {
@@ -1020,7 +1059,7 @@ mod tests {
     #[test]
     fn a_unit_that_restarts_on_new_firmware_is_asked_again_for_what_it_refused() {
         // The bench (15.12.2026): a unit updated from a release that lacked
-        // the schedule ahead never got it, as its refusal stood.
+        // the changes ahead never got them, as its refusal stood.
         let mut b =
             Bench::new(Updated { unit: unit(), refuses: true, booted_s: 0 }, |d, s| d.unit.advance(s - d.booted_s));
         b.poller.want(ENGLISH_WANTED).unwrap();
@@ -1253,7 +1292,7 @@ mod tests {
             (Group::Floor, pending_flags::CONDENSATION_FLOOR),
             (Group::Clock, pending_flags::CLOCK),
             (Group::Setpoint, pending_flags::SETPOINT),
-            (Group::Ahead, pending_flags::SCHEDULE_AHEAD),
+            (Group::Week, pending_flags::WEEK),
         ];
         assert_eq!(bits.map(|(g, _)| g), Group::ALL);
         for (group, bit) in bits {

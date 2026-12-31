@@ -310,7 +310,7 @@ impl View<'_> {
         let local = self.c.clock().local(self.now_ms, &self.c.config().house.time_zone());
         let utc = self.utc_ms();
         let remaining = unit.and_then(|u| hold::left(|addr| u.word(addr))).filter(|&s| s > 0);
-        let next = local.and_then(|l| baseline::ahead(zone, Some(l)).next(l));
+        let next = baseline::next_change(zone, local);
         Some(Shown {
             name: zone.name,
             normal: zone.normal,

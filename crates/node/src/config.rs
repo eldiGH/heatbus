@@ -987,7 +987,7 @@ impl Zone {
     /// are kept by [`crate::poll::RoomUnitPoller::want_floor`] and
     /// [`crate::poll::RoomUnitPoller::want_ahead`].
     pub const fn wanted(&self, house: &House) -> Wanted {
-        Wanted { policy: Some(self.policy), appearance: Some(house.appearance), floor: None, ahead: None }
+        Wanted { policy: Some(self.policy), appearance: Some(house.appearance), floor: None, plan: None }
     }
 }
 

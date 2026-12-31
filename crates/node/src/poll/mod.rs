@@ -195,7 +195,7 @@ impl Request {
                 writes::Group::Floor => "condensation floor write",
                 writes::Group::Clock => "clock write",
                 writes::Group::Setpoint => "setpoint write",
-                writes::Group::Ahead => "schedule ahead write",
+                writes::Group::Week => "week write",
             },
             Request::Command(c) => c.name(),
             Request::Own(w) => w.name(),

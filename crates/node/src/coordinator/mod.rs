@@ -58,7 +58,7 @@ use crate::network::nearby::Nearby;
 use crate::network::trial::Trial;
 use crate::network::{self, Network, Wifi};
 use heatbus_control::levels::{self, LEVELS, Others, WEEK_WORDS, Week};
-use heatbus_control::schedule::Ahead;
+use heatbus_control::plan::Plan;
 use heatbus_control::time::LocalTime;
 use heatbus_protocol::Exception;
 use heatbus_protocol::path::{MAX_PORT, Path};
@@ -1078,7 +1078,7 @@ impl Coordinator {
             }
         }
         let base = Base::of(zone, at.local);
-        unit.want_ahead(Some(baseline::ahead(zone, at.local)));
+        unit.want_plan(Some(baseline::plan(zone, at.local)));
         // A unit in safe mode takes no baseline and no hold, and the
         // baseline it shows is the firmware's default, set by nobody. The
         // mirror may still show it once the unit is back, so the keepers
@@ -1103,7 +1103,8 @@ impl Coordinator {
             // One begun at the wall, which knows no clock change ahead.
             if zone.hold != held
                 && let Some(hold) = zone.hold
-                && let Some(seconds) = hold.goes_back_in(&zone.policy, &baseline::ahead(zone, at.local), at, &time_zone)
+                && let next_s = baseline::next_change(zone, at.local).map(|(in_s, _)| in_s)
+                && let Some(seconds) = hold.goes_back_in(&zone.policy, next_s, at, &time_zone)
             {
                 hold::Keeper::ask(&mut zone.hold, unit, Some((hold.value, seconds)), at.now_ms, at.utc_s);
             }
@@ -1436,8 +1437,8 @@ impl Coordinator {
     /// §5.7) at `now_ms`, with `ports`: what changed here since the pollers
     /// last saw it, commands not yet passed on, what each child still has
     /// (its own included), and what each room unit, reachable, does not
-    /// hold yet: its glass's appearance (the house), its policy and the
-    /// schedule ahead (the zone), a setpoint command.
+    /// hold yet: its glass's appearance (the house), its policy and its
+    /// levels and week (the zone), a setpoint command.
     pub fn down_pending(&self, ports: &[Port], now_ms: u64) -> u16 {
         // Not one that waits for a unit in safe mode, perhaps an hour.
         let waits = |k: usize| {
@@ -1456,7 +1457,7 @@ impl Coordinator {
                     let bit =
                         |groups: &[Group], bit: u16| if groups.iter().any(|g| pending.contains(*g)) { bit } else { 0 };
                     bit(&[Group::Appearance], down_pending::HOUSE)
-                        | bit(&[Group::Policy, Group::Ahead], down_pending::ZONES)
+                        | bit(&[Group::Policy, Group::Week], down_pending::ZONES)
                         | bit(&[Group::Setpoint], down_pending::SETPOINT)
                         | if unit.own_pending() { down_pending::BOARD } else { 0 }
                 }
@@ -1507,9 +1508,9 @@ impl Coordinator {
                 }
             }
             let Some(k) = self.config.zone_on(i + 1) else {
-                // A unit no zone regulates on knows no schedule.
+                // A unit no zone regulates on has no week.
                 if let Some(unit) = port.room_unit_mut() {
-                    unit.want_ahead(Some(Ahead::NONE));
+                    unit.want_plan(Some(Plan::FLAT));
                     // Nor is a change made there any zone's: not later
                     // either, once the unit is given one.
                     if let Some(change) = unit.wall_change(now_ms) {
@@ -5177,12 +5178,18 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_unit_is_told_the_schedule_ahead_and_a_set_is_the_level_in_force() {
+    fn the_unit_is_told_the_week_and_a_set_is_the_level_in_force() {
+        use heatbus_control::plan::PLAN_WORDS;
+        use heatbus_registers::room_unit_week;
         let (mut c, mut b) = scheduled();
-        let ahead: Vec<u16> = (0..14).map(|i| b.poller.word(ru::AHEAD_1_TIME.addr + i).unwrap()).collect();
-        let mut expected = [0xFFFF, 0x8000].repeat(7);
-        expected[..4].copy_from_slice(&[1_440 + 750, 210, 1_440 + 780, 200]);
-        assert_eq!(ahead, expected, "12:30 21.0 °C, 13:00 back to 20.0 °C");
+        let held = |b: &Bench<RoomUnit>| {
+            let mut words = [0; PLAN_WORDS];
+            b.device.read(room_unit_week::BASE, &mut words).unwrap();
+            Plan::from_words(&words).unwrap()
+        };
+        let zone = &c.config().zones[0];
+        assert_eq!(held(&b), Plan::new(zone.levels(), zone.week));
+        assert!(!b.poller.pending(4_000).contains(Group::Week), "and shown to hold it");
         assert_eq!(setpoint(&b), (200, 200, 0));
 
         with_port(&mut b, |ports| {
@@ -5201,8 +5208,7 @@ pub(crate) mod tests {
         assert_eq!((noted.by, noted.at_utc_s), (By::Bus, c.utc_s(4_000)), "noted, with its time");
         with_port(&mut b, |ports| c.advance(6_000, ports));
         b.run_until(8_000);
-        let back = (b.poller.word(ru::AHEAD_2_TIME.addr), b.poller.word(ru::AHEAD_2_VALUE.addr));
-        assert_eq!(back, (Some(1_440 + 780), Some(225)), "13:00 back to Normal's new 22.5 °C");
+        assert_eq!(held(&b).words()[..2], [225, 210], "with Normal's new 22.5 °C");
 
         // A room with no unit has no temperature to change.
         with_port(&mut b, |ports| {

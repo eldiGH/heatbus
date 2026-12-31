@@ -345,7 +345,7 @@ bits = [
   { name = "condensation_floor", bit = 2, doc = "The condensation guard's floor." },
   { name = "clock", bit = 3, doc = "The local date and time." },
   { name = "setpoint", bit = 4, doc = "A setpoint command (§9.4), sent once rather than kept." },
-  { name = "schedule_ahead", bit = 5, doc = "The schedule ahead (§8.6)." },
+  { name = "week", bit = 5, doc = "The zone's levels and week (§8.7)." },
 ]
 
 [[bitfield]]
@@ -354,7 +354,7 @@ doc = "What a coordinator still has on its way down the tree (§4.5, §5.7 0x000
 provisional = true
 bits = [
   { name = "house", bit = 0, doc = "The house's settings, and the appearance they give the units' glass." },
-  { name = "zones", bit = 1, doc = "A zone's configuration (settings, name, levels, week, unit), and the policy and schedule ahead it gives its unit." },
+  { name = "zones", bit = 1, doc = "A zone's configuration (settings, name, levels, week, unit), and the policy, levels and week it gives its unit." },
   { name = "setpoint", bit = 2, doc = "A setpoint command (§9.4)." },
   { name = "board", bit = 3, doc = "A setting of one board's own (`board_path`)." },
 ]
@@ -669,7 +669,7 @@ access = "rw"
 unit = "s"
 nvm = true
 default = 0
-doc = "What a change confirmed at the room unit does (§8.7, §9.5, §12.3): 0, the default, it stays, and the hold button may give it an end; otherwise it goes back after this long, or at the week's next change (`ahead_1_time`) where that is sooner, and the wall can end it but not choose another end. A write of `setpoint_override` alone follows it."
+doc = "What a change confirmed at the room unit does (§8.7, §9.5, §12.3): 0, the default, it stays, and the hold button may give it an end; otherwise it goes back after this long, or at the week's next change where that is sooner, and the wall can end it but not choose another end. A write of `setpoint_override` alone follows it."
 
 [[block.register]]
 addr = 0x000D
@@ -1156,183 +1156,135 @@ doc = "Hot block: alias of `hold_remaining`, so the end of a hold of days is kno
 
 [[block.range]]
 first = 0x0061
-last = 0x006F
-name = "schedule_ahead"
-doc = "The schedule ahead (§8.6), which the coordinator writes so the glass can show the next change and the setpoint when a hold ends: the next changes of the zone's base within 24 h, at most 7, in time order, each its local minute of the week and the value it changes to, clamped to the zone's limits. The coordinator writes all 14 registers in one request whenever the list changes: a change passing, one entering the 24 h, a new week, level or limit. An empty list (every entry 0xFFFF, 0x8000) says no change is known: a zone without one in 24 h, or no valid time. An entry counts only with both its registers set; one more than 24 h ahead of the unit's clock has passed. A full list says nothing past its last entry. Not stored, not counted by `change_counter`; a reboot empties it. 0x006F spare."
+last = 0x006E
+name = "retired"
+doc = "Free. The schedule ahead stood here until 31.12.2026, the next changes of the zone's base within a day: the unit has the whole week now (0x0200)."
 
 [[block.register]]
-addr = 0x0061
-name = "ahead_1_time"
+addr = 0x006F
+name = "week_check"
 type = "u16"
-access = "rw"
-range = [0, 10079]
-na = 0xFFFF
+access = "r"
 since_minor = 1
 provisional = true
-doc = "Change 1 of the schedule ahead: its local minute of the week, Monday 00:00 = 0."
-
-[[block.register]]
-addr = 0x0062
-name = "ahead_1_value"
-type = "i16"
-access = "rw"
-unit = "°C"
-decimals = 1
-range = [50, 300]
-na = 0x8000
-since_minor = 1
-provisional = true
-doc = "Change 1 of the schedule ahead: the base from that minute."
-
-[[block.register]]
-addr = 0x0063
-name = "ahead_2_time"
-type = "u16"
-access = "rw"
-range = [0, 10079]
-na = 0xFFFF
-since_minor = 1
-provisional = true
-doc = "Change 2 of the schedule ahead: its local minute of the week, Monday 00:00 = 0."
-
-[[block.register]]
-addr = 0x0064
-name = "ahead_2_value"
-type = "i16"
-access = "rw"
-unit = "°C"
-decimals = 1
-range = [50, 300]
-na = 0x8000
-since_minor = 1
-provisional = true
-doc = "Change 2 of the schedule ahead: the base from that minute."
-
-[[block.register]]
-addr = 0x0065
-name = "ahead_3_time"
-type = "u16"
-access = "rw"
-range = [0, 10079]
-na = 0xFFFF
-since_minor = 1
-provisional = true
-doc = "Change 3 of the schedule ahead: its local minute of the week, Monday 00:00 = 0."
-
-[[block.register]]
-addr = 0x0066
-name = "ahead_3_value"
-type = "i16"
-access = "rw"
-unit = "°C"
-decimals = 1
-range = [50, 300]
-na = 0x8000
-since_minor = 1
-provisional = true
-doc = "Change 3 of the schedule ahead: the base from that minute."
-
-[[block.register]]
-addr = 0x0067
-name = "ahead_4_time"
-type = "u16"
-access = "rw"
-range = [0, 10079]
-na = 0xFFFF
-since_minor = 1
-provisional = true
-doc = "Change 4 of the schedule ahead: its local minute of the week, Monday 00:00 = 0."
-
-[[block.register]]
-addr = 0x0068
-name = "ahead_4_value"
-type = "i16"
-access = "rw"
-unit = "°C"
-decimals = 1
-range = [50, 300]
-na = 0x8000
-since_minor = 1
-provisional = true
-doc = "Change 4 of the schedule ahead: the base from that minute."
-
-[[block.register]]
-addr = 0x0069
-name = "ahead_5_time"
-type = "u16"
-access = "rw"
-range = [0, 10079]
-na = 0xFFFF
-since_minor = 1
-provisional = true
-doc = "Change 5 of the schedule ahead: its local minute of the week, Monday 00:00 = 0."
-
-[[block.register]]
-addr = 0x006A
-name = "ahead_5_value"
-type = "i16"
-access = "rw"
-unit = "°C"
-decimals = 1
-range = [50, 300]
-na = 0x8000
-since_minor = 1
-provisional = true
-doc = "Change 5 of the schedule ahead: the base from that minute."
-
-[[block.register]]
-addr = 0x006B
-name = "ahead_6_time"
-type = "u16"
-access = "rw"
-range = [0, 10079]
-na = 0xFFFF
-since_minor = 1
-provisional = true
-doc = "Change 6 of the schedule ahead: its local minute of the week, Monday 00:00 = 0."
-
-[[block.register]]
-addr = 0x006C
-name = "ahead_6_value"
-type = "i16"
-access = "rw"
-unit = "°C"
-decimals = 1
-range = [50, 300]
-na = 0x8000
-since_minor = 1
-provisional = true
-doc = "Change 6 of the schedule ahead: the base from that minute."
-
-[[block.register]]
-addr = 0x006D
-name = "ahead_7_time"
-type = "u16"
-access = "rw"
-range = [0, 10079]
-na = 0xFFFF
-since_minor = 1
-provisional = true
-doc = "Change 7 of the schedule ahead: its local minute of the week, Monday 00:00 = 0."
-
-[[block.register]]
-addr = 0x006E
-name = "ahead_7_value"
-type = "i16"
-access = "rw"
-unit = "°C"
-decimals = 1
-range = [50, 300]
-na = 0x8000
-since_minor = 1
-provisional = true
-doc = "Change 7 of the schedule ahead: the base from that minute."
+doc = "Which levels and week the unit holds (0x0200): the CRC-16 of Modbus over those 92 registers as they travel, the high byte of each first, or 1 where that is 0. 0 while it holds none, as after a restart. The coordinator writes them where this differs from what it wants there."
 
 [[block.range]]
 first = 0x0070
 last = 0x0077
 name = "hot"
 doc = "Short block for 1 Hz polling (§5.4): read these 8 registers every second, the whole block when `change_counter` moves or every 30 s. A unit from before the last two answers 0 there."
+
+# ---------------------------------------------------------------- a room unit's week
+
+[[block]]
+name = "room_unit_week"
+title = "Room unit's levels and week"
+doc = "The levels and the week of the unit's zone (§8.7), beside its device block: a copy the coordinator writes, so that the glass can say what comes next and what follows a hold of days. All 92 registers are written in one request, or it gets exception 02; a level or a half hour that is none gets 03, and nothing changes. The unit reads them only while the coordinator is heard and its clock is set, and clamps the levels to the zone's limits. The level in force has the temperature of `setpoint_baseline`, the newer where the ring has just turned. Not stored, not counted by `change_counter`; `week_check` tells which it holds. A proposal (31.12.2026)."
+base = 0x0200
+len = 0x005C
+
+[[block.register]]
+addr = 0x0200
+name = "week_normal"
+type = "i16"
+access = "rw"
+unit = "°C"
+decimals = 1
+range = [50, 300]
+since_minor = 1
+provisional = true
+doc = "The temperature of Normal, the zone's first level. 0 while the unit holds no week."
+
+[[block.register]]
+addr = 0x0201
+name = "week_level_1"
+type = "i16"
+access = "rw"
+unit = "°C"
+decimals = 1
+range = [0, 300]
+since_minor = 1
+provisional = true
+doc = "The temperature of the zone's level 1, 5.0–30.0 °C, or 0 where it is not in use."
+
+[[block.register]]
+addr = 0x0202
+name = "week_level_2"
+type = "i16"
+access = "rw"
+unit = "°C"
+decimals = 1
+range = [0, 300]
+since_minor = 1
+provisional = true
+doc = "The temperature of the zone's level 2, 5.0–30.0 °C, or 0 where it is not in use."
+
+[[block.register]]
+addr = 0x0203
+name = "week_level_3"
+type = "i16"
+access = "rw"
+unit = "°C"
+decimals = 1
+range = [0, 300]
+since_minor = 1
+provisional = true
+doc = "The temperature of the zone's level 3, 5.0–30.0 °C, or 0 where it is not in use."
+
+[[block.register]]
+addr = 0x0204
+name = "week_level_4"
+type = "i16"
+access = "rw"
+unit = "°C"
+decimals = 1
+range = [0, 300]
+since_minor = 1
+provisional = true
+doc = "The temperature of the zone's level 4, 5.0–30.0 °C, or 0 where it is not in use."
+
+[[block.register]]
+addr = 0x0205
+name = "week_level_5"
+type = "i16"
+access = "rw"
+unit = "°C"
+decimals = 1
+range = [0, 300]
+since_minor = 1
+provisional = true
+doc = "The temperature of the zone's level 5, 5.0–30.0 °C, or 0 where it is not in use."
+
+[[block.register]]
+addr = 0x0206
+name = "week_level_6"
+type = "i16"
+access = "rw"
+unit = "°C"
+decimals = 1
+range = [0, 300]
+since_minor = 1
+provisional = true
+doc = "The temperature of the zone's level 6, 5.0–30.0 °C, or 0 where it is not in use."
+
+[[block.register]]
+addr = 0x0207
+name = "week_level_7"
+type = "i16"
+access = "rw"
+unit = "°C"
+decimals = 1
+range = [0, 300]
+since_minor = 1
+provisional = true
+doc = "The temperature of the zone's level 7, 5.0–30.0 °C, or 0 where it is not in use."
+
+[[block.range]]
+first = 0x0208
+last = 0x025B
+name = "week"
+doc = "The week: 336 half hours, Monday 00:00–00:30 first, four a register, the earliest in the most significant four bits, each the number of the level that applies in it, 0 for Normal to 7, as on the coordinator (0x0207–0x025A there)."
 
 # ---------------------------------------------------------------- coordinator
 
