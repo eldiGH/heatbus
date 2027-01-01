@@ -197,6 +197,7 @@ mod tests {
             date: Some(9_840),
             appearance: Persistent::DEFAULT.appearance,
             link_lost: false,
+            coming: None,
             floor: None,
             min: DeciCelsius(50),
             max: DeciCelsius(300),

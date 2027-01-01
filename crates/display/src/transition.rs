@@ -298,7 +298,7 @@ mod tests {
     use crate::motion::Pose;
     use crate::screen::scene;
     use heatbus_node::room_unit::ends::Span;
-    use heatbus_node::room_unit::interaction::HoldButton;
+    use heatbus_node::room_unit::interaction::{HoldButton, Notice};
     use heatbus_protocol::units::{CentiCelsius, DeciCelsius};
 
     fn view(screen: Screen) -> View {
@@ -316,6 +316,7 @@ mod tests {
             date: Some(9_840),
             appearance: Persistent::DEFAULT.appearance,
             link_lost: false,
+            coming: None,
             floor: None,
             min: DeciCelsius(50),
             max: DeciCelsius(300),
@@ -390,6 +391,9 @@ mod tests {
         assert_eq!(Kind::between(&timer(None), &timer(Some(Span::End))), None);
         assert_eq!(Kind::between(&view(Screen::Off), &page(Page::Home)), None, "waking is the brightness");
         assert_eq!(Kind::between(&adjust(210), &view(Screen::Off)), None);
+        let notice = |what| view(Screen::Notice(what));
+        assert_eq!(Kind::between(&page(Page::Home), &notice(Notice::Updating)), Some(Kind::Fade));
+        assert_eq!(Kind::between(&notice(Notice::Starting), &page(Page::Home)), Some(Kind::Fade));
     }
 
     #[test]

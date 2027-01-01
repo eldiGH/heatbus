@@ -70,6 +70,10 @@
 //!   what follows, as on home. TIMER's end button, `ZAKOŃCZ` (end) in an
 //!   outline, ends the hold.
 //!
+//! - **A notice,** around a restart: the ring's track and a word or two in
+//!   the middle, nothing that moves. "AKTUALIZACJA" over "RESTART" before a
+//!   new firmware starts, "RESTART" before any other restart,
+//!   "URUCHAMIANIE" (starting) until the start has settled.
 //! - **IDLE:** nothing.
 //!
 //! The words are Polish, from [`crate::words`], and so is the decimal
@@ -91,8 +95,9 @@ use heatbus_control::setpoint::Limit;
 use heatbus_control::time;
 use heatbus_node::room_unit::ends::Span;
 use heatbus_node::room_unit::gesture;
-use heatbus_node::room_unit::interaction::{self, HoldButton, Interaction, Page, Pages, Screen};
+use heatbus_node::room_unit::interaction::{self, HoldButton, Interaction, Notice, Page, Pages, Screen};
 use heatbus_node::room_unit::{Appearance, RoomUnit};
+use heatbus_node::update::Coming;
 use heatbus_protocol::units::{CentiCelsius, DeciCelsius};
 use heatbus_registers::enums::ClockShow;
 use heatbus_registers::na;
@@ -182,6 +187,13 @@ const WARNING: Style = Style { height: 24, weight: 10, ink: Ink::ACCENT };
 const WARNING_SIGN: &str = "⚠";
 /// Between the sign and the clock, in pixels.
 const WARNING_GAP_PX: i32 = 8;
+/// A notice's word, a little above the middle where another follows, and
+/// that one under it; how far either is from the middle, and the widest they
+/// may be, in pixels.
+const NOTICE: Style = Style { height: 44, weight: 9, ink: Ink::ACCENT };
+const NOTICE_THEN: Style = Style { height: 28, weight: 10, ink: Ink::white(5) };
+const NOTICE_APART_PX: i32 = 26;
+const NOTICE_MAX_PX: i32 = 350;
 /// The widest a hold's end lines may be, where the ring closes in.
 const HOLD_LINE_MAX_PX: i32 = 260;
 /// From an end's line to the line of what follows then, in pixels.
@@ -354,6 +366,9 @@ pub struct View {
     pub appearance: Appearance,
     /// The coordinator has been silent too long (`RoomUnit::link_lost`).
     pub link_lost: bool,
+    /// A new firmware on its way here (`Receiver::coming`); the platform
+    /// fills it in, as the unit's model knows nothing of it.
+    pub coming: Option<Coming>,
     /// The lowest temperature the coordinator's condensation guard lets the
     /// zone reach (`RoomUnit::condensation_floor`, §10.5), where it lies
     /// above the policy's minimum, so that a setpoint can be below it;
@@ -417,6 +432,7 @@ impl View {
             date: unit.local_date(),
             appearance: unit.appearance(),
             link_lost,
+            coming: None,
             floor: unit.condensation_floor().filter(|&f| f > DeciCelsius(img.setpoint_min) && !link_lost),
             min,
             max,
@@ -485,15 +501,20 @@ pub fn draw(frame: &mut Frame, view: &View) {
 /// [`Motion`]: crate::motion::Motion
 pub fn scene(view: &View, pose: &Pose) -> Scene {
     let mut s = Scene::new();
-    if view.screen == Screen::Off {
-        return s;
+    let words = words::of(view.appearance.language);
+    match view.screen {
+        Screen::Off => return s,
+        Screen::Notice(what) => {
+            notice(&mut s, what, words);
+            return s;
+        }
+        _ => {}
     }
     let moving = moving(view);
     let ring = pose.ring.or(moving.ring);
-    let words = words::of(view.appearance.language);
     top_line(&mut s, view, words);
     match view.screen {
-        Screen::Off => {}
+        Screen::Off | Screen::Notice(_) => {}
         Screen::Display { page: Page::Home } => home(&mut s, view, ring, words),
         Screen::Display { page: Page::Level(_) } => level_page(&mut s, view, ring, words),
         Screen::Display { page } => reading(&mut s, view, page, ring, words),
@@ -516,7 +537,22 @@ pub fn scene(view: &View, pose: &Pose) -> Scene {
     s
 }
 
-/// The top of every lit screen: the time, where `clock_show` shows it and
+/// A notice: the ring's track, and its words in the middle.
+fn notice(s: &mut Scene, what: Notice, words: &Words) {
+    let (first, then) = match what {
+        Notice::Updating => (words.update, Some(words.restart)),
+        Notice::Restarting => (words.restart, None),
+        Notice::Starting => (words.starting, None),
+    };
+    ring_track(s);
+    let apart = if then.is_some() { NOTICE_APART_PX } else { 0 };
+    s.text(first, middle(MIDDLE_PX - apart), &font::fitted(first, &NOTICE, NOTICE_MAX_PX * SUB));
+    if let Some(then) = then {
+        s.text(then, middle(MIDDLE_PX + apart), &NOTICE_THEN);
+    }
+}
+
+/// The top of every lit screen but a notice: the time, where `clock_show` shows it and
 /// the coordinator has set it; and while the coordinator is silent, a
 /// warning sign before it, the two centred together.
 fn top_line(s: &mut Scene, view: &View, words: &Words) {
@@ -576,7 +612,7 @@ pub(crate) fn moving(view: &View) -> Moving {
     let words = words::of(view.appearance.language);
     let mut text = Text::new();
     let (kind, order, style, centre, ring) = match view.screen {
-        Screen::Off => return Moving { figure: None, ring: None },
+        Screen::Off | Screen::Notice(_) => return Moving { figure: None, ring: None },
         Screen::Display { page: Page::Home } => {
             let room = view.temp_air.map(|t| i32::from(t.to_deci().0));
             match room {
@@ -667,7 +703,7 @@ fn figure(s: &mut Scene, f: &Figure, pose: &Pose) {
 }
 
 /// DISPLAY's home page, but for the room's temperature (the figure): the
-/// date, or that the coordinator is silent; the room's dot on the ring and
+/// date, or that the coordinator is silent, or that a new firmware comes; the room's dot on the ring and
 /// the setpoint's, at `ring`, over it; the setpoint, and a hold's end. A
 /// setpoint below the condensation guard's floor is dimmed and struck
 /// through, with the floor after it behind a drop, and marked on the ring;
@@ -678,6 +714,11 @@ fn home(s: &mut Scene, view: &View, ring: Option<i32>, words: &Words) {
     if view.link_lost {
         let style = font::fitted(words.link_lost, &WARNING, DATE_MAX_PX * SUB);
         s.text(words.link_lost, middle(DATE_Y), &style);
+    } else if let Some(coming) = view.coming {
+        text.coming(coming, words);
+        let style = font::fitted(text.as_str(), &DATE, DATE_MAX_PX * SUB);
+        s.text(text.as_str(), middle(DATE_Y), &style);
+        text.clear();
     } else if a.clock_show == ClockShow::DateAndTime
         && view.clock_min.is_some()
         && let Some(date) = view.date
@@ -1095,7 +1136,7 @@ mod tests {
     use heatbus_control::plan::{LevelSet, Plan};
     use heatbus_node::room_unit::Persistent;
     use heatbus_protocol::slave::RegisterBank;
-    use heatbus_registers::enums::Accent;
+    use heatbus_registers::enums::{Accent, Language};
     use heatbus_registers::room_unit as ru;
 
     /// A unit as at boot.
@@ -1285,7 +1326,7 @@ mod tests {
 
     #[test]
     fn a_holds_end_fits_with_its_clock_under_the_target() {
-        use heatbus_registers::enums::{Language, TimeFormat};
+        use heatbus_registers::enums::TimeFormat;
         let held = View {
             setpoint: DeciCelsius(230),
             held: true,
@@ -1464,7 +1505,7 @@ mod tests {
             draw(&mut f, &v);
             f
         };
-        for language in [heatbus_registers::enums::Language::Polish, heatbus_registers::enums::Language::English] {
+        for language in [Language::Polish, Language::English] {
             for hold in [false, true] {
                 let without = adjust(language, None, hold);
                 for limit in [Limit::Min, Limit::Max] {
@@ -1579,10 +1620,51 @@ mod tests {
     }
 
     #[test]
+    fn an_update_stands_where_homes_date_goes() {
+        let home = view(Screen::Display { page: Page::Home });
+        let says = |coming, line: &str| {
+            let drawn = |s: &mut Scene| s.text(line, middle(DATE_Y), &font::fitted(line, &DATE, DATE_MAX_PX * SUB));
+            let rows = || 86..120;
+            assert_eq!(rows_of(Some(&View { coming, ..home }), None, rows()), rows_of(None, Some(&drawn), rows()));
+        };
+        says(Some(Coming::Receiving(45)), "AKTUALIZACJA 45%");
+        says(Some(Coming::Ready), "AKTUALIZACJA GOTOWA");
+        let lost = View { link_lost: true, ..home };
+        let both = View { coming: Some(Coming::Receiving(45)), ..lost };
+        assert_eq!(scene(&both, &Pose::STILL), scene(&lost, &Pose::STILL), "a silent coordinator sends nothing");
+        for screen in screens().into_iter().filter(|s| *s != home.screen) {
+            let v = view(screen);
+            let coming = View { coming: Some(Coming::Ready), ..v };
+            assert_eq!(scene(&coming, &Pose::STILL), scene(&v, &Pose::STILL), "{screen:?}: home alone says it");
+        }
+    }
+
+    #[test]
+    fn a_notice_stands_clear_of_the_ring_and_shows_nothing_that_changes() {
+        for language in [Language::Polish, Language::English] {
+            for what in [Notice::Updating, Notice::Restarting, Notice::Starting] {
+                let mut v = view(Screen::Notice(what));
+                v.appearance.language = language;
+                let drawn = scene(&v, &Pose::STILL);
+                let other = View { clock_min: None, date: None, temp_air: None, link_lost: true, floor: None, ..v };
+                assert_eq!(scene(&other, &Pose::STILL), drawn, "{what:?}");
+                let mut f = Frame::new();
+                drawn.render(&mut f);
+                let row = |x: &u16| (200..266).any(|y| f.get(*x, y) != 0);
+                let word: Vec<u16> = (40..SIZE - 40).filter(row).collect();
+                let (left, right) = (i32::from(word[0]), i32::from(word[word.len() - 1]));
+                assert!(right - left <= NOTICE_MAX_PX + 2, "{what:?}: {left}..{right}");
+                assert!((left.midpoint(right) - MIDDLE_PX).abs() <= 2, "centred: {left}..{right}");
+            }
+        }
+    }
+
+    #[test]
     fn a_silent_coordinator_redraws_only_the_top() {
         let home = view(Screen::Display { page: Page::Home });
         let lost = View { link_lost: true, ..home };
-        for (from, to) in [(home, lost), (lost, home)] {
+        let coming = |at| View { coming: Some(Coming::Receiving(at)), ..home };
+        for (from, to) in [(home, lost), (lost, home), (home, coming(1)), (coming(1), coming(2))] {
             let changes = scene(&to, &Pose::STILL).changes(&scene(&from, &Pose::STILL));
             assert!(!changes.is_empty());
             for r in changes.rects() {
@@ -1595,7 +1677,7 @@ mod tests {
     fn english_screens_draw() {
         for screen in screens() {
             let mut v = view(screen);
-            v.appearance.language = heatbus_registers::enums::Language::English;
+            v.appearance.language = Language::English;
             v.appearance.time_format = heatbus_registers::enums::TimeFormat::H12;
             let mut f = Frame::new();
             draw(&mut f, &v);
@@ -1625,6 +1707,7 @@ mod tests {
             date: Some(9_840),
             appearance: Persistent::DEFAULT.appearance,
             link_lost: false,
+            coming: None,
             floor: None,
             min: DeciCelsius(50),
             max: DeciCelsius(300),

@@ -38,6 +38,13 @@
 //! A long press ends an active hold, in every state but IDLE and LEVEL,
 //! where it only drops the candidate.
 //!
+//! Around a restart the glass takes no input (owner, 01.01.2027). A unit
+//! starts dark ([`Interaction::starting`]), or, where the glass was lit
+//! before the restart, with a notice; an input then only brings that notice
+//! up, until [`Interaction::settled`] leads to home ([`super::settling`]).
+//! Before a restart a lit glass says so for [`NOTICE_MS`] and goes dark
+//! ([`Interaction::leave`]); a dark one stays dark.
+//!
 //! Contract: time is milliseconds of uptime and never goes back. The
 //! platform turns what it senses into [`Input`]s and passes each to
 //! [`Interaction::input`]. It calls [`Interaction::tick`] once
@@ -289,12 +296,41 @@ impl Page {
     }
 }
 
+/// Why the glass takes no input for a moment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum Notice {
+    /// The unit restarts into a new firmware.
+    Updating,
+    /// It restarts because it was told to.
+    Restarting,
+    /// It has just started.
+    Starting,
+}
+
+/// How long the glass says that the unit restarts, with the fade to it,
+/// before it goes dark.
+pub const NOTICE_MS: u64 = 1_400;
+
+/// Whether the glass takes input.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+enum Gate {
+    Open,
+    /// The start has not settled yet.
+    Starting,
+    /// A restart is coming.
+    Leaving,
+}
+
 /// What the screen shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum Screen {
     /// IDLE: dark.
     Off,
+    /// A few words in place of everything else.
+    Notice(Notice),
     /// DISPLAY.
     Display {
         /// The page shown.
@@ -349,6 +385,7 @@ pub struct Interaction {
     opened_at: DeciCelsius,
     /// A finger is on the glass.
     touched: bool,
+    gate: Gate,
 }
 
 impl Default for Interaction {
@@ -358,9 +395,63 @@ impl Default for Interaction {
 }
 
 impl Interaction {
-    /// Dark, as after boot.
+    /// Dark, and taking input.
     pub const fn new() -> Self {
-        Interaction { screen: Screen::Off, deadline_ms: 0, opened_at: DeciCelsius(0), touched: false }
+        Interaction { screen: Screen::Off, deadline_ms: 0, opened_at: DeciCelsius(0), touched: false, gate: Gate::Open }
+    }
+
+    /// As a unit starts that waits for [`Interaction::settled`]: dark, or
+    /// saying so where the glass was `lit` before the restart.
+    pub const fn starting(lit: bool) -> Self {
+        let screen = if lit { Screen::Notice(Notice::Starting) } else { Screen::Off };
+        Interaction { screen, gate: Gate::Starting, ..Interaction::new() }
+    }
+
+    /// Whether the start has not settled yet.
+    pub const fn starts(&self) -> bool {
+        matches!(self.gate, Gate::Starting)
+    }
+
+    /// The start has settled: the glass takes input from `now_ms`, and shows
+    /// home where it is lit.
+    pub const fn settled(&mut self, now_ms: u64) {
+        self.open(now_ms);
+    }
+
+    /// The unit is about to restart, for `why`: a lit glass says so for
+    /// [`NOTICE_MS`] and goes dark, what was turned to and not applied yet
+    /// applied first, as its timeout would. Nothing is taken from now on.
+    pub fn leave(&mut self, why: Notice, now_ms: u64, unit: &mut RoomUnit) {
+        if self.gate == Gate::Leaving {
+            return;
+        }
+        self.touched = false;
+        if let Screen::Adjust { .. } | Screen::Level { .. } | Screen::Duration { .. } | Screen::Timer { .. } =
+            self.screen
+        {
+            self.deadline_ms = now_ms;
+            self.tick(now_ms, unit);
+        }
+        self.gate = Gate::Leaving;
+        if self.screen != Screen::Off {
+            self.screen = Screen::Notice(why);
+            self.deadline_ms = now_ms + NOTICE_MS;
+        }
+    }
+
+    /// No restart after all: the glass takes input again from `now_ms`.
+    pub const fn stay(&mut self, now_ms: u64) {
+        if matches!(self.gate, Gate::Leaving) {
+            self.open(now_ms);
+        }
+    }
+
+    /// Takes input from `now_ms`, home in a notice's place.
+    const fn open(&mut self, now_ms: u64) {
+        self.gate = Gate::Open;
+        if matches!(self.screen, Screen::Notice(_)) {
+            self.show(HOME, now_ms);
+        }
     }
 
     /// What the screen shows now.
@@ -373,8 +464,9 @@ impl Interaction {
     /// DURATION or TIMER open ([`Interaction::touched`]).
     pub const fn deadline_ms(&self) -> Option<u64> {
         match self.screen {
-            Screen::Off => None,
-            Screen::Display { .. } => Some(self.deadline_ms),
+            // The start's notice stands until it has settled.
+            Screen::Off | Screen::Notice(Notice::Starting) => None,
+            Screen::Display { .. } | Screen::Notice(_) => Some(self.deadline_ms),
             Screen::Adjust { .. } | Screen::Level { .. } | Screen::Duration { .. } | Screen::Timer { .. } => {
                 if self.touched { None } else { Some(self.deadline_ms) }
             }
@@ -405,7 +497,7 @@ impl Interaction {
             && deadline <= now_ms
         {
             match self.screen {
-                Screen::Off | Screen::Display { .. } => self.screen = Screen::Off,
+                Screen::Off | Screen::Display { .. } | Screen::Notice(_) => self.screen = Screen::Off,
                 Screen::Adjust { candidate, .. } => {
                     if candidate != self.opened_at && candidate != unit.setpoint().effective() {
                         confirm(unit, candidate);
@@ -443,7 +535,7 @@ impl Interaction {
         }
         self.tick(now_ms, unit);
         self.touched = down;
-        if !down && !matches!(self.screen, Screen::Off | Screen::Display { .. }) {
+        if !down && !matches!(self.screen, Screen::Off | Screen::Display { .. } | Screen::Notice(_)) {
             self.show(self.screen, now_ms);
         }
     }
@@ -451,16 +543,28 @@ impl Interaction {
     /// Handles `input`, made at `now_ms`.
     pub fn input(&mut self, input: Input, now_ms: u64, unit: &mut RoomUnit) {
         self.tick(now_ms, unit);
+        match self.gate {
+            Gate::Open => {}
+            Gate::Starting => {
+                self.screen = Screen::Notice(Notice::Starting);
+                return;
+            }
+            Gate::Leaving => return,
+        }
         let policy = unit.setpoint().policy();
         let button = match self.screen {
             Screen::Adjust { candidate, .. } => hold_button(unit, candidate) != HoldButton::Absent,
             Screen::Timer { .. } => true,
-            Screen::Off | Screen::Display { .. } | Screen::Level { .. } | Screen::Duration { .. } => false,
+            Screen::Off
+            | Screen::Notice(_)
+            | Screen::Display { .. }
+            | Screen::Level { .. }
+            | Screen::Duration { .. } => false,
         };
         let input = if input == Input::Button && !button { Input::Press } else { input };
         #[expect(clippy::match_same_arms, reason = "the arms between them come first")]
         let next = match (self.screen, input) {
-            (_, Input::Rotate(0)) => return,
+            (_, Input::Rotate(0)) | (Screen::Notice(_), _) => return,
             (Screen::Display { page: Page::Level(level) }, Input::Rotate(detents)) if !goes_back(unit) => {
                 self.opened_at = unit.level_value(level);
                 let (candidate, limit) = turned(self.opened_at, detents - detents.signum(), policy);
@@ -544,7 +648,7 @@ impl Interaction {
     /// Shows `screen` from `from_ms`, with its timeout.
     const fn show(&mut self, screen: Screen, from_ms: u64) {
         let timeout = match screen {
-            Screen::Off | Screen::Display { .. } => DISPLAY_TIMEOUT_MS,
+            Screen::Off | Screen::Notice(_) | Screen::Display { .. } => DISPLAY_TIMEOUT_MS,
             Screen::Adjust { .. } | Screen::Level { .. } | Screen::Duration { .. } | Screen::Timer { .. } => {
                 EDIT_TIMEOUT_MS
             }
@@ -634,7 +738,7 @@ pub fn hold_shown_s(screen: Screen, unit: &RoomUnit) -> Option<u32> {
         Screen::Adjust { candidate, .. } if candidate == unit.setpoint().baseline() => None,
         Screen::Adjust { .. } => time_left(unit).or_else(|| unit.goes_back_s()),
         Screen::Level { .. } => None,
-        Screen::Off | Screen::Display { .. } | Screen::Timer { span: None } => time_left(unit),
+        Screen::Off | Screen::Notice(_) | Screen::Display { .. } | Screen::Timer { span: None } => time_left(unit),
         Screen::Duration { value, span } => chosen(span, unit, value).seconds(unit),
         Screen::Timer { span: Some(span) } => span.seconds(unit),
     }
@@ -731,6 +835,58 @@ mod tests {
     use heatbus_control::plan::Plan;
     use heatbus_control::time;
     use heatbus_registers::{Reg, room_unit as ru};
+
+    #[test]
+    fn a_restart_is_said_on_a_lit_glass_and_nothing_is_taken_any_more() {
+        let (mut u, mut ui) = (unit(), Interaction::new());
+        ui.leave(Notice::Updating, 0, &mut u);
+        assert_eq!((ui.screen(), ui.deadline_ms()), (Screen::Off, None), "a dark glass stays dark");
+        ui.input(Input::Press, 10, &mut u);
+        assert_eq!(ui.screen(), Screen::Off);
+        ui.stay(20);
+        ui.input(Input::Press, 30, &mut u);
+        assert_eq!(ui.screen(), HOME, "the go was taken back");
+        ui.leave(Notice::Updating, 100, &mut u);
+        ui.leave(Notice::Updating, 900, &mut u);
+        ui.input(Input::Rotate(4), 1_000, &mut u);
+        let said = Screen::Notice(Notice::Updating);
+        assert_eq!((ui.screen(), ui.deadline_ms()), (said, Some(100 + NOTICE_MS)), "said once");
+        ui.tick(100 + NOTICE_MS, &mut u);
+        assert_eq!((ui.screen(), ui.deadline_ms()), (Screen::Off, None));
+        ui.stay(3_000);
+        assert_eq!(ui.screen(), Screen::Off);
+    }
+
+    #[test]
+    fn what_was_turned_to_is_applied_before_a_restart() {
+        let (mut u, mut ui) = (unit(), Interaction::new());
+        ui.input(Input::Rotate(3), 0, &mut u);
+        ui.touched(true, 10, &mut u);
+        let Screen::Adjust { candidate, .. } = ui.screen() else { panic!("{:?}", ui.screen()) };
+        assert_ne!(candidate, u.setpoint().effective());
+        ui.leave(Notice::Restarting, 20, &mut u);
+        assert_eq!(u.setpoint().effective(), candidate);
+        assert_eq!(ui.screen(), Screen::Notice(Notice::Restarting));
+    }
+
+    #[test]
+    fn a_start_takes_no_input_until_it_has_settled() {
+        let (mut u, mut ui) = (unit(), Interaction::starting(false));
+        let before = u.setpoint().effective();
+        assert_eq!(ui.screen(), Screen::Off, "dark, as it was");
+        ui.tick(5_000, &mut u);
+        ui.settled(5_000);
+        assert_eq!(ui.screen(), Screen::Off, "nobody asked for it");
+        let mut ui = Interaction::starting(true);
+        let said = Screen::Notice(Notice::Starting);
+        for input in [Input::Rotate(5), Input::Press, Input::Button, Input::LongPress] {
+            ui.input(input, 100, &mut u);
+            assert_eq!((ui.screen(), ui.deadline_ms()), (said, None), "{input:?}");
+        }
+        ui.settled(2_000);
+        assert_eq!((ui.screen(), ui.deadline_ms()), (HOME, Some(2_000 + DISPLAY_TIMEOUT_MS)));
+        assert_eq!(u.setpoint().effective(), before);
+    }
 
     #[test]
     fn a_button_knob_steps_through_the_walls_range_and_keeps_a_holds_end() {

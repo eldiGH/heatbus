@@ -5,6 +5,7 @@
 use core::fmt::Write;
 
 use heatbus_control::time;
+use heatbus_node::update::Coming;
 use heatbus_registers::enums::{DateFormat, TimeFormat};
 
 use crate::screen::End;
@@ -91,6 +92,14 @@ impl Text {
             DateFormat::WeekdayMonthNameDay => write!(self, "{weekday} {month_name} {day}"),
             DateFormat::WeekdayDayMonthName | DateFormat::ByLanguage => write!(self, "{weekday} {day} {month_name}"),
         };
+    }
+
+    /// How far a new firmware is: "AKTUALIZACJA 45%", "AKTUALIZACJA GOTOWA".
+    pub(crate) fn coming(&mut self, coming: Coming, words: &Words) {
+        match coming {
+            Coming::Receiving(percent) => _ = write!(self, "{} {percent}%", words.update),
+            Coming::Ready => self.push(words.update_ready),
+        }
     }
 
     /// The end of something, after "until": "DO 22:00" within a day of

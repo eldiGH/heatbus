@@ -49,6 +49,15 @@ pub struct Words {
     pub decimal: char,
     /// Home's line while the coordinator is silent (`RoomUnit::link_lost`).
     pub link_lost: &'static str,
+    /// A new firmware: before how much of it has come on home's line,
+    /// "AKTUALIZACJA 45%", and the notice before the restart into it.
+    pub update: &'static str,
+    /// It has come whole and waits for the coordinator's go: home's line.
+    pub update_ready: &'static str,
+    /// The unit restarts: the notice.
+    pub restart: &'static str,
+    /// The unit has just started: the notice until it has settled.
+    pub starting: &'static str,
     /// Before noon, after a 12-hour time.
     pub am: &'static str,
     /// After noon, after a 12-hour time.
@@ -96,6 +105,12 @@ pub const POLISH: Words = Words {
     decimal: ',',
     // "No communication".
     link_lost: "BRAK ŁĄCZNOŚCI",
+    // "Update", "update ready".
+    update: "AKTUALIZACJA",
+    update_ready: "AKTUALIZACJA GOTOWA",
+    // "Restart", "starting up".
+    restart: "RESTART",
+    starting: "URUCHAMIANIE",
     am: "AM",
     pm: "PM",
     // Pn, wt, śr, cz, pt, sb, nd: Monday to Sunday, as calendars shorten them.
@@ -126,6 +141,10 @@ pub const ENGLISH: Words = Words {
     days: "DAYS",
     decimal: '.',
     link_lost: "NO CONNECTION",
+    update: "UPDATE",
+    update_ready: "UPDATE READY",
+    restart: "RESTART",
+    starting: "STARTING",
     am: "AM",
     pm: "PM",
     weekdays: ["MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"],
@@ -168,6 +187,10 @@ mod tests {
                 w.minutes,
                 w.days,
                 w.link_lost,
+                w.update,
+                w.update_ready,
+                w.restart,
+                w.starting,
                 w.am,
                 w.pm,
                 "ppm",
@@ -189,10 +212,22 @@ mod tests {
         // not fit: the words written alone, and those a figure follows.
         let figure = " -19,5°";
         for w in [&POLISH, &ENGLISH] {
-            for alone in [w.humidity, w.air, w.pressure, w.for_good, w.end, w.end_now, w.condensation, w.link_lost] {
+            for alone in [
+                w.humidity,
+                w.air,
+                w.pressure,
+                w.for_good,
+                w.end,
+                w.end_now,
+                w.condensation,
+                w.link_lost,
+                w.update_ready,
+                w.restart,
+                w.starting,
+            ] {
                 assert!(alone.len() <= crate::text::CAPACITY, "{alone}");
             }
-            for before in [w.for_, w.until, w.then, w.heats_to] {
+            for before in [w.for_, w.until, w.then, w.heats_to, w.update] {
                 assert!(before.len() + figure.len() <= crate::text::CAPACITY, "{before}");
             }
             let end = " SUN 12:30 PM";

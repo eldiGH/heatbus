@@ -16,6 +16,7 @@
 //! | 0x00   | 4     | the trial's record (`crate::update`) |
 //! | 0x10   | 6     | the crashes ([`heatbus_node::safe_mode`]) |
 //! | 0x28   | 5     | the last crash ([`heatbus_node::crash`]) |
+//! | 0x3C   | 1     | that a room unit's glass was lit as it restarted ([`keep_lit`]) |
 //!
 //! After a loss of power it holds anything: each user checks its words.
 //! Only core 0's main task touches it, but for the last crash, which the
@@ -47,6 +48,10 @@ pub(crate) const TRIAL: Kept<4> = Kept::new(0x00);
 const CRASHES: Kept<{ safe_mode::WORDS }> = Kept::new(0x10);
 /// The last crash.
 pub(crate) const CRASH: Kept<{ crash::WORDS }> = Kept::new(0x28);
+/// [`LIT`] where the glass was lit.
+const GLASS: Kept<1> = Kept::new(0x3C);
+/// "LIT!": nothing a loss of power is likely to leave there.
+const LIT: u32 = 0x4C49_5421;
 
 impl<const N: usize> Kept<N> {
     const fn new(offset: usize) -> Self {
@@ -135,4 +140,18 @@ fn keep(crashes: &Crashes) {
 /// through the watchdog for it (an update's reboot, picotool's).
 pub fn forget_crashes() {
     CRASHES.write([0; safe_mode::WORDS]);
+}
+
+/// Keep for the next start whether the glass is `lit` as the unit restarts:
+/// somebody is looking at it, and it says then that it starts.
+pub fn keep_lit(lit: bool) {
+    GLASS.write([if lit { LIT } else { 0 }]);
+}
+
+/// Whether the glass was lit as the unit restarted ([`keep_lit`]), told
+/// once: a crash later on starts dark.
+pub fn take_lit() -> bool {
+    let lit = GLASS.read() == [LIT];
+    keep_lit(false);
+    lit
 }

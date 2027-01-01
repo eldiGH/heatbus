@@ -238,6 +238,16 @@ impl Standing {
         Standing { state: UpdateState::Idle, error: UpdateError::None, received: 0, size: 0, version: 0 };
 }
 
+/// How far a new image is on a device, as its own screen says it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum Coming {
+    /// It is being received: whole per cent of it, below 100.
+    Receiving(u8),
+    /// It is here, whole, and waits for the parent's go.
+    Ready,
+}
+
 impl Default for Receiver {
     fn default() -> Receiver {
         Receiver::new()
@@ -341,6 +351,18 @@ impl Receiver {
         self.transfer = Announced::NONE;
         self.received = 0;
         true
+    }
+
+    /// The new image on its way here; `None` without one.
+    pub fn coming(&self) -> Option<Coming> {
+        match self.state() {
+            UpdateState::Receiving => {
+                let percent = u64::from(self.received) * 100 / u64::from(self.transfer.size.max(1));
+                Some(Coming::Receiving(u8::try_from(percent.min(99)).unwrap_or(99)))
+            }
+            UpdateState::Ready => Some(Coming::Ready),
+            _ => None,
+        }
     }
 
     /// The running image is on trial (`true`), or has confirmed itself.
@@ -876,6 +898,24 @@ pub(crate) mod tests {
 
     fn state(d: &mut Device) -> UpdateState {
         UpdateState::from_raw(d.read(up::UPDATE_STATE.addr, 1).unwrap()[0]).unwrap()
+    }
+
+    #[test]
+    fn a_device_says_how_far_its_new_image_is() {
+        let mut d = Device::new(64 * 1024);
+        assert_eq!(d.update.coming(), None);
+        let img = image(4_800);
+        d.write(up::UPDATE_SIZE.addr, &announce(&img, 1).begin_words()).unwrap();
+        assert_eq!(d.update.coming(), Some(Coming::Receiving(0)));
+        for (i, part) in img.chunks(240).enumerate() {
+            d.chunk(u32::try_from(i * 240).unwrap(), part).unwrap();
+            if i == 8 {
+                assert_eq!(d.update.coming(), Some(Coming::Receiving(45)));
+            }
+        }
+        assert_eq!(d.update.coming(), Some(Coming::Ready));
+        d.update.set_trial(true);
+        assert_eq!(d.update.coming(), None, "an image on trial is no longer coming");
     }
 
     #[test]

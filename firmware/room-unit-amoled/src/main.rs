@@ -52,20 +52,24 @@ use embassy_rp::uart::{BufferedInterruptHandler, BufferedUart};
 use embassy_rp::{Peri, adc, bind_interrupts, dma, i2c as rp_i2c, usb as rp_usb};
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::channel::Channel;
-use embassy_time::{Instant, Timer};
+use embassy_time::{Duration, Instant, Timer};
 use static_cell::{ConstStaticCell, StaticCell};
 
 use heatbus_amoled_board::board::{self, Board};
 use heatbus_amoled_board::co5300::{self, Area, Co5300, QspiPins, Rgb565};
 use heatbus_amoled_board::touch::{self, Point};
 use heatbus_amoled_board::{i2c, panic, usb};
+use heatbus_display::fade::FADE_OUT_MS;
 use heatbus_display::frame::{self, Frame};
 use heatbus_display::screen::View;
 use heatbus_node::baud;
 use heatbus_node::errors::Condition;
 use heatbus_node::room_unit::gesture::{self, Gestures, Ring};
-use heatbus_node::room_unit::interaction::{self, Interaction};
+use heatbus_node::room_unit::interaction::{self, Interaction, NOTICE_MS, Screen};
+use heatbus_node::room_unit::settling::Settling;
 use heatbus_node::room_unit::{Config, Readings, RoomUnit};
+use heatbus_node::update::Coming;
+use heatbus_node::update::sender::REBOOT_MS;
 use heatbus_protocol::rtu::MAX_ADU;
 use heatbus_protocol::slave::RegisterBank;
 use heatbus_protocol::units::DeciCelsius;
@@ -139,6 +143,12 @@ const WALL: (u32, u32) = (180, 220);
 /// coordinator would write them: none, one below the default setpoint (it
 /// shows on ADJUST), one above it (home warns too).
 const FLOORS: [Option<DeciCelsius>; 3] = [None, Some(DeciCelsius(185)), Some(DeciCelsius(215))];
+
+/// The longest the glass may take to say that the unit restarts and go dark.
+const FAREWELL: Duration = Duration::from_millis(2_100);
+const _: () = assert!(NOTICE_MS + FADE_OUT_MS < FAREWELL.as_millis(), "the glass says it and goes dark");
+const _: () =
+    assert!(FAREWELL.as_millis() + 800 < REBOOT_MS, "the new image is asked for before the go counts as lost");
 
 /// The link's UART buffers, a frame each way.
 static LINK_TX: ConstStaticCell<[u8; MAX_ADU]> = ConstStaticCell::new([0; MAX_ADU]);
@@ -266,9 +276,10 @@ async fn main_task(spawner: Spawner) {
     let mut panel = Co5300::new(&mut common, sm0, dma::Channel::new(p.DMA_CH0, Irqs), pins.panel, pins.cs);
     light(&mut panel, pins.power.as_mut(), &mut pins.reset).await;
 
+    link.announce_restarts();
     // Where a coordinator answers, no stand-in pretends to.
     let state = State::new(unit, !linked);
-    let display = Display::new(panel, PICTURES.take(), painter::start(p.CORE1), &state.view());
+    let display = Display::new(panel, PICTURES.take(), painter::start(p.CORE1), &state.view(None));
     info!(
         "ready: turn the ring, tap to press, hold 2 s, swipe across for pages; \
          or type + - p t l > < s [ ] {{ }} h k g d f y a w c @HHMM #YYYYMMDD into this port"
@@ -294,11 +305,18 @@ fn link_uart(
 /// 30 ms to draw and send, well inside the coordinator's 100 ms for the
 /// first byte of a reply (`heatbus_node::poll::REPLY_TIMEOUT_MS`), so a
 /// request waits at most a frame. Its reply then goes out beside this loop
-/// (`heatbus_rp::rs485`), which draws on.
+/// (`heatbus_rp::rs485`), which draws on. The glass takes no input until the
+/// start has settled, nor once a restart is asked for, which waits until it
+/// has said so.
 async fn run(mut state: State, mut display: Display, link: &mut Link<FLASH_SIZE>) -> ! {
     let mut buf = [0u8; 64];
+    let mut settling = Settling::default();
+    // When the restart asked for was first seen.
+    let mut leaving: Option<Instant> = None;
     loop {
-        let wake = [state.ui.deadline_ms().map(Instant::from_millis), display.due()]
+        let opens = settling.open(&mut state.ui, Instant::now().as_millis(), &state.unit).map(Instant::from_millis);
+        let farewell = leaving.map(|since| since + FAREWELL);
+        let wake = [state.ui.deadline_ms().map(Instant::from_millis), display.due(), opens, farewell]
             .into_iter()
             .flatten()
             .fold(link.due(), Instant::min);
@@ -329,8 +347,28 @@ async fn run(mut state: State, mut display: Display, link: &mut Link<FLASH_SIZE>
             state.second();
         }
         state.ui.tick(now.as_millis(), &mut state.unit);
+        leaving = match (link.restarting(), leaving) {
+            (Some(why), None) => {
+                heatbus_rp::kept::keep_lit(state.ui.screen() != Screen::Off);
+                state.ui.leave(why, now.as_millis(), &mut state.unit);
+                Some(now)
+            }
+            (None, Some(_)) => {
+                info!("another transfer began: no restart");
+                heatbus_rp::kept::keep_lit(false);
+                state.ui.stay(now.as_millis());
+                None
+            }
+            (_, leaving) => leaving,
+        };
         link.track(&mut state.unit);
-        display.show(state.view()).await;
+        display.show(state.view(link.coming())).await;
+        if let Some(since) = leaving {
+            let dark = state.ui.screen() == Screen::Off && display.is_dark();
+            if dark || now >= since + FAREWELL {
+                link.restart(&mut state.unit).await;
+            }
+        }
     }
 }
 
@@ -443,7 +481,7 @@ impl State {
     fn new(unit: RoomUnit, stand_in: bool) -> State {
         let mut state = State {
             unit,
-            ui: Interaction::new(),
+            ui: if stand_in { Interaction::new() } else { Interaction::starting(heatbus_rp::kept::take_lit()) },
             gestures: Gestures::new(Ring::Knob),
             room: ROOM_START,
             co2: CO2_START,
@@ -504,8 +542,9 @@ impl State {
         self.measure();
     }
 
-    fn view(&self) -> View {
-        View::of(&self.ui, &self.unit)
+    /// What the glass shows now, with the new image on its way here.
+    fn view(&self, coming: Option<Coming>) -> View {
+        View { coming, ..View::of(&self.ui, &self.unit) }
     }
 
     /// A second has passed (the link moved the model's clock on): the die's

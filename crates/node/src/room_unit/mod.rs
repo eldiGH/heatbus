@@ -82,6 +82,7 @@ pub mod gesture;
 pub mod interaction;
 pub mod knob;
 pub mod nvm;
+pub mod settling;
 
 /// Deadbands for `change_counter` (§13.4), in register units.
 ///
@@ -365,6 +366,8 @@ pub struct RoomUnit {
     plan: Option<Plan>,
     /// The levels that take turns in it, worked out as it came.
     turns: LevelSet,
+    /// Writes taken since boot, wrapping.
+    writes: u16,
 }
 
 impl RoomUnit {
@@ -404,6 +407,7 @@ impl RoomUnit {
             condensation_floor: None,
             plan: None,
             turns: LevelSet::NONE,
+            writes: 0,
         }
     }
 
@@ -451,6 +455,12 @@ impl RoomUnit {
     /// the coordinator is there.
     pub const fn heard(&mut self) {
         self.heard_at = Some(self.uptime_s);
+    }
+
+    /// How many writes the unit has taken since boot, wrapping: whether it
+    /// was told anything since the last look ([`settling`]).
+    pub const fn writes(&self) -> u16 {
+        self.writes
     }
 
     /// No frame for the unit for [`LINK_LOST_S`], counted from boot before
@@ -876,10 +886,12 @@ impl RegisterBank for RoomUnit {
             }
             let plan = Plan::from_words(values).ok_or(Exception::IllegalDataValue)?;
             (self.turns, self.plan) = (plan.taking_turns(), Some(plan));
-            return Ok(());
+        } else {
+            let staged = self.stage(start, values)?;
+            self.apply(&staged)?;
         }
-        let staged = self.stage(start, values)?;
-        self.apply(&staged)
+        self.writes = self.writes.wrapping_add(1);
+        Ok(())
     }
 }
 

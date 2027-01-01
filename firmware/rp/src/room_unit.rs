@@ -22,6 +22,10 @@
 //!   boots on trial. It confirms itself once it has answered its
 //!   coordinator; otherwise the watchdog returns the unit to the old image
 //!   after [`crate::update::TRIAL`].
+//! - **Restarts:** into a new image or on `cmd = reboot`, at once, or, on a
+//!   board with a glass that says so first ([`Link::announce_restarts`]),
+//!   once the firmware calls [`Link::restart`]. The bus is answered
+//!   meanwhile, and another transfer begun takes the go back.
 //! - **Safe mode (`heatbus_node::safe_mode`):** a unit that keeps crashing
 //!   starts on the spec's defaults, saves nothing, and takes only an update
 //!   or a restart over the bus. The firmware asks [`Link::safe_mode`] and
@@ -51,10 +55,11 @@ use embassy_time::{Duration, Instant};
 use heatbus_node::baud::{self, Speed};
 use heatbus_node::errors::Condition;
 use heatbus_node::led::Fault;
+use heatbus_node::room_unit::interaction::Notice;
 use heatbus_node::room_unit::{Config, Persistent, RoomUnit, nvm};
 use heatbus_node::safe_mode::{Crashes, Guarded};
 use heatbus_node::update::trial::check_at;
-use heatbus_node::update::{Receiver as Update, WithUpdate};
+use heatbus_node::update::{Coming, Receiver as Update, WithUpdate};
 use heatbus_protocol::rtu::{Adu, Direction, FrameError, MAX_ADU, Receiver};
 use heatbus_protocol::slave::serve;
 use heatbus_registers::DEFAULT_UNIT_ID;
@@ -118,6 +123,11 @@ pub struct Link<const FLASH_SIZE: usize> {
     trial: Trial,
     /// Whether the unit has answered a request since it started.
     answered: bool,
+    /// Whether the firmware says so before a restart, and then calls
+    /// [`Link::restart`] itself.
+    announces: bool,
+    /// `cmd = reboot` was taken, and is still to be carried out.
+    reboot: bool,
     crashes: Crashes,
     watchdog: Watchdog,
     /// When the next second's tick is due.
@@ -165,6 +175,8 @@ impl<const FLASH_SIZE: usize> Link<FLASH_SIZE> {
             slot,
             trial,
             answered: false,
+            announces: false,
+            reboot: false,
             crashes,
             watchdog,
             next_tick: Instant::now(),
@@ -176,6 +188,30 @@ impl<const FLASH_SIZE: usize> Link<FLASH_SIZE> {
     /// sensors, ring or screen.
     pub const fn safe_mode(&self) -> bool {
         self.crashes.safe()
+    }
+
+    /// From now on the firmware looks at [`Link::restarting`] and calls
+    /// [`Link::restart`] once it has said so: well within
+    /// `heatbus_node::update::sender::REBOOT_MS`, after which the
+    /// coordinator takes a go for lost.
+    pub const fn announce_restarts(&mut self) {
+        self.announces = true;
+    }
+
+    /// Why the unit is to restart, while it is.
+    pub const fn restarting(&self) -> Option<Notice> {
+        if self.update.applying() {
+            Some(Notice::Updating)
+        } else if self.reboot {
+            Some(Notice::Restarting)
+        } else {
+            None
+        }
+    }
+
+    /// The new image on its way here.
+    pub fn coming(&self) -> Option<Coming> {
+        self.update.coming()
     }
 
     /// The line to the coordinator, at 9600 baud, from now on.
@@ -347,11 +383,7 @@ impl<const FLASH_SIZE: usize> Link<FLASH_SIZE> {
     /// Act on what the last request asked for, once its reply is out.
     async fn after_reply(&mut self, unit: &mut RoomUnit) {
         match unit.take_command() {
-            Some(Command::Reboot) => {
-                self.settled().await;
-                self.persist_waiting(unit);
-                crate::reset::reboot().await;
-            }
+            Some(Command::Reboot) => self.reboot = true,
             Some(cmd @ (Command::Baud115200 | Command::Baud9600)) => {
                 if let Some(baud) = self.speed.command(cmd, Instant::now().as_millis()) {
                     info!("link: {=u32} baud", baud);
@@ -363,11 +395,23 @@ impl<const FLASH_SIZE: usize> Link<FLASH_SIZE> {
             Some(other) => warn!("command {} not supported", other),
             None => {}
         }
+        if !self.announces {
+            self.restart(unit).await;
+        }
+    }
+
+    /// Restart where the last request asked for it ([`Link::restarting`]),
+    /// its reply out and the settings saved; otherwise nothing.
+    pub async fn restart(&mut self, unit: &mut RoomUnit) {
+        if self.restarting().is_none() {
+            return;
+        }
+        self.settled().await;
+        self.persist_waiting(unit);
         if self.update.take_apply() {
-            self.settled().await;
-            self.persist_waiting(unit);
             crate::update::reboot_into(self.slot);
         }
+        crate::reset::reboot().await;
     }
 
     /// Save the settings as they are now. A save that fails raises

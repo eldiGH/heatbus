@@ -17,8 +17,9 @@ use heatbus_display::frame::{Frame, SIZE};
 use heatbus_display::palette::Palette;
 use heatbus_display::screen::{self, End, LevelView, View};
 use heatbus_node::room_unit::ends::Span;
-use heatbus_node::room_unit::interaction::{HoldButton, Page, Pages, Screen};
+use heatbus_node::room_unit::interaction::{HoldButton, Notice, Page, Pages, Screen};
 use heatbus_node::room_unit::{Appearance, Persistent};
+use heatbus_node::update::Coming;
 use heatbus_protocol::units::{CentiCelsius, DeciCelsius};
 use heatbus_registers::bits::sensor_flags as sensors;
 use heatbus_registers::enums::{Accent, ClockShow, DateFormat, Language, TimeFormat};
@@ -66,6 +67,7 @@ fn views() -> Vec<(&'static str, View)> {
         date: Some(9_840),
         appearance: Persistent::DEFAULT.appearance,
         link_lost: false,
+        coming: None,
         floor: None,
         min: DeciCelsius(50),
         max: DeciCelsius(300),
@@ -100,6 +102,7 @@ fn views() -> Vec<(&'static str, View)> {
         then: Some(DeciCelsius(200)),
         ..base
     };
+    let notice = |what| View { screen: Screen::Notice(what), ..base };
     let page = |page| View { screen: Screen::Display { page }, ..base };
     // The end chosen, by itself: the span matters only where there is none.
     let duration = |ends: Option<End>| View {
@@ -177,6 +180,12 @@ fn views() -> Vec<(&'static str, View)> {
         ("29-level-night-min", set_level(50, Some(Limit::Min))),
         ("01-off", View { screen: Screen::Off, ..base }),
         ("02-home", base),
+        ("02-home-update", View { coming: Some(Coming::Receiving(45)), ..base }),
+        ("02-home-update-ready", View { coming: Some(Coming::Ready), ..base }),
+        ("30-notice-updating", notice(Notice::Updating)),
+        ("30-notice-updating-english", look(english, notice(Notice::Updating))),
+        ("30-notice-restarting", notice(Notice::Restarting)),
+        ("30-notice-starting", notice(Notice::Starting)),
         ("02-home-cold", View { temp_air: Some(CentiCelsius(1_820)), ..base }),
         ("03-home-hold", held),
         ("03-home-hold-no-clock", no_clock(View { ends: Some(End::In(170)), ..held })),

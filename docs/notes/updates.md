@@ -127,7 +127,7 @@ On the bench (21.12.2026), 0.129 uploaded to K1 on 0.128, 1.6 MB over Wi-Fi:
 
 ## RAM kept across a reset
 
-**One address for every release (17.12.2026, a proposal), `heatbus_rp::kept`:** what a trial leaves for the image the board returns to, the crashes counted for safe mode, and since 27.12.2026 what the last crash was, lie in the last 256 bytes of SRAM9 (`0x20081F00`), which each `memory.x` keeps from the linker and asserts. The layout is fixed for good, as the NVM area's is; its table is in the module's doc. Before, the trial's record was a static in `.uninit`, and moved with the statics before it. Releases up to 0.64 wrote it elsewhere, so a rollback from or to one of them still says `none`.
+**One address for every release (17.12.2026, a proposal), `heatbus_rp::kept`:** what a trial leaves for the image the board returns to, the crashes counted for safe mode, since 27.12.2026 what the last crash was, and since 01.01.2027 whether a room unit's glass was lit as it restarted, lie in the last 256 bytes of SRAM9 (`0x20081F00`), which each `memory.x` keeps from the linker and asserts. The layout is fixed for good, as the NVM area's is; its table is in the module's doc. Before, the trial's record was a static in `.uninit`, and moved with the statics before it. Releases up to 0.64 wrote it elsewhere, so a rollback from or to one of them still says `none`.
 
 On the bench (17.12.2026): 0.66, built to panic 20 s into its trial and with its statics moved by 2000 bytes, returned K1 to 0.65, which gave the reason, `trial_reset`.
 
