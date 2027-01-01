@@ -244,6 +244,9 @@ INFO  die: 26.31 °C, core 0 woke 152 times in 10 s
 | 37 | Wire the sensors on the header (pins 3, 2, 7, 8) and the ring in the microSD slot; start; turn the ring | The sensors found as on the 1.43" board, "ring: A true B true at start", and a detent a click, clockwise warmer, while the sensors measure. |
 | 38 | Hold I²C1's SDA low (J8's SDA to GND) and start | "I2C1 does not finish a transaction" in the log, no touch, and the unit answers its coordinator: the link does not wait on the bus. |
 | 39 | In a room whose week changes, from home swipe left to right (`<`), and on through the levels; on a level's page turn the ring (`+`), wait 3 s; again, and tap; again, and hold still 2 s | Normal's page in white, then each level's in its colour, with its half hours, today's name white and a mark at the time. The first click only shows the value; the wait and the tap set it for good, the long press leaves it, each back on the level's page. Within some 15 s the admin page has the new temperature, "changed at the wall". A room whose week never changes has no such pages. |
+| 40 | While a release comes in, wake the glass | "AKTUALIZACJA 12%" where home's date was, counting on; "AKTUALIZACJA GOTOWA" once it is whole. Pages, ADJUST and holds work as ever. A dark glass stays dark. |
+| 41 | Keep the glass lit as the unit restarts into the release (or by "Restart" on its page) | The screen fades into "AKTUALIZACJA / RESTART" (or "RESTART"), readable for a second, then to dark. A second later "URUCHAMIANIE", still, then home, smooth from its first frame. Turned or tapped meanwhile, nothing changes. |
+| 42 | The same with the glass dark; then touch it within two seconds of the restart | Dark all through. Touched: "URUCHAMIANIE", then home by itself. |
 
 ## Results
 
