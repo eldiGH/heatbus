@@ -3,7 +3,16 @@
 <script lang="ts">
   import type { Drafts } from '../lib/drafts.ts';
   import type { Device } from '../lib/messages.ts';
-  import { OFFSETS, type OffsetKey, calibrates, offsetOf, offsetShown, offsetWords, sensorRows } from '../lib/unit.ts';
+  import {
+    OFFSETS,
+    type OffsetKey,
+    type SensorRow,
+    calibrates,
+    offsetOf,
+    offsetShown,
+    offsetWords,
+    sensorRows,
+  } from '../lib/unit.ts';
   import DraftBar from './DraftBar.svelte';
   import Said from './Said.svelte';
   import { appear, fold } from './moves.ts';
@@ -22,6 +31,14 @@
 
   // svelte-ignore state_referenced_locally
   const draft = drafts.calibration(unit.path);
+
+  /** The dot beside a sensor's word, as a device's health has; one not fitted has none, as it is no fault. */
+  const DOT: Readonly<Record<SensorRow['state'], 'ok' | 'wait' | null>> = {
+    well: 'ok',
+    failed: 'wait',
+    doubted: 'wait',
+    absent: null,
+  };
 
   let opened = $state(false);
   /** What is typed into each field, until it is saved or dropped: it may be no offset yet. */
@@ -88,7 +105,10 @@
               <span class="name">{name}</span>
               <span class="sub">{chip}</span>
             </span>
-            <span class={['state', state]}>{words}</span>
+            <span class={['state', state]}>
+              {#if DOT[state]}<span class="dot {DOT[state]}" aria-hidden="true"></span>{/if}
+              {words}
+            </span>
           </div>
           {#if form && state !== 'absent'}
             {#each offsets as key (key)}
@@ -170,6 +190,9 @@
   }
   .state {
     flex: none;
+    display: flex;
+    align-items: center;
+    gap: 8px;
     font-size: 13.5px;
     font-weight: 550;
   }

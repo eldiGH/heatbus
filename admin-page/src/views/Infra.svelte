@@ -14,7 +14,7 @@
   import { type BoardNode, NO_ROOM, below, freeWords, keyOf, placesOf, runs } from '../lib/infra.ts';
   import type { Device } from '../lib/messages.ts';
   import { type Route, href, itemOf } from '../lib/route.ts';
-  import { type Standing, isFailure, standingWords } from '../lib/updates.ts';
+  import { type DeviceUpdate, isFailure, standingWords } from '../lib/updates.ts';
   import { onMount, untrack } from 'svelte';
   import { quartOut } from 'svelte/easing';
   import type { TransitionConfig } from 'svelte/transition';
@@ -32,15 +32,15 @@
     root: BoardNode;
     /** Whether a port with nothing on it has a row of its own. */
     spare: boolean;
-    /** Where each device's update stands, and how far its bar is, by its path. */
-    updates: ReadonlyMap<string, { standing: Standing; bar: number | null }>;
+    /** Each device's update, by its path. */
+    updates: ReadonlyMap<string, DeviceUpdate>;
     release: string | null;
   } = $props();
 
-  /** `device`'s update while it does not run the release: one or none. */
-  function pending(device: Device): { standing: Standing; bar: number | null }[] {
+  /** `device`'s update while it does not run the release. */
+  function pending(device: Device): DeviceUpdate | null {
     const update = updates.get(device.path);
-    return update && update.standing.kind !== 'current' && update.standing.kind !== 'unknown' ? [update] : [];
+    return update && update.standing.kind !== 'current' && update.standing.kind !== 'unknown' ? update : null;
   }
 
   /** What is unusual of `device`: that it does not answer, a firmware that is not the release. */
@@ -51,7 +51,7 @@
 
   /** Whether `device` has errors or an update to tell of. */
   function troubled(device: Device): boolean {
-    return device.errors.length > 0 || pending(device).length > 0;
+    return device.errors.length > 0 || pending(device) !== null;
   }
 
   /** `parts` that say something, as one line. */
@@ -138,16 +138,23 @@
   }
 </script>
 
+<!-- Where a device's update stands. The bar stays one and the same through every message, or it could not glide. -->
+{#snippet installing(update: DeviceUpdate | null)}
+  {#if update}
+    <span class={{ update: true, figures: true, bad: isFailure(update.standing) }}>
+      {said([standingWords(update.standing, release), update.pace])}
+    </span>
+    {#if update.bar !== null}<Progress value={update.bar} />{/if}
+  {/if}
+{/snippet}
+
 <!-- What a device says of its errors and its update. It stands in one piece that comes in with its line
      (`data-follows`), within the block that holds the trunk beside it: that stays in place and is drawn with the tree. -->
 {#snippet state(device: Device)}
   {#if device.errors.length > 0}
     <span class="errors">{errorWords(device.errors)}</span>
   {/if}
-  {#each pending(device) as update (update)}
-    <span class={{ update: true, bad: isFailure(update.standing) }}>{standingWords(update.standing, release)}</span>
-    {#if update.bar !== null}<Progress value={update.bar} />{/if}
-  {/each}
+  {@render installing(pending(device))}
 {/snippet}
 
 <!-- What kind of device a line is of: a coordinator's board with its ports, a room unit's ring around its glass; a warning's triangle where one is expected and none answers; a gap for none. -->

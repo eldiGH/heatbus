@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { afterEach, test } from 'node:test';
 
-import { BUSY, changePassword, checkRelease, logout, reason, sendRelease, session } from './api.ts';
+import { BUSY, changePassword, checkRelease, logout, pageServed, reason, sendRelease, session } from './api.ts';
 
 const realFetch = globalThis.fetch;
 afterEach(() => {
@@ -77,4 +77,33 @@ test('a logout that did not happen says so', async () => {
   assert.deepEqual(await logout(true), { kind: 'failed', reason: 'from another site' });
   answer(() => Promise.reject(new TypeError('network')));
   assert.deepEqual(await logout(false), { kind: 'failed', reason: 'The coordinator does not answer.' });
+});
+
+// Bench, 22.12.2026: a page renewed beside another ended on the browser's error page. Its look at the root's page left
+// the answer unread, so the reload needed a connection more, and two for its files, where the root has two in all.
+test('a page about to load itself again has read the new one, and holds its files', async () => {
+  const html =
+    '<link rel="stylesheet" href="/assets/index-b.css"><script type="module" src="/assets/index-b.js"></script>' +
+    '<link rel="manifest" href="manifest.webmanifest">';
+  const asked: [string, RequestCache | undefined][] = [];
+  const answers: Response[] = [];
+  let refused = '';
+  globalThis.fetch = (input, init) => {
+    const path = input as string;
+    asked.push([path, init?.cache]);
+    const made = path === refused ? plain(503, 'busy') : new Response(path === '/' ? html : 'body');
+    answers.push(made);
+    return Promise.resolve(made);
+  };
+  assert.equal(await pageServed(), true);
+  assert.deepEqual(asked, [
+    ['/', 'no-store'],
+    ['/assets/index-b.css', 'default'],
+    ['/assets/index-b.js', 'default'],
+  ]);
+  assert.ok(answers.every((made) => made.bodyUsed));
+  refused = '/assets/index-b.js';
+  assert.equal(await pageServed(), false, 'the reload would stand there without it');
+  refused = '/';
+  assert.equal(await pageServed(), false);
 });

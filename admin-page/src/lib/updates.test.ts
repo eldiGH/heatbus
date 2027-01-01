@@ -19,6 +19,7 @@ import {
   standing,
   standingWords,
   tally,
+  updateOf,
   updateTroubles,
   whileLost,
 } from './updates.ts';
@@ -110,6 +111,29 @@ test('while the root tries the release, each device says what its coordinator do
     [of(h, '1'), of(h, '3'), of(h, '3-1')].map((s) => progress(s, undefined, 0)),
     [40, 100, null],
   );
+});
+
+test('a device sent its image says how long that still takes, and the root how fast it comes too', () => {
+  const figures: [number, number][] = [
+    [0, 0],
+    [20, 2000],
+    [40, 4000],
+  ];
+  const told = figures.reduce(
+    (h, [done, at]) =>
+      [
+        rollout('root', [port('sending', done), null, port('holding', 100)]),
+        update({ state: 'receiving', version: '0.3', received: done * 5000, size: 500_000 }),
+      ].reduce((to, message) => apply(to, message, at), h),
+    house({ '1': '0.1' }),
+  );
+  const pace = (h: House, path: string) => updateOf(h, path, of(h, path), 4000).pace;
+  assert.deepEqual(
+    ['root', '1', '3'].map((path) => pace(told, path)),
+    ['50 KB/s, about 10 s left', 'about 10 s left', null],
+  );
+  const whole = [rollout('root', [port('sending', 100), null, null]), update({ state: 'trial', trial: 0 })];
+  assert.equal(whole.reduce((h, message) => apply(h, message, 5000), told).transfers.size, 0);
 });
 
 test('after the go a device at 100 % tries the release, and one that restarted on it is current', () => {

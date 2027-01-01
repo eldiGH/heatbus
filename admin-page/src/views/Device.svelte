@@ -10,7 +10,7 @@
   import { href, itemOf } from '../lib/route.ts';
   import { drift, rootNow } from '../lib/time.ts';
   import { zoneOf } from '../lib/tree.ts';
-  import { isFailure, progress, release, standing, standingWords } from '../lib/updates.ts';
+  import { isFailure, release, standing, standingWords, updateOf } from '../lib/updates.ts';
 
   import Manifold from './Manifold.svelte';
   import Naming from './Naming.svelte';
@@ -51,7 +51,8 @@
   let off = $derived(drift(view.clock));
   /** Where its update stands. */
   let update = $derived(device && standing(view.house, device));
-  let bar = $derived(update ? progress(update, view.house.trials.get(path), now) : null);
+  let going = $derived(update && updateOf(view.house, path, update, now));
+  let bar = $derived(going?.bar ?? null);
 
   const DAY_MS = 24 * 3_600_000;
   const day = new Intl.DateTimeFormat(undefined, {
@@ -108,8 +109,9 @@
           {#if update && update.kind !== 'current' && update.kind !== 'unknown'}
             <div class="wide" transition:fold>
               <dt>Update</dt>
-              <dd class={{ errors: isFailure(update) }}>
+              <dd class={{ figures: true, errors: isFailure(update) }}>
                 {standingWords(update, release(view.house))}
+                {#if going?.pace}<span class="age">{going.pace}</span>{/if}
                 {#if bar !== null}
                   <span class="part" transition:fold><Progress value={bar} /></span>
                 {/if}

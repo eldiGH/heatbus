@@ -65,9 +65,27 @@ export type LogoutResult =
  */
 export const REQUEST_TIMEOUT_MS = 10_000;
 
-/** Whether the root hands out its page now, rather than that it is busy. */
+/** The files a page's entry loads, as it names them. */
+const ASSET = /(?:src|href)="((?:\.?\/)?assets\/[^"]+)"/g;
+
+/**
+ * Whether the root hands out its page now, rather than that it is busy, with the files it loads. Each answer is read
+ * to its end, so that one connection serves them all, and the reload after them too: the files are then the browser's
+ * own, as they never change under their names.
+ */
 export async function pageServed(): Promise<boolean> {
-  return (await send('/', { cache: 'no-store' }))?.ok ?? false;
+  const page = await whole('/', 'no-store');
+  if (page === null) return false;
+  for (const [, path] of page.matchAll(ASSET)) {
+    if (path !== undefined && (await whole(path, 'default')) === null) return false;
+  }
+  return true;
+}
+
+/** The text of the answer to `path`, read to its end; `null` where it is refused or does not come. */
+async function whole(path: string, cache: RequestCache): Promise<string | null> {
+  const response = await send(path, { cache });
+  return response?.ok ? await response.text().catch(() => null) : null;
 }
 
 /** The request's answer, or `null` where none came in time. */

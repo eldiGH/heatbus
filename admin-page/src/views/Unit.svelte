@@ -8,7 +8,7 @@
   import { href, itemOf } from '../lib/route.ts';
   import type { House } from '../lib/tree.ts';
   import { countWords, sensorsWords, unitWords, volts, whereOf } from '../lib/unit.ts';
-  import { isFailure, progress, release, standing, standingWords } from '../lib/updates.ts';
+  import { isFailure, release, standing, standingWords, updateOf } from '../lib/updates.ts';
 
   import Past from './Past.svelte';
   import Progress from './Progress.svelte';
@@ -39,7 +39,8 @@
   let update = $derived(standing(house, unit));
   let pending = $derived(update.kind !== 'current' && update.kind !== 'unknown');
   let updateWords = $derived(pending ? standingWords(update, release(house)) : null);
-  let bar = $derived(progress(update, house.trials.get(unit.path), now));
+  let going = $derived(updateOf(house, unit.path, update, now));
+  let bar = $derived(going.bar);
   let silent = $derived(unit.stale && unit.since !== null ? `Silent since ${clock.format(unit.since)}` : null);
   let where = $derived(whereOf(house, unit.path));
   let count = $derived(countWords(unit.errorCount));
@@ -72,8 +73,9 @@
     {#if updateWords}
       <div class="wide" transition:fold>
         <dt>Update</dt>
-        <dd class={{ errors: isFailure(update) }}>
+        <dd class={{ figures: true, errors: isFailure(update) }}>
           {updateWords}
+          {#if going.pace}<span class="age">{going.pace}</span>{/if}
           {#if bar !== null}
             <span class="part" transition:fold><Progress value={bar} /></span>
           {/if}

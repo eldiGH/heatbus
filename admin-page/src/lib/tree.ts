@@ -26,6 +26,7 @@ import type {
   Update,
   Zone,
 } from './messages.ts';
+import { type Transfer, told } from './rate.ts';
 import type { SharedWeeks } from './shared.ts';
 
 /** How long a zone's temperatures are kept, ms. */
@@ -66,6 +67,8 @@ export interface House {
   weeks: SharedWeeks | null;
   /** When each device now trying a release began to, on the page's clock, by its path (`lib/updates.ts`). */
   trials: ReadonlyMap<string, number>;
+  /** How fast each device now sent an image gets it (`lib/rate.ts`), by its path. */
+  transfers: ReadonlyMap<string, Transfer>;
   /** Each zone's temperatures, oldest first. */
   history: ReadonlyMap<number, readonly Sample[]>;
   /** When each reading last changed (`lib/fresh.ts`): a zone's under its number, a device's under its path. */
@@ -91,6 +94,7 @@ export const EMPTY: House = {
   away: null,
   weeks: null,
   trials: new Map(),
+  transfers: new Map(),
   history: new Map(),
   marks: new Map(),
   confirming: null,
@@ -191,23 +195,30 @@ export function apply(house: House, message: Message, at: number): House {
     case 'rollout': {
       // A device sent the whole image and booted into it tries it from when the page first saw that.
       const trials = new Map(house.trials);
+      const transfers = new Map(house.transfers);
       for (const [i, port] of message.ports.entries()) {
         const path = message.path === 'root' ? String(i + 1) : `${message.path}-${i + 1}`;
         if (port?.state !== 'sending' || (port.progress ?? 0) < 100) trials.delete(path);
         else if (!trials.has(path)) trials.set(path, at);
+        if (port?.state !== 'sending' || port.progress === null || port.progress >= 100) transfers.delete(path);
+        else transfers.set(path, told(transfers.get(path), port.progress, 100, at));
       }
-      return { ...house, rollouts: set(house.rollouts, message.path, message), trials };
+      return { ...house, rollouts: set(house.rollouts, message.path, message), trials, transfers };
     }
     case 'board':
       return { ...house, boards: set(house.boards, message.path, message) };
     case 'update': {
+      const transfers =
+        message.state === 'receiving'
+          ? set(house.transfers, 'root', told(house.transfers.get('root'), message.received, message.size, at))
+          : without(house.transfers, 'root');
       // The root says for how long it has tried: the first telling fixes when it began.
       const trying = message.state === 'trial' && message.trial !== null;
-      if (trying && house.trials.has('root')) return { ...house, update: message };
+      if (trying && house.trials.has('root')) return { ...house, update: message, transfers };
       const trials = trying
         ? set(house.trials, 'root', at - (message.trial ?? 0) * 1000)
         : without(house.trials, 'root');
-      return { ...house, update: message, trials };
+      return { ...house, update: message, trials, transfers };
     }
     case 'layout':
       return { ...house, layout: message.layout };

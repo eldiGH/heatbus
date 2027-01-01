@@ -4,7 +4,7 @@
 <script lang="ts">
   import type { Command, Outcome } from '../lib/control.ts';
   import type { House } from '../lib/tree.ts';
-  import { overview, progress, whileLost } from '../lib/updates.ts';
+  import { overview, updateOf, whileLost } from '../lib/updates.ts';
   import type { Upload } from '../lib/upload.ts';
   import Release from './Release.svelte';
   import { hasFree, infra } from '../lib/infra.ts';
@@ -31,10 +31,6 @@
 
   let o = $derived(overview(live ? house : whileLost(house)));
 
-  let rows = $derived(
-    o.rows.map((row) => ({ ...row, bar: progress(row.standing, house.trials.get(row.device.path), now) })),
-  );
-
   /** Whether a port with nothing on it has a line of its own, as this browser was last told. */
   const SPARE_KEY = 'heatbus-free-ports';
   let spare = $state(localStorage.getItem(SPARE_KEY) === 'shown');
@@ -42,21 +38,23 @@
     localStorage.setItem(SPARE_KEY, spare ? 'shown' : 'hidden');
   });
   let wiring = $derived(infra(live ? house : whileLost(house)));
-  let updates = $derived(new Map(rows.map(({ device, standing, bar }) => [device.path, { standing, bar }])));
+  let updates = $derived(
+    new Map(o.rows.map(({ device, standing }) => [device.path, updateOf(house, device.path, standing, now)])),
+  );
 
-  let silent = $derived(rows.filter(({ device }) => device.stale).length);
+  let silent = $derived(o.rows.filter(({ device }) => device.stale).length);
 </script>
 
 <div class="page-heading">
   <h1 class="page-title">Devices</h1>
-  {#if rows.length > 0}
+  {#if o.rows.length > 0}
     <span class="summary figures" in:appear>
-      {silent === 0 ? `All ${rows.length} answer` : `${silent} of ${rows.length} silent`}
+      {silent === 0 ? `All ${o.rows.length} answer` : `${silent} of ${o.rows.length} silent`}
     </span>
   {/if}
 </div>
 
-{#if rows.length > 0}
+{#if o.rows.length > 0}
   <Release overview={o} {live} {ask} {upload} />
 {/if}
 

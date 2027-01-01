@@ -10,6 +10,7 @@ import type { Trouble } from './attention.ts';
 import { deviceName, pathWords } from './format.ts';
 import type { Device, PortRollout, Update } from './messages.ts';
 import { type House, hops, ordered, parent, zoneOf } from './tree.ts';
+import { paceWords } from './rate.ts';
 import type { State as UploadState } from './upload.ts';
 
 /** Where one device's update stands. */
@@ -325,6 +326,26 @@ export function progress(s: Standing, since: number | undefined, now: number): n
   if (s.kind === 'holding') return 100;
   if (s.kind !== 'trying' || since === undefined) return null;
   return Math.min(100, Math.max(0, Math.floor(((now - since) * 100) / TRIAL_MS)));
+}
+
+/** What a device's row and page say of its update beside its words (`standingWords`). */
+export interface DeviceUpdate {
+  standing: Standing;
+  /** How far its bar is, 0 to 100; `null` for none. */
+  bar: number | null;
+  /** How fast it gets its image and how long that still takes, in words; `null` where nobody knows. */
+  pace: string | null;
+}
+
+/** The update of the device at `path`, which stands at `s`, at `now`. */
+export function updateOf(house: House, path: string, s: Standing, now: number): DeviceUpdate {
+  const transfer = s.kind === 'receiving' ? house.transfers.get(path) : undefined;
+  return {
+    standing: s,
+    bar: progress(s, house.trials.get(path), now),
+    // The root's is told in bytes, any other's in per cent.
+    pace: transfer ? paceWords(transfer, path === 'root', now) : null,
+  };
 }
 
 /** From how much of its image, in %, a root that is lost is taken to restart into it. */
