@@ -321,7 +321,10 @@ enum Gate {
     /// The start has not settled yet.
     Starting,
     /// A restart is coming.
-    Leaving,
+    Leaving {
+        /// The start had not settled yet when it was asked for.
+        starting: bool,
+    },
 }
 
 /// What the screen shows.
@@ -423,7 +426,7 @@ impl Interaction {
     /// until then, a dark one too, what was turned to and not applied yet
     /// applied first, as its timeout would. Nothing is taken from now on.
     pub fn leave(&mut self, why: Notice, now_ms: u64, unit: &mut RoomUnit) {
-        if self.gate == Gate::Leaving {
+        if matches!(self.gate, Gate::Leaving { .. }) {
             return;
         }
         self.touched = false;
@@ -433,14 +436,17 @@ impl Interaction {
             self.deadline_ms = now_ms;
             self.tick(now_ms, unit);
         }
-        self.gate = Gate::Leaving;
+        self.gate = Gate::Leaving { starting: self.starts() };
         self.screen = Screen::Notice(why);
     }
 
-    /// No restart after all: the glass takes input again from `now_ms`.
+    /// No restart after all: the glass takes input again from `now_ms`, or
+    /// once the start has settled where it had not yet.
     pub const fn stay(&mut self, now_ms: u64) {
-        if matches!(self.gate, Gate::Leaving) {
-            self.open(now_ms);
+        match self.gate {
+            Gate::Leaving { starting: true } => *self = Interaction::starting(true),
+            Gate::Leaving { starting: false } => self.open(now_ms),
+            Gate::Open | Gate::Starting => {}
         }
     }
 
@@ -548,7 +554,7 @@ impl Interaction {
                 self.screen = Screen::Notice(Notice::Starting);
                 return;
             }
-            Gate::Leaving => return,
+            Gate::Leaving { .. } => return,
         }
         let policy = unit.setpoint().policy();
         let button = match self.screen {
@@ -849,6 +855,18 @@ mod tests {
         ui.input(Input::Rotate(4), 1_000, &mut u);
         ui.tick(60_000, &mut u);
         assert_eq!((ui.screen(), ui.deadline_ms()), said, "it stands until the restart");
+    }
+
+    #[test]
+    fn a_restart_taken_back_during_the_start_leaves_the_start_to_settle() {
+        let (mut u, mut ui) = (unit(), Interaction::starting(false));
+        ui.leave(Notice::Updating, 100, &mut u);
+        ui.stay(200);
+        assert!(ui.starts());
+        ui.input(Input::Press, 300, &mut u);
+        assert_eq!((ui.screen(), ui.deadline_ms()), (Screen::Notice(Notice::Starting), None));
+        ui.settled(2_000);
+        assert_eq!(ui.screen(), HOME);
     }
 
     #[test]

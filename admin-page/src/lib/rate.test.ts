@@ -35,6 +35,16 @@ test('a slow line says how long it will really take', () => {
   assert.equal(paceWords(transfer(1_700_000, [0, 0], [1000, 5000]), true, 5000), '0.2 KB/s, about 2 h left');
 });
 
+test('a per cent that takes longer than the silence allowed keeps its time left until the next', () => {
+  // A coordinator's image at 9600 baud, told in per cent.
+  const t = transfer(100, [10, 0], [11, 22_000], [12, 44_000]);
+  assert.deepEqual(
+    [44_000, 62_000, 66_000].map((now) => paceWords(t, false, now)),
+    ['about 33 min left', 'about 32 min left', 'about 32 min left'],
+  );
+  assert.equal(speed(t, 88_001), null, 'twice as long as the last one took');
+});
+
 test('the speed is the last ten seconds’, whatever came before', () => {
   const t = transfer(1000, [0, 0], [10, 20_000], [20, 22_000], [420, 30_000], [520, 32_000]);
   assert.equal(speed(t, 32_000)?.perSecond, 510 / 12);
@@ -43,7 +53,7 @@ test('the speed is the last ten seconds’, whatever came before', () => {
 test('a transfer that stands still, or begins again, has no speed', () => {
   const t = transfer(100, [0, 0], [50, 10_000]);
   assert.equal(told(t, 50, 100, 12_000), t, 'told again for another port’s sake');
-  assert.equal(speed(t, 25_001), null);
+  assert.equal(speed(t, 30_001), null);
   assert.deepEqual(told(t, 3, 100, 11_000).figures, [{ at: 11_000, done: 3 }]);
   assert.deepEqual(told(t, 60, 200, 11_000).figures, [{ at: 11_000, done: 60 }], 'another image');
 });

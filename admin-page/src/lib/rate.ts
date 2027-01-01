@@ -5,7 +5,7 @@
 const WINDOW_MS = 10_000;
 /** From how long on a speed is told: the first figures come unevenly. */
 const ENOUGH_MS = 2_000;
-/** After how long without a new figure nothing is told: a grandchild's come every 10 s. */
+/** After how long without a new figure nothing is told, at least: a grandchild's come every 10 s. */
 const SILENT_MS = 15_000;
 
 /** One figure: `done` had come at `at`, on the page's clock. */
@@ -34,8 +34,10 @@ export function told(before: Transfer | undefined, done: number, of: number, at:
 
 /** How much of `transfer` comes in a second, and in how many ms the rest will have come; `null` while not known. */
 export function speed(transfer: Transfer, now: number): { perSecond: number; leftMs: number } | null {
-  const [first, last] = [transfer.figures[0], transfer.figures.at(-1)];
-  if (!first || !last || last.at - first.at < ENOUGH_MS || now - last.at > SILENT_MS) return null;
+  const [first, before, last] = [transfer.figures[0], transfer.figures.at(-2), transfer.figures.at(-1)];
+  if (!first || !before || !last || last.at - first.at < ENOUGH_MS) return null;
+  // On a slow line a per cent takes longer than that.
+  if (now - last.at > Math.max(SILENT_MS, 2 * (last.at - before.at))) return null;
   const perMs = (last.done - first.done) / (last.at - first.at);
   return { perSecond: perMs * 1000, leftMs: Math.max(0, (transfer.of - last.done) / perMs - (now - last.at)) };
 }
