@@ -16,7 +16,7 @@
 //! | 0x00   | 4     | the trial's record (`crate::update`) |
 //! | 0x10   | 6     | the crashes ([`heatbus_node::safe_mode`]) |
 //! | 0x28   | 5     | the last crash ([`heatbus_node::crash`]) |
-//! | 0x3C   | 1     | that a room unit's glass was lit as it restarted ([`keep_lit`]) |
+//! | 0x3C   | 1     | that a room unit's glass said that it restarts ([`keep_lit`]) |
 //!
 //! After a loss of power it holds anything: each user checks its words.
 //! Only core 0's main task touches it, but for the last crash, which the
@@ -142,16 +142,16 @@ pub fn forget_crashes() {
     CRASHES.write([0; safe_mode::WORDS]);
 }
 
-/// Keep for the next start whether the glass is `lit` as the unit restarts:
-/// somebody is looking at it, and it says then that it starts.
-pub fn keep_lit(lit: bool) {
-    GLASS.write([if lit { LIT } else { 0 }]);
+/// Keep for the next start that the glass is lit and says that the unit
+/// restarts, which is about to: it then says that it starts.
+pub fn keep_lit() {
+    GLASS.write([LIT]);
 }
 
 /// Whether the glass was lit as the unit restarted ([`keep_lit`]), told
 /// once: a crash later on starts dark.
 pub fn take_lit() -> bool {
     let lit = GLASS.read() == [LIT];
-    keep_lit(false);
+    GLASS.write([0]);
     lit
 }

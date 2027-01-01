@@ -59,13 +59,12 @@ use heatbus_amoled_board::board::{self, Board};
 use heatbus_amoled_board::co5300::{self, Area, Co5300, QspiPins, Rgb565};
 use heatbus_amoled_board::touch::{self, Point};
 use heatbus_amoled_board::{i2c, panic, usb};
-use heatbus_display::fade::FADE_OUT_MS;
 use heatbus_display::frame::{self, Frame};
 use heatbus_display::screen::View;
 use heatbus_node::baud;
 use heatbus_node::errors::Condition;
 use heatbus_node::room_unit::gesture::{self, Gestures, Ring};
-use heatbus_node::room_unit::interaction::{self, Interaction, NOTICE_MS, Screen};
+use heatbus_node::room_unit::interaction::{self, Interaction, NOTICE_MS};
 use heatbus_node::room_unit::settling::Settling;
 use heatbus_node::room_unit::{Config, Readings, RoomUnit};
 use heatbus_node::update::Coming;
@@ -144,11 +143,11 @@ const WALL: (u32, u32) = (180, 220);
 /// shows on ADJUST), one above it (home warns too).
 const FLOORS: [Option<DeciCelsius>; 3] = [None, Some(DeciCelsius(185)), Some(DeciCelsius(215))];
 
-/// The longest the glass may take to say that the unit restarts and go dark.
-const FAREWELL: Duration = Duration::from_millis(2_100);
-const _: () = assert!(NOTICE_MS + FADE_OUT_MS < FAREWELL.as_millis(), "the glass says it and goes dark");
-const _: () =
-    assert!(FAREWELL.as_millis() + 800 < REBOOT_MS, "the new image is asked for before the go counts as lost");
+/// How long the glass says that the unit restarts. It stays lit: the notice
+/// stands until the chip resets, and the panel with it at the latest as it
+/// is started again.
+const FAREWELL: Duration = Duration::from_millis(NOTICE_MS);
+const _: () = assert!(NOTICE_MS + 800 < REBOOT_MS, "the new image is asked for before the go counts as lost");
 
 /// The link's UART buffers, a frame each way.
 static LINK_TX: ConstStaticCell<[u8; MAX_ADU]> = ConstStaticCell::new([0; MAX_ADU]);
@@ -349,13 +348,11 @@ async fn run(mut state: State, mut display: Display, link: &mut Link<FLASH_SIZE>
         state.ui.tick(now.as_millis(), &mut state.unit);
         leaving = match (link.restarting(), leaving) {
             (Some(why), None) => {
-                heatbus_rp::kept::keep_lit(state.ui.screen() != Screen::Off);
                 state.ui.leave(why, now.as_millis(), &mut state.unit);
                 Some(now)
             }
             (None, Some(_)) => {
                 info!("another transfer began: no restart");
-                heatbus_rp::kept::keep_lit(false);
                 state.ui.stay(now.as_millis());
                 None
             }
@@ -363,11 +360,9 @@ async fn run(mut state: State, mut display: Display, link: &mut Link<FLASH_SIZE>
         };
         link.track(&mut state.unit);
         display.show(state.view(link.coming())).await;
-        if let Some(since) = leaving {
-            let dark = state.ui.screen() == Screen::Off && display.is_dark();
-            if dark || now >= since + FAREWELL {
-                link.restart(&mut state.unit).await;
-            }
+        if leaving.is_some_and(|since| now >= since + FAREWELL) {
+            heatbus_rp::kept::keep_lit();
+            link.restart(&mut state.unit).await;
         }
     }
 }

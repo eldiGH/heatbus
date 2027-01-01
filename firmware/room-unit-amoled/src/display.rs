@@ -107,11 +107,6 @@ impl Display {
             .min()
     }
 
-    /// Whether the panel is dark, a fade out over.
-    pub const fn is_dark(&self) -> bool {
-        self.fade.is_dark()
-    }
-
     /// Brings the panel a step closer to `view`. A waking screen is drawn
     /// first and then fades in; a screen going dark fades out first, and
     /// its last picture stays until it has.

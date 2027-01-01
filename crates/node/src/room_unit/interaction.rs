@@ -38,12 +38,13 @@
 //! A long press ends an active hold, in every state but IDLE and LEVEL,
 //! where it only drops the candidate.
 //!
-//! Around a restart the glass takes no input (owner, 01.01.2027). A unit
-//! starts dark ([`Interaction::starting`]), or, where the glass was lit
-//! before the restart, with a notice; an input then only brings that notice
-//! up, until [`Interaction::settled`] leads to home ([`super::settling`]).
-//! Before a restart a lit glass says so for [`NOTICE_MS`] and goes dark
-//! ([`Interaction::leave`]); a dark one stays dark.
+//! Around a restart the glass is lit, says so and takes no input (owner,
+//! 01.01.2027). Before one that was asked for, a notice comes up, on a dark
+//! glass too ([`Interaction::leave`]), and stands until the platform
+//! restarts the unit after [`NOTICE_MS`]. The unit then starts with a
+//! notice ([`Interaction::starting`]), until [`Interaction::settled`] leads
+//! to home ([`super::settling`]). Any other start, after a loss of power or
+//! a crash, is dark, and an input only brings that notice up.
 //!
 //! Contract: time is milliseconds of uptime and never goes back. The
 //! platform turns what it senses into [`Input`]s and passes each to
@@ -309,8 +310,8 @@ pub enum Notice {
 }
 
 /// How long the glass says that the unit restarts, with the fade to it,
-/// before it goes dark.
-pub const NOTICE_MS: u64 = 1_400;
+/// before the platform restarts it.
+pub const NOTICE_MS: u64 = 1_800;
 
 /// Whether the glass takes input.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -401,7 +402,7 @@ impl Interaction {
     }
 
     /// As a unit starts that waits for [`Interaction::settled`]: dark, or
-    /// saying so where the glass was `lit` before the restart.
+    /// saying so where the glass was `lit` with a notice before the restart.
     pub const fn starting(lit: bool) -> Self {
         let screen = if lit { Screen::Notice(Notice::Starting) } else { Screen::Off };
         Interaction { screen, gate: Gate::Starting, ..Interaction::new() }
@@ -418,8 +419,8 @@ impl Interaction {
         self.open(now_ms);
     }
 
-    /// The unit is about to restart, for `why`: a lit glass says so for
-    /// [`NOTICE_MS`] and goes dark, what was turned to and not applied yet
+    /// The unit restarts in [`NOTICE_MS`], for `why`: the glass says so
+    /// until then, a dark one too, what was turned to and not applied yet
     /// applied first, as its timeout would. Nothing is taken from now on.
     pub fn leave(&mut self, why: Notice, now_ms: u64, unit: &mut RoomUnit) {
         if self.gate == Gate::Leaving {
@@ -433,10 +434,7 @@ impl Interaction {
             self.tick(now_ms, unit);
         }
         self.gate = Gate::Leaving;
-        if self.screen != Screen::Off {
-            self.screen = Screen::Notice(why);
-            self.deadline_ms = now_ms + NOTICE_MS;
-        }
+        self.screen = Screen::Notice(why);
     }
 
     /// No restart after all: the glass takes input again from `now_ms`.
@@ -464,9 +462,10 @@ impl Interaction {
     /// DURATION or TIMER open ([`Interaction::touched`]).
     pub const fn deadline_ms(&self) -> Option<u64> {
         match self.screen {
-            // The start's notice stands until it has settled.
-            Screen::Off | Screen::Notice(Notice::Starting) => None,
-            Screen::Display { .. } | Screen::Notice(_) => Some(self.deadline_ms),
+            // A notice stands until the restart, or until the start has
+            // settled.
+            Screen::Off | Screen::Notice(_) => None,
+            Screen::Display { .. } => Some(self.deadline_ms),
             Screen::Adjust { .. } | Screen::Level { .. } | Screen::Duration { .. } | Screen::Timer { .. } => {
                 if self.touched { None } else { Some(self.deadline_ms) }
             }
@@ -837,24 +836,19 @@ mod tests {
     use heatbus_registers::{Reg, room_unit as ru};
 
     #[test]
-    fn a_restart_is_said_on_a_lit_glass_and_nothing_is_taken_any_more() {
+    fn a_restart_is_said_on_a_dark_glass_too_and_nothing_is_taken_any_more() {
         let (mut u, mut ui) = (unit(), Interaction::new());
+        let said = (Screen::Notice(Notice::Updating), None);
         ui.leave(Notice::Updating, 0, &mut u);
-        assert_eq!((ui.screen(), ui.deadline_ms()), (Screen::Off, None), "a dark glass stays dark");
+        assert_eq!((ui.screen(), ui.deadline_ms()), said, "a dark glass lights up");
         ui.input(Input::Press, 10, &mut u);
-        assert_eq!(ui.screen(), Screen::Off);
+        assert_eq!((ui.screen(), ui.deadline_ms()), said);
         ui.stay(20);
-        ui.input(Input::Press, 30, &mut u);
-        assert_eq!(ui.screen(), HOME, "the go was taken back");
+        assert_eq!((ui.screen(), ui.deadline_ms()), (HOME, Some(20 + DISPLAY_TIMEOUT_MS)), "the go was taken back");
         ui.leave(Notice::Updating, 100, &mut u);
-        ui.leave(Notice::Updating, 900, &mut u);
         ui.input(Input::Rotate(4), 1_000, &mut u);
-        let said = Screen::Notice(Notice::Updating);
-        assert_eq!((ui.screen(), ui.deadline_ms()), (said, Some(100 + NOTICE_MS)), "said once");
-        ui.tick(100 + NOTICE_MS, &mut u);
-        assert_eq!((ui.screen(), ui.deadline_ms()), (Screen::Off, None));
-        ui.stay(3_000);
-        assert_eq!(ui.screen(), Screen::Off);
+        ui.tick(60_000, &mut u);
+        assert_eq!((ui.screen(), ui.deadline_ms()), said, "it stands until the restart");
     }
 
     #[test]
