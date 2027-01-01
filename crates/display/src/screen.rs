@@ -846,8 +846,8 @@ fn level_page(s: &mut Scene, view: &View, ring: Option<i32>, words: &'static Wor
 }
 
 /// LEVEL, but for the candidate (the figure): the ring filled to `ring`,
-/// with a dot inside it at what the level has, where that is another; the week; and the limit the
-/// candidate stands at.
+/// with a dot inside it at what the level has, where that is another; the
+/// week; and the limit the candidate stands at.
 fn set_level(
     s: &mut Scene,
     view: &View,
