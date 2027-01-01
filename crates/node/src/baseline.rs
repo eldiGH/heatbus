@@ -44,8 +44,9 @@
 //! **Another level's temperature, given on its page of the glass** (§8.7,
 //! 01.01.2027), moves no baseline: the unit tells it by itself
 //! ([`RoomUnitPoller::wall_levels`]) until the same acknowledgement, and
-//! [`take_levels`] gives it to the zone, again at each step where a restart
-//! lost it, unless that level was changed elsewhere since. One age stands
+//! [`Keeper::take_levels`] gives it to the zone, once, and again after a
+//! restart that may have lost it, unless that level was changed elsewhere
+//! since. One age stands
 //! for all that wait, the last one's, so where several do, a change made
 //! elsewhere between them within those seconds gives way to the wall's.
 //!
@@ -59,7 +60,7 @@
 //! with a room unit, with the zone's [`Base`] and [`Keeper::turn`], not while
 //! that is not known yet, and keep [`plan`] on the unit; give the level the
 //! temperature the keeper returns ([`Zone::set_level`]), and store the zone
-//! within [`STORED_MS`]; then [`take_levels`], and last
+//! within [`STORED_MS`]; then [`Keeper::take_levels`], and last
 //! [`Keeper::acknowledge`].
 
 use heatbus_control::DeciCelsius;
@@ -278,31 +279,6 @@ impl Turn {
     }
 }
 
-/// Gives `zone` the levels' temperatures that a hand gave on their pages of
-/// its `unit`'s glass, noted as the wall's, at `at`: whether anything
-/// changed. One changed elsewhere since stands, and one the zone does not
-/// have any more is dropped.
-pub fn take_levels(zone: &mut Zone, unit: &RoomUnitPoller, at: At) -> bool {
-    let Some((given, age_s)) = unit.wall_levels(at.now_ms) else {
-        return false;
-    };
-    let then_s = at.utc_s.map(|now| now.saturating_sub(age_s));
-    let before = *zone;
-    let mut changed = false;
-    for (level, value) in Level::all().zip(given) {
-        if let Some(value) = value
-            && zone.levels().get(level).is_some_and(|held| held != value)
-            && !changed_since(zone, level, then_s)
-        {
-            changed |= zone.set_level(level, value);
-        }
-    }
-    if changed {
-        zone.note_levels(&before, Changed { by: By::Wall, at_utc_s: then_s });
-    }
-    changed
-}
-
 /// Whether `level` of `zone` was changed elsewhere than at the wall after
 /// `then_s`, UTC, as far as the time is known. One noted as the wall's was
 /// read from the unit, so is no later.
@@ -409,6 +385,36 @@ impl Keeper {
             return None;
         }
         self.taken(level, base, (held, turn), pending, unit)
+    }
+
+    /// Gives `zone` the levels' temperatures that a hand gave on their pages
+    /// of its `unit`'s glass, noted as the wall's, at `at`: whether anything
+    /// changed. Once for each change made there, before
+    /// [`Keeper::acknowledge`] counts it as seen. One changed elsewhere since
+    /// stands, and one the zone does not have any more is dropped.
+    pub fn take_levels(&self, zone: &mut Zone, unit: &RoomUnitPoller, at: At) -> bool {
+        let Some((given, age_s)) = unit.wall_levels(at.now_ms) else {
+            return false;
+        };
+        let number = unit.wall_change(at.now_ms).map(|change| change.number);
+        if number == self.unstored.map(|(seen, _)| seen) {
+            return false;
+        }
+        let then_s = at.utc_s.map(|now| now.saturating_sub(age_s));
+        let before = *zone;
+        let mut changed = false;
+        for (level, value) in Level::all().zip(given) {
+            if let Some(value) = value
+                && zone.levels().get(level).is_some_and(|held| held != value)
+                && !changed_since(zone, level, then_s)
+            {
+                changed |= zone.set_level(level, value);
+            }
+        }
+        if changed {
+            zone.note_levels(&before, Changed { by: By::Wall, at_utc_s: then_s });
+        }
+        changed
     }
 
     /// Tell `unit` at `now_ms` that the change last made there is stored,

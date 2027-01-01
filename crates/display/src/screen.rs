@@ -497,7 +497,7 @@ pub fn scene(view: &View, pose: &Pose) -> Scene {
         Screen::Display { page: Page::Home } => home(&mut s, view, ring, words),
         Screen::Display { page: Page::Level(_) } => level_page(&mut s, view, ring, words),
         Screen::Display { page } => reading(&mut s, view, page, ring, words),
-        Screen::Level { limit, .. } => set_level(&mut s, view, limit, ring, words),
+        Screen::Level { candidate, limit, .. } => set_level(&mut s, view, candidate, limit, ring, words),
         Screen::Adjust { candidate, limit } => adjust(&mut s, view, candidate, limit, ring, words),
         Screen::Duration { value, .. } => held(&mut s, value, view, ring, words),
         Screen::Timer { .. } => {
@@ -846,14 +846,21 @@ fn level_page(s: &mut Scene, view: &View, ring: Option<i32>, words: &'static Wor
 }
 
 /// LEVEL, but for the candidate (the figure): the ring filled to `ring`,
-/// with a dot inside it at what the level has; the week; and the limit the
+/// with a dot inside it at what the level has, where that is another; the week; and the limit the
 /// candidate stands at.
-fn set_level(s: &mut Scene, view: &View, limit: Option<Limit>, ring: Option<i32>, words: &'static Words) {
+fn set_level(
+    s: &mut Scene,
+    view: &View,
+    candidate: DeciCelsius,
+    limit: Option<Limit>,
+    ring: Option<i32>,
+    words: &'static Words,
+) {
     ring_track(s);
     if let Some(to) = ring {
         ring_fill(s, to, Ink::ACCENT);
     }
-    if let Some(level) = view.level {
+    if let Some(level) = view.level.filter(|level| level.value != candidate) {
         now_dot(s, level.value, view);
     }
     week(s, view, words);

@@ -282,6 +282,21 @@ fn the_later_of_a_level_set_on_its_page_and_a_change_from_above_stands() {
     assert_eq!(temperatures(&t), ([(200, 190); 2], 200));
 }
 
+/// A change from elsewhere right after its coordinator took the wall's is
+/// the later, though by the clock the two are too close to tell.
+#[test]
+fn a_level_set_on_its_page_is_taken_once() {
+    let mut t = tree(0);
+    on_its_page(&mut t, 180);
+    t.until(|t| temperatures(t).0[1].1 == 180);
+    write(&mut t.k[1].bank(&t.ports[1], t.now), LEVEL_1, &[190]).unwrap();
+    t.run(8_000);
+    assert_ne!(t.unit.image().wall_change, 0, "the unit still tells of its own");
+    assert_eq!(temperatures(&t).0[1], (200, 190));
+    t.run(30_000);
+    assert_eq!(t.unit.level_value(Level::of(1)), DeciCelsius(190));
+}
+
 /// Set on its page a moment before it begins, then turned at home once it
 /// is in force: the turn at home is the later.
 #[test]

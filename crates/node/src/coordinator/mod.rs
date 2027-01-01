@@ -1096,7 +1096,7 @@ impl Coordinator {
                     let at_utc_s = at.utc_s.map(|now| now.saturating_sub(age_s));
                     zone.note_levels(&before, Changed { by: By::Wall, at_utc_s });
                 }
-                changed |= baseline::take_levels(zone, unit, at);
+                changed |= keeper.take_levels(zone, unit, at);
                 keeper.acknowledge(unit, at.now_ms);
             }
             let held = zone.hold;

@@ -72,7 +72,7 @@ use heatbus_protocol::rtu::{Adu, FrameError, MAX_ADU};
 use heatbus_protocol::units::DeciCelsius;
 use heatbus_registers::bits::error_flags;
 use heatbus_registers::enums::{DeviceType, PortMode};
-use heatbus_registers::{na, room_unit as ru};
+use heatbus_registers::{Reg, na, room_unit as ru};
 
 use commands::{Command, Commands};
 use link::{Link, Next};
@@ -114,6 +114,18 @@ const fn index(addr: u16) -> usize {
 }
 /// The header: `protocol_version`, `device_type`, `fw_version`.
 const HEADER: (u16, u16) = (ru::PROTOCOL_VERSION.addr, 3);
+/// The registers of what a hand gave each level, Normal's first.
+const WALL_LEVELS: [&Reg; LEVELS] = [
+    &ru::WALL_NORMAL,
+    &ru::WALL_LEVEL_1,
+    &ru::WALL_LEVEL_2,
+    &ru::WALL_LEVEL_3,
+    &ru::WALL_LEVEL_4,
+    &ru::WALL_LEVEL_5,
+    &ru::WALL_LEVEL_6,
+    &ru::WALL_LEVEL_7,
+];
+
 const _: () = assert!(
     ru::DEVICE_TYPE.addr == HEADER.0 + 1 && ru::FW_VERSION.addr == HEADER.0 + 2,
     "the header is three registers in a row"
@@ -762,8 +774,8 @@ impl RoomUnitPoller {
     pub fn wall_levels(&self, now_ms: u64) -> Option<([Option<DeciCelsius>; LEVELS], u32)> {
         self.wall_change(now_ms).filter(|_| self.is_whole())?;
         let mut levels = [None; LEVELS];
-        for (slot, addr) in levels.iter_mut().zip(ru::WALL_NORMAL.addr..) {
-            *slot = self.word(addr).filter(|&w| w != 0).map(|w| DeciCelsius(w.cast_signed()));
+        for (slot, reg) in levels.iter_mut().zip(WALL_LEVELS) {
+            *slot = self.word(reg.addr).filter(|&w| w != 0).map(|w| DeciCelsius(w.cast_signed()));
         }
         levels.iter().any(Option::is_some).then_some(())?;
         let age = [self.word(ru::WALL_LEVEL_AGE.addr)?, self.word(ru::WALL_LEVEL_AGE.addr + 1)?];
