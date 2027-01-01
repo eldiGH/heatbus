@@ -83,7 +83,7 @@ On the bench (27.12.2026, releases 0.225 and 0.226; the unit on the child's port
 
 ## Levels, in place of modes and holds: a proposal (26.12.2026)
 
-Talked through with the owner on 26.12.2026 and written down in the design document, §8.7; **its first seven tasks, its eighth (a week copied, on the admin page) and its tenth are built** (the sections above and below), and what is described above and in [`room-unit.md`](room-unit.md) is what runs. It began with a hold's longest length (18 h 12 min, 16 bits of seconds in the room unit) and with a hold being lost when its unit restarts, as every unit does at every release. The owner found modes and holds overengineered. In short:
+Talked through with the owner on 26.12.2026 and written down in the design document, §8.7; **all its eleven tasks are built** (the last 01.01.2027; the sections above and below), and what is described above and in [`room-unit.md`](room-unit.md) is what runs. It began with a hold's longest length (18 h 12 min, 16 bits of seconds in the room unit) and with a hold being lost when its unit restarts, as every unit does at every release. The owner found modes and holds overengineered. In short:
 
 - **A room has levels, a week and at most one change with an end.** One to eight temperatures, the first Normal; the week says which level applies in each half hour, with no gaps, all Normal at first; no modes, Manual being a week of one level.
 - **The ring changes the level in force, for good,** on every half hour that level has. With an end chosen (the week's next change, then hours, then days, in steps that grow) it is a change that stands above the levels until then, with no longest length and no start in the future. The glass says "now X, then Y at T".
@@ -91,7 +91,7 @@ Talked through with the owner on 26.12.2026 and written down in the design docum
 - **The coordinator keeps all of it in flash,** and the unit holds copies, sent again after it restarts; the unit counts a change's time left in 32 bits of seconds.
 - **Away is that change in every room,** set and ended from the admin page or Home Assistant, its temperature clamped to each room's limits (owner).
 - **On the wire:** the week as 4 bits a half hour, 84 registers in one read, a day in 12.
-- **Later:** the week on the glass, a page a level; rooms that keep one week's shape, each with its own temperatures, the shared weeks a small pool on the root, which writes the shape into every room that follows it.
+- **The week on the glass,** a page a level. **Rooms that keep one week's shape,** each with its own temperatures: the shared weeks are a small pool on the root, which writes the shape into every room that follows it.
 
 The order to build it in, and what is open, are in §8.7 and in [`next.md`](next.md).
 
