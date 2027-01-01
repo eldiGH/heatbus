@@ -384,19 +384,30 @@ impl<const FLASH_SIZE: usize> Link<FLASH_SIZE> {
     async fn after_reply(&mut self, unit: &mut RoomUnit) {
         match unit.take_command() {
             Some(Command::Reboot) => self.reboot = true,
-            Some(cmd @ (Command::Baud115200 | Command::Baud9600)) => {
-                if let Some(baud) = self.speed.command(cmd, Instant::now().as_millis()) {
-                    info!("link: {=u32} baud", baud);
-                    if let Some(port) = self.port.as_mut() {
-                        port.set_baud(baud).await;
-                    }
-                }
-            }
+            Some(cmd @ (Command::Baud115200 | Command::Baud9600)) => self.change_speed(cmd).await,
             Some(other) => warn!("command {} not supported", other),
             None => {}
         }
-        if !self.announces {
+        if self.restarting().is_none() {
+            return;
+        }
+        if self.announces {
+            // The coordinator takes the unit for restarting, so at 9600
+            // (`baud`), and polls it at that speed until it is gone.
+            self.change_speed(Command::Baud9600).await;
+        } else {
             self.restart(unit).await;
+        }
+    }
+
+    /// Run the line at the speed `cmd` asks for, once the reply on its way
+    /// is out (§5.5).
+    async fn change_speed(&mut self, cmd: Command) {
+        if let Some(baud) = self.speed.command(cmd, Instant::now().as_millis()) {
+            info!("link: {=u32} baud", baud);
+            if let Some(port) = self.port.as_mut() {
+                port.set_baud(baud).await;
+            }
         }
     }
 
